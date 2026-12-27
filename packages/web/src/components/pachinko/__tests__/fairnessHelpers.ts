@@ -19,11 +19,19 @@ export const chiLimit = (degrees: number): number => {
 };
 
 /**
- * 左の口だけが甘い釘に、ほかの 2 つの口をふさぐ屋根形の釘を足し、いちばん弱く打つ。ほぼ必ず左の口に入る。
- * 本物の釘はここまで傾かない。公平さが釘に頼っていないことを、起こりうるより悪い条件で確かめる
+ * 左の口は、屋根と庇の代わりに口へまっすぐ落とすじょうごにし、ほかの 2 つの口は屋根形の釘でふさいで、いちばん弱く打つ。
+ * ほぼ必ず左の口に入る。
+ * 本物の釘はここまで偏らない。公平さが釘に頼っていないことを、起こりうるより悪い条件で確かめる
  */
 export const BIASED_NAILS: NailLayout = [
-  ...leanNails(createSeededRng(1), [1, -1, -1]).filter((_, i) => !NAILS[i].aim || NAILS[i].aim.pocket === 0),
+  ...leanNails(createSeededRng(1)).filter((_, i) => !NAILS[i].aim),
+  ...[-1, 1].flatMap(side =>
+    [0, 1, 2, 3, 4, 5, 6, 7].map(k => ({
+      x: POCKETS[0].x + side * (0.0096 + k * 0.004),
+      y: POCKETS[0].y + 0.015 + k * 0.0052,
+      radius: NAIL_RADIUS,
+    }))
+  ),
   ...POCKETS.slice(1).flatMap(({ x, y }) =>
     [-4, -3, -2, -1, 0, 1, 2, 3, 4].map(k => ({
       x: x + k * 0.003,
@@ -115,8 +123,30 @@ export const describeBiased = (
         expect(pockets[0] / runs).toBeGreaterThan(0.95);
         expect(chiSquare(wins)).toBeLessThan(chiLimit(options - 1));
         expect(chiSquare(positions)).toBeGreaterThan(chiLimit(options - 1));
+        // 皿の上で止まって捨てる回が、公平でもまれにある（重い球の 2 段で約 0.6%）。1 回で越えない回数を遊ぶ
         expect(discarded / runs).toBeLessThan(0.01);
       },
       60_000
     );
+  });
+
+/** 毎回釘を傾け直して通しで遊んだときの公平さ（考え方は fairness.test.ts の冒頭を参照） */
+export const describeShuffled = ({
+  options,
+  power,
+  quick,
+  seed,
+}: {
+  options: number;
+  power: number | "mixed";
+  quick: boolean;
+  seed: number;
+}) =>
+  describe("statistics (shuffled nails)", () => {
+    it(`is uniform for ${options} options, power ${power}, quick ${quick}`, () => {
+      const runs = 130;
+      const { wins, discarded } = playMany({ options, runs, nails: "shuffled", power, quick, seed });
+      expect(chiSquare(wins)).toBeLessThan(chiLimit(options - 1));
+      expect(discarded / runs).toBeLessThan(0.05);
+    }, 60_000);
   });

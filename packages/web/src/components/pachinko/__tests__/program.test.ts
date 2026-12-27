@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createSeededRng } from "../../../physics/rng";
+import { FIRE_INTERVAL, MAX_VOLLEY_BALLS } from "../board";
 import { leanNails } from "../geometry";
 import { createTable } from "../layout";
 import { boardTimeAt, buildProgram, buildReplay, clipTime, NEAR_MISS_DEPTH, REACH_TURNS, reachTime } from "../program";
@@ -121,9 +122,44 @@ describe("buildProgram", () => {
     expect(buildProgram(run, true).duration).toBeLessThan(buildProgram(run, false).duration * 0.85);
   });
 
-  it("keeps the whole show within a reasonable length", () => {
-    for (const run of single) expect(buildProgram(run, false).duration).toBeLessThan(42);
-    for (const run of double) expect(buildProgram(run, false).duration).toBeLessThan(58);
+  it("runs the quick board at one steady speed, and eases into the dish without a jump", () => {
+    for (const run of [...single, ...double]) {
+      const program = buildProgram(run, true);
+      const [board, chute, dish] = program.clips;
+      expect(program.boardRate).toBe(2);
+      for (let t = 0; t < board.duration; t += 0.05) expect(clipTime(board, t)).toBeCloseTo(t * 2, 6);
+
+      // 樋の頭では盤面と、終わりでは皿と同じ速さで進み、途中で行き過ぎない
+      const { duration } = run.chutes[0].trajectory;
+      const rateAt = (t: number) => (clipTime(chute, chute.start + t + 1e-4) - clipTime(chute, chute.start + t)) / 1e-4;
+      expect(rateAt(0)).toBeCloseTo(2, 2);
+      expect(rateAt(chute.duration - 2e-4)).toBeCloseTo(dish.rate, 2);
+      let previous = 2;
+      for (let t = 0; t < chute.duration - 2e-4; t += 1 / 120) {
+        const rate = rateAt(t);
+        expect(rate).toBeLessThanOrEqual(previous + 1e-6);
+        // 1 コマ（1/60 秒）あたりの速さの変化は 1 割もない
+        expect(previous - rate).toBeLessThan(0.1);
+        previous = rate;
+      }
+      expect(clipTime(chute, chute.start + chute.duration)).toBeCloseTo(duration, 9);
+      for (const time of [0, duration * 0.3, duration]) {
+        expect(chute.playback.simTimeAt(chute.playback.wallTimeAt(time))).toBeCloseTo(time, 9);
+      }
+    }
+  });
+
+  it("keeps the show within a reasonable length", () => {
+    // 盤面は長引いてもよい。打ち続ける長さの上限だけがある
+    const lengths = (run: PachinkoRun) => {
+      const { clips, duration } = buildProgram(run, false);
+      return { board: clips[0].duration, rest: duration - clips[0].duration };
+    };
+    for (const run of [...single, ...double]) {
+      expect(lengths(run).board).toBeLessThan(MAX_VOLLEY_BALLS * FIRE_INTERVAL + 10);
+    }
+    for (const run of single) expect(lengths(run).rest).toBeLessThan(36);
+    for (const run of double) expect(lengths(run).rest).toBeLessThan(52);
   });
 });
 

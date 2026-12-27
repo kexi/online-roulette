@@ -4,7 +4,7 @@ import { describeBiased } from "./fairnessHelpers";
 describeBiased(
   [
     { options: 6, runs: 80, seed: 101 },
-    { options: 20, runs: 100, seed: 102 },
+    { options: 20, runs: 200, seed: 102 },
   ],
   "super"
 );

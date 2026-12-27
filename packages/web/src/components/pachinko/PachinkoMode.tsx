@@ -10,23 +10,24 @@ import type { BallGameProps } from "../ball-game/types";
 import { useMuted } from "../ball-game/useMuted";
 import { useSettledOptions } from "../ball-game/useSettledOptions";
 import { ImageActions } from "../ImageActions";
-import { prepareNails } from "./board";
 import { optionColor } from "./colors";
 import { LaunchButton } from "./LaunchButton";
 import { type NailLayout, leanNails } from "./geometry";
 import {
   createTable,
+  drawAssignment,
   groupLeaves,
   MAX_PACHINKO_OPTIONS,
   type PachinkoTable,
   pocketLeaves,
   pocketSigns,
 } from "./layout";
+import { PhysicsRunner } from "./physicsRunner";
 import { buildProgram, type Cue } from "./program";
 import type { DishSlot } from "./scene/dishMesh";
 import type { PachinkoScene } from "./scene/PachinkoScene";
 import type { PocketCard } from "./scene/signs";
-import { type DishSegment, simulatePachinko } from "./simulate";
+import { type DishSegment, type PachinkoPhysics, seatRun } from "./simulate";
 
 type Phase = "idle" | "playing" | "won" | "replaying";
 
@@ -71,7 +72,7 @@ export const PachinkoMode: FC<BallGameProps> = ({
   const nearMembersRef = useRef<HTMLSpanElement>(null);
   const sceneRef = useRef<PachinkoScene | null>(null);
   const soundRef = useRef<BallGameSound | null>(null);
-  const timerRef = useRef<number | undefined>(undefined);
+  const runnerRef = useRef<PhysicsRunner | null>(null);
   const lastWinRef = useRef<{ name: string; count: number } | null>(null);
   const decisiveRef = useRef<{ dish: DishSegment; stage: number } | null>(null);
   const [muted, setMuted] = useMuted();
@@ -117,6 +118,16 @@ export const PachinkoMode: FC<BallGameProps> = ({
     soundRef.current?.setMuted(muted);
   }, [muted]);
 
+  // ----- 球の動きの計算 -----
+  useEffect(() => {
+    const runner = new PhysicsRunner();
+    runnerRef.current = runner;
+    return () => {
+      runner.dispose();
+      runnerRef.current = null;
+    };
+  }, []);
+
   // ----- three.js のシーン（遅延読み込み） -----
   useEffect(() => {
     let disposed = false;
@@ -144,7 +155,7 @@ export const PachinkoMode: FC<BallGameProps> = ({
       });
     return () => {
       disposed = true;
-      window.clearTimeout(timerRef.current);
+      runnerRef.current?.cancel();
       scene?.dispose();
       sceneRef.current = null;
       onBusyChange(false);
@@ -184,7 +195,7 @@ export const PachinkoMode: FC<BallGameProps> = ({
   }, [showNear]);
 
   useEffect(() => {
-    window.clearTimeout(timerRef.current);
+    runnerRef.current?.cancel();
     lastWinRef.current = null;
     decisiveRef.current = null;
     clearPlay();
@@ -200,8 +211,7 @@ export const PachinkoMode: FC<BallGameProps> = ({
   const nailsRef = useRef(nails);
   useEffect(() => {
     nailsRef.current = nails;
-    prepareNails(nails, ball);
-  }, [nails, ball]);
+  }, [nails]);
   useEffect(() => sceneRef.current?.setNails(nailsRef.current), [sceneVersion]);
   useEffect(() => sceneRef.current?.setBall(ball), [ball, sceneVersion]);
 
@@ -219,19 +229,21 @@ export const PachinkoMode: FC<BallGameProps> = ({
   // ----- 打ち出し -----
   const launch = (power: number) => {
     const scene = sceneRef.current;
-    if (!scene || !field || phase === "playing" || phase === "replaying") return;
+    const runner = runnerRef.current;
+    if (!scene || !runner || !field || phase === "playing" || phase === "replaying") return;
     const { names, table } = field;
     soundRef.current?.unlock();
-    window.clearTimeout(timerRef.current);
     clearPlay();
     hideNames(scene, field);
     // 計算を待つ間も、カメラを盤面から離さない
-    scene.showBoard();
+    scene.prepareLaunch();
     setPhase("playing");
     onBusyChange(true);
 
-    const begin = () => {
-      const run = simulatePachinko({ table, nails, power, quick: quickMode, ball, rng: cryptoRandom });
+    // 席順は計算を頼む前に引く。計算する側には渡さない
+    const assignment = drawAssignment(table.optionCount, cryptoRandom);
+    const begin = (physics: PachinkoPhysics) => {
+      const run = seatRun(physics, { table, ball }, assignment);
       const { pocket } = run.volley.entry;
       const { stages } = table.pockets[pocket];
       const leaves = pocketLeaves(table, run.assignment, pocket);
@@ -324,18 +336,27 @@ export const PachinkoMode: FC<BallGameProps> = ({
       scene.prepareDish(0, firstSlots);
       if (stages.length > 1) scene.prepareDish(1, namesOf(groupLeaves(leaves, stages, run.dishes[0].slot)));
     };
-    // 初めての発射では音の準備に時間がかかる。同じ処理の中で計算まですると画面が固まって見えるので、一度描かせる
-    timerRef.current = window.setTimeout(() => {
-      try {
-        begin();
-      } catch (error) {
-        console.error("Failed to play pachinko", error);
-        onNotify(tRef.current("ballGame.simulationError"));
-        clearPlay();
-        setPhase("idle");
-        onBusyChange(false);
+    const fail = (error: unknown) => {
+      console.error("Failed to play pachinko", error);
+      notifyRef.current(tRef.current("ballGame.simulationError"));
+      clearPlay();
+      scene.stop();
+      setPhase("idle");
+      onBusyChange(false);
+    };
+    runner.run(
+      { table, nails, power, quick: quickMode, ball },
+      {
+        onDone: physics => {
+          try {
+            begin(physics);
+          } catch (error) {
+            fail(error);
+          }
+        },
+        onFail: fail,
       }
-    }, 40);
+    );
   };
 
   const replay = () => {

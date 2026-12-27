@@ -136,4 +136,64 @@ describe("BallGroup", () => {
       group.add(new BallWorld({ radius: RADIUS * 2, colliders: [] }));
     }).toThrow();
   });
+
+  it("works its way out when it was pushed between two pins", () => {
+    // ほかの球に押されて、2 本の釘の間へ 2mm めり込んで止まった球
+    const pins = [
+      { x: 0, y: 0, radius: 0.0013 },
+      { x: -0.0052, y: -0.006, radius: 0.0013 },
+    ];
+    const material = { restitution: 0.2, friction: 0.12, rolling: 0, spin: 0 };
+    const world = new BallWorld({
+      radius: RADIUS,
+      gravity: 3.4,
+      colliders: [new PinField({ material, pins, ballRadius: RADIUS })],
+      sharedMovers: true,
+      maxStep: 1 / 2400,
+      unwedge: 1e-5,
+    }).setPosition(-0.0049, 0.0008, 0);
+    const group = new BallGroup(STEEL);
+    group.add(world);
+    group.advance(1);
+    expect(world.y).toBeLessThan(-0.1);
+  });
+
+  it("gives the same motion whether or not far colliders are skipped", () => {
+    // 範囲（bounds）を隠したコライダーは毎回調べられる。違ってよいのは丸め誤差だけ
+    const rng = createSeededRng(9);
+    const pins = Array.from({ length: 60 }, (_, i) => ({
+      x: ((i % 10) - 4.5) * 0.025 + randomRange(rng, -0.003, 0.003),
+      y: -0.03 - Math.floor(i / 10) * 0.022,
+      radius: 0.0013,
+    }));
+    const material = { restitution: 0.6, friction: 0.12, rolling: 0, spin: 0 };
+    const play = (skip: boolean) => {
+      const field = new PinField({ material, pins, ballRadius: RADIUS });
+      const mill = new Windmill({
+        material,
+        center: [0, -0.19],
+        blades: 4,
+        radius: 0.05,
+        hubRadius: 0.004,
+        halfThickness: 0.0009,
+        inertia: 5e-7,
+      });
+      const colliders: Collider[] = skip
+        ? [field, mill]
+        : [field, mill].map(({ surface, material: own, ...rest }, i) => ({
+            surface,
+            material: own,
+            mover: "mover" in rest ? rest.mover : undefined,
+            query: (...args: Parameters<Collider["query"]>) => [field, mill][i].query(...args),
+          }));
+      const group = new BallGroup({ ...STEEL, movers: [mill] });
+      const balls = [-0.03, 0, 0.02].map((x, i) => createWorld(3.4, colliders).setPosition(x, 0.02 * i, 0));
+      balls.forEach(ball => group.add(ball));
+      group.advance(0.8);
+      return [mill.angle, ...balls.flatMap(({ x, y, vx, vy }) => [x, y, vx, vy])];
+    };
+    const [skipped, full] = [play(true), play(false)];
+    skipped.forEach((value, i) => expect(value).toBeCloseTo(full[i], 6));
+    expect(skipped[0]).not.toBe(0);
+  });
 });

@@ -8,8 +8,8 @@ import type { DishSegment, HoleEncounter, PachinkoRun } from "./simulate";
 // 球の動きは計算どおりの速さで見せる。途中だけ遅くすると、球の重さや重力が変わったように見えてしまう。
 // スローは、本番とは別に決着を見直すリプレイでだけ使う。
 
-/** 時短モードの早送り */
-const QUICK_BOARD_RATE = 1.15;
+/** 時短モードの早送り。盤面は、打ち始めから入賞まで同じ速さのまま */
+const QUICK_BOARD_RATE = 2;
 const QUICK_DISH_RATE = 1.3;
 /** 惜しい場面の音の、最短の間隔（秒）。縁で粘る間に何度も鳴らさない */
 const NEAR_MISS_GAP = 1.1;
@@ -79,6 +79,23 @@ const slowZone = ({ enter, exit }: HoleEncounter, scale: number): SlowZone => {
   };
 };
 
+/**
+ * 樋を転がる間に、早送りの速さを盤面の from から皿の to へなだらかに移す。
+ * つなぎ目で速さが急に変わると、球が何かにぶつかったように見える
+ */
+const createEase = (duration: number, from: number, to: number): Playback => {
+  // 計算の時刻について一定の割合で変えるので、実時間とは指数で結ばれる
+  const slope = (to - from) / duration;
+  const wallTimeAt = (simTime: number) => Math.log(1 + (slope * simTime) / from) / slope;
+  const wallDuration = wallTimeAt(duration);
+  return {
+    wallDuration,
+    scaleAt: simTime => from + slope * Math.min(duration, Math.max(0, simTime)),
+    wallTimeAt: simTime => wallTimeAt(Math.min(duration, Math.max(0, simTime))),
+    simTimeAt: wall => (wall >= wallDuration ? duration : ((Math.exp(slope * Math.max(0, wall)) - 1) * from) / slope),
+  };
+};
+
 /** 落ちるまでに皿の上を回る残りが REACH_TURNS を切る時刻。間が取れないほど早く落ちたら null */
 export const reachTime = ({ trajectory, captureTime }: DishSegment): number | null => {
   const { samples, sampleDt } = trajectory;
@@ -129,7 +146,12 @@ export const buildProgram = ({ volley, chutes, dishes, winner }: PachinkoRun, qu
     const final = stage === dishes.length - 1;
     const rate = quick ? QUICK_DISH_RATE : 1;
     const { duration } = chutes[stage].trajectory;
-    add({ kind: "chute", stage, duration: duration / rate, playback: createPlayback(duration), rate });
+    if (stage === 0 && boardRate !== rate) {
+      const playback = createEase(duration, boardRate, rate);
+      add({ kind: "chute", stage, duration: playback.wallDuration, playback, rate: 1 });
+    } else {
+      add({ kind: "chute", stage, duration: duration / rate, playback: createPlayback(duration), rate });
+    }
     const start = now;
     cues.push({ time: start, type: "stage", stage, final });
 

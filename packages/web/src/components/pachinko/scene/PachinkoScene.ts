@@ -472,6 +472,12 @@ export class PachinkoScene {
 
   // ----- 進行 -----
 
+  /** 打ち出しのボタンを離した瞬間。球の動きが計算できて play が呼ばれるまで、電飾で応える */
+  prepareLaunch() {
+    this.showBoard();
+    this.setMood("play");
+  }
+
   play(run: PachinkoRun, program: Program, handlers: PachinkoSceneHandlers) {
     this.reset();
     this.showBall(run.ball);

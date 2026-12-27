@@ -47,9 +47,25 @@ export interface Mover {
   damp?(dt: number): void;
 }
 
+/** xy 平面での範囲 */
+export interface Bounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+const boundsOf = (points: readonly Point2[], margin: number): Bounds => ({
+  minX: points.reduce((min, [x]) => Math.min(min, x), Infinity) - margin,
+  maxX: points.reduce((max, [x]) => Math.max(max, x), -Infinity) + margin,
+  minY: points.reduce((min, [, y]) => Math.min(min, y), Infinity) - margin,
+  maxY: points.reduce((max, [, y]) => Math.max(max, y), -Infinity) + margin,
+});
+
 export interface Collider {
   readonly surface: SurfaceKind;
   readonly material: Material;
+  /** 面のある範囲。あれば、遠い球からは query を呼ばずに済ませる */
+  readonly bounds?: Bounds;
   /** 自分が乗っている動くもの。BallWorld が重複を除いて進める */
   readonly mover?: Mover;
   /** 中心 (x,y,z) から reach 以内の面を sink に報告する */
@@ -1266,6 +1282,7 @@ export interface Pin {
 export class PinField implements Collider {
   readonly surface: SurfaceKind;
   readonly material: Material;
+  readonly bounds: Bounds;
   private readonly px: Float64Array;
   private readonly py: Float64Array;
   private readonly pr: Float64Array;
@@ -1284,6 +1301,10 @@ export class PinField implements Collider {
     this.pr = Float64Array.from(pins, p => p.radius);
     const reach = ballRadius + CONTACT_MARGIN * 2;
     const maxRadius = pins.reduce((max, p) => Math.max(max, p.radius), 0);
+    this.bounds = boundsOf(
+      pins.map(({ x, y }) => [x, y]),
+      maxRadius
+    );
     this.grid = new CellGrid(
       {
         minU: pins.reduce((min, p) => Math.min(min, p.x), pins.length > 0 ? Infinity : 0) - maxRadius,
@@ -1328,6 +1349,7 @@ export class PinField implements Collider {
 export class WallChain implements Collider {
   readonly surface: SurfaceKind;
   readonly material: Material;
+  readonly bounds: Bounds;
   private readonly index: PolylineIndex;
   private readonly half: number;
 
@@ -1348,6 +1370,7 @@ export class WallChain implements Collider {
     this.surface = surface;
     this.material = material;
     this.half = halfThickness;
+    this.bounds = boundsOf(points, halfThickness);
     this.index = new PolylineIndex(points, ballRadius + halfThickness + CONTACT_MARGIN * 2, oriented);
   }
 
@@ -1446,6 +1469,7 @@ export interface WindmillOptions {
 export class Windmill implements Collider, Mover, SpinBody {
   readonly surface: SurfaceKind;
   readonly material: Material;
+  readonly bounds: Bounds;
   readonly mover: Mover;
   readonly inertia: number;
   angle: number;
@@ -1478,6 +1502,7 @@ export class Windmill implements Collider, Mover, SpinBody {
     this.mover = this;
     this.cx = center[0];
     this.cy = center[1];
+    this.bounds = boundsOf([center], radius);
     this.blades = blades;
     this.radius = radius;
     this.length = radius - halfThickness;

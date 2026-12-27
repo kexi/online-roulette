@@ -150,14 +150,38 @@ const distanceToChain = (points: readonly Point2[], x: number, y: number) => {
   return best;
 };
 
-/** 入賞口のすぐ上の 2 本（命釘）。間を抜けた球が口へ落ちる */
-const GUIDE = { halfGap: 0.0096, height: 0.0165 } as const;
+// 入賞口のまわりの釘。3 つの口とも同じ並びにする。
+//
+// 球の多くは、まず屋根釘か庇（ひさし）の釘に当たって外へ弾かれる。入るのは、命釘の間へうまく跳ね込んだ球だけ。
+// 隣り合う釘のすき間は、球 1 個より必ず広いか（通れる）、必ず狭い（転がり落ちる坂になる）かのどちらかにする。
+// 座標は口の中心から片側への距離と、口の縁からの高さ。lean は、甘い口で外（正）・内（負）へ動く量。
+
+interface AimedNail {
+  x: number;
+  y: number;
+  lean: number;
+}
+/** 口のすぐ上の 2 本（命釘）。間を抜けた球が口へ落ちる */
+const GUIDE: AimedNail = { x: 0.01, y: 0.0175, lean: 0.0008 };
 /**
- * 入賞口の両側の、すき間なく打った釘の列（寄せ釘）。球を口のほうへ転がす。
- * 下の端と命釘との間は 1 個分より広く、寄せ方が足りない球はここからこぼれる。
- * 座標は口の中心から片側への距離と、口の縁からの高さ
+ * 命釘から外へ下る庇。口の横から跳ね込む球を防ぐ。
+ * 下の端と口の縁との間は、閉じたふたから転がり出る球が通れるように空ける
  */
-const WING = { bottomX: 0.0245, bottomY: 0.03, topX: 0.037, topY: 0.042, pitch: 0.006 } as const;
+const AWNING: readonly AimedNail[] = [
+  { x: 0.0129, y: 0.0146, lean: 0.0005 },
+  { x: 0.0165, y: 0.0116, lean: 0.0002 },
+];
+/** 口の真上の屋根。まっすぐ落ちてきた球を左右へ弾く。坂が緩いと、釘と釘の間に球が座ってしまう */
+const ROOF_PEAK = 0.036;
+const ROOF_TIP: AimedNail = { x: 0.0029, y: 0.032, lean: -0.0008 };
+/**
+ * 口の両側の、すき間なく打った釘の列（寄せ釘）。球を口のほうへ転がす。
+ * 屋根との間がじょうごの口になる。いちばん下の釘と屋根のてっぺんとの間は、どう傾いても球 2 個分より広くする。
+ * それより狭いと、2 個の球が並んで支え合い、つかえてしまう
+ */
+const WING = { bottomX: 0.0232, bottomY: 0.0472, topX: 0.0357, topY: 0.0592, pitch: 0.006, lean: -0.001 } as const;
+/** 口の横のこの範囲には、ほかの釘を打たない。横から庇を越えて跳ね込み、その口だけ入りやすくなる */
+const POCKET_SIDE = { halfWidth: 0.042, bottom: -0.01, top: 0.03 } as const;
 
 interface Nail extends Pin {
   /** 入賞口ごとの癖に従う釘だけが持つ */
@@ -168,29 +192,28 @@ interface Nail extends Pin {
   };
 }
 
-const AIMED_NAILS: readonly Nail[] = POCKETS.flatMap(({ x, y }, pocket) =>
-  [-1, 1].flatMap((side): Nail[] => {
-    const steps = Math.round(Math.hypot(WING.topX - WING.bottomX, WING.topY - WING.bottomY) / WING.pitch);
-    return [
-      // 甘い口ほど、命釘は開き、寄せ釘の下の端は命釘に近づく
-      {
-        x: x + side * GUIDE.halfGap,
-        y: y + GUIDE.height,
+const AIMED_NAILS: readonly Nail[] = POCKETS.flatMap(({ x, y }, pocket) => {
+  const steps = Math.round(Math.hypot(WING.topX - WING.bottomX, WING.topY - WING.bottomY) / WING.pitch);
+  const wing = Array.from({ length: steps + 1 }, (_, i): AimedNail => {
+    const t = i / steps;
+    return {
+      x: WING.bottomX + (WING.topX - WING.bottomX) * t,
+      y: WING.bottomY + (WING.topY - WING.bottomY) * t,
+      lean: WING.lean * (1 - t),
+    };
+  });
+  return [
+    { x, y: y + ROOF_PEAK, radius: NAIL_RADIUS, aim: { pocket, shift: 0 } },
+    ...[-1, 1].flatMap(side =>
+      [GUIDE, ...AWNING, ROOF_TIP, ...wing].map((nail): Nail => ({
+        x: x + side * nail.x,
+        y: y + nail.y,
         radius: NAIL_RADIUS,
-        aim: { pocket, shift: side * NAIL_LEAN },
-      },
-      ...Array.from({ length: steps + 1 }, (_, i): Nail => {
-        const t = i / steps;
-        return {
-          x: x + side * (WING.bottomX + (WING.topX - WING.bottomX) * t),
-          y: y + WING.bottomY + (WING.topY - WING.bottomY) * t,
-          radius: NAIL_RADIUS,
-          aim: { pocket, shift: -side * NAIL_LEAN * (1 - t) },
-        };
-      }),
-    ];
-  })
-);
+        aim: { pocket, shift: side * nail.lean },
+      }))
+    ),
+  ];
+});
 
 /** 釘の根元。口のまわりの釘のほかは千鳥に並べ、上の段ほど山なりに反らせる */
 export const NAILS: readonly Nail[] = (() => {
@@ -209,6 +232,9 @@ export const NAILS: readonly Nail[] = (() => {
       if (WINDMILLS.some(w => Math.hypot(x - w.x, y - w.y) < WINDMILL.radius + NAIL_CLEARANCE)) continue;
       if (POCKET_CUPS.some(cup => distanceToChain(cup, x, y) < NAIL_CLEARANCE + POCKET.wallHalf)) continue;
       if (AIMED_NAILS.some(n => Math.hypot(x - n.x, y - n.y) < NAIL_CLEARANCE + NAIL_RADIUS + NAIL_LEAN)) continue;
+      const beside = ({ x: px, y: py }: (typeof POCKETS)[number]) =>
+        Math.abs(x - px) < POCKET_SIDE.halfWidth && y > py + POCKET_SIDE.bottom && y < py + POCKET_SIDE.top;
+      if (POCKETS.some(beside)) continue;
       nails.push({ x, y, radius: NAIL_RADIUS });
     }
   }
@@ -240,7 +266,8 @@ const drawBias = (rng: Rng): NailBias => {
  */
 export const leanNails = (rng: Rng, bias: NailBias = drawBias(rng)): NailLayout =>
   NAILS.map(({ x, y, radius, aim }) => {
-    if (aim) return { x: x + bias[aim.pocket] * aim.shift, y: y + randomRange(rng, -0.0005, 0.0005), radius };
+    // 口のまわりの坂は、高さを大きくずらすと球の止まるくぼみができる
+    if (aim) return { x: x + bias[aim.pocket] * aim.shift, y: y + randomRange(rng, -0.0002, 0.0002), radius };
     const angle = randomAngle(rng);
     const lean = NAIL_LEAN * Math.sqrt(rng());
     return { x: x + lean * Math.cos(angle), y: y + lean * Math.sin(angle), radius };

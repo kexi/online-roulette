@@ -21,12 +21,17 @@ export interface BallWorldOptions {
   colliders: readonly Collider[];
   /** コライダーに結び付いていない動くもの（通常は不要） */
   movers?: readonly Mover[];
-  /** 動くものを他の球と共有していて、減衰は BallGroup がまとめてかけるなら true */
+  /** コライダーの動くものを他の球と共有していて、減衰は BallGroup がまとめてかけるなら true */
   sharedMovers?: boolean;
   /** サブステップの上限（秒） */
   maxStep?: number;
   /** 1 サブステップで進む距離の上限（m）。省略すると半径の 1/10 */
   maxTravel?: number;
+  /**
+   * 止まっている球の重なりをほどくとき、1 サブステップで持ち上げてよい高さ（m）。小さいほどエネルギーが正確に保たれる。
+   * ほかの球に狭い釘の間へ押し込まれることがあるなら、挟まったままにならないよう大きくする
+   */
+  unwedge?: number;
   /** この速さ（法線方向 m/s）以上の衝突をイベントにする */
   impactThreshold?: number;
   /** 反発係数が 0 から立ち上がり始める速さと、素材の値に届く速さ */
@@ -70,16 +75,24 @@ export class BallWorld implements ContactSink {
   substeps = 0;
 
   private readonly colliders: readonly Collider[];
+  /** コライダーごとの、球の中心がこの外にあれば触れようのない範囲。[minX, maxX, minY, maxY] の繰り返し */
+  private readonly near: Float64Array;
   private readonly movers: readonly Mover[];
   private readonly sharedMovers: boolean;
   private readonly maxStep: number;
   private readonly maxTravel: number;
+  private readonly unwedge: number;
   private readonly impactThreshold: number;
   private readonly slowSpeed: number;
   private readonly fastSpeed: number;
 
   // 接触バッファ
   private count = 0;
+  /** 直前の gather で、触れる面も近くの動くものもなかった。その位置は clearX, clearY, clearZ */
+  private clear = false;
+  private clearX = 0;
+  private clearY = 0;
+  private clearZ = 0;
   private current = 0;
   private readonly gap = new Float64Array(MAX_CONTACTS);
   private readonly nx = new Float64Array(MAX_CONTACTS);
@@ -120,6 +133,7 @@ export class BallWorld implements ContactSink {
     sharedMovers = false,
     maxStep = 1 / 4000,
     maxTravel = radius * 0.1,
+    unwedge = 1e-8,
     impactThreshold = 0.05,
     restitutionSpeeds = [0.03, 0.2],
   }: BallWorldOptions) {
@@ -128,10 +142,18 @@ export class BallWorld implements ContactSink {
     this.gravity = gravity;
     this.drag = drag;
     this.colliders = colliders;
+    this.near = Float64Array.from(
+      colliders.flatMap(({ bounds }) => {
+        if (!bounds) return [-Infinity, Infinity, -Infinity, Infinity];
+        const reach = radius + CONTACT_MARGIN;
+        return [bounds.minX - reach, bounds.maxX + reach, bounds.minY - reach, bounds.maxY + reach];
+      })
+    );
     this.movers = [...new Set([...movers, ...colliders.flatMap(c => (c.mover ? [c.mover] : []))])];
     this.sharedMovers = sharedMovers;
     this.maxStep = maxStep;
     this.maxTravel = maxTravel;
+    this.unwedge = unwedge;
     this.impactThreshold = impactThreshold;
     [this.slowSpeed, this.fastSpeed] = restitutionSpeeds;
     this.touched = new Uint8Array(colliders.length);
@@ -237,8 +259,11 @@ export class BallWorld implements ContactSink {
   /** duration 秒だけ進める。記録間隔ごとに呼ぶ */
   advance(duration: number): void {
     const end = this.time + duration;
-    this.seekMovers(this.time);
-    this.gather();
+    // 前回から動かされておらず、まわりに何もなければ、調べ直さなくても同じ
+    if (!this.clear || this.x !== this.clearX || this.y !== this.clearY || this.z !== this.clearZ) {
+      this.seekMovers(this.time);
+      this.gather();
+    }
     let touch = TOUCH;
     let rewinds = 0;
     const { maxStep, maxTravel, gravity: g, drag, movers } = this;
@@ -339,6 +364,8 @@ export class BallWorld implements ContactSink {
   }
 
   private seekMovers(time: number): void {
+    // 共有しているものは、近づいたときだけ gather で時刻を合わせる
+    if (this.sharedMovers) return;
     const movers = this.movers;
     for (let i = 0; i < movers.length; i++) {
       movers[i].advanceTo(time);
@@ -347,12 +374,25 @@ export class BallWorld implements ContactSink {
 
   private gather(): void {
     this.count = 0;
-    const { colliders, x, y, z } = this;
+    const { colliders, near, sharedMovers, x, y, z } = this;
+    this.clear = sharedMovers;
     const reach = this.radius + CONTACT_MARGIN;
-    for (let i = 0; i < colliders.length; i++) {
+    for (let i = 0, o = 0; i < colliders.length; i++, o += 4) {
+      if (x < near[o] || x > near[o + 1] || y < near[o + 2] || y > near[o + 3]) continue;
+      if (sharedMovers) {
+        const { mover } = colliders[i];
+        if (mover) {
+          mover.advanceTo(this.time);
+          this.clear = false;
+        }
+      }
       this.current = i;
       colliders[i].query(x, y, z, reach, this);
     }
+    if (this.count > 0) this.clear = false;
+    this.clearX = x;
+    this.clearY = y;
+    this.clearZ = z;
   }
 
   private markTouched(touch: number): void {
@@ -700,7 +740,7 @@ export class BallWorld implements ContactSink {
       this.vz *= f;
     } else if (lift > 0 && fixed) {
       // 速さで払えない分は少しずつ（最初から重なって置かれた場合など）
-      const f = Math.min(1, (this.gravity * 1e-8) / lift);
+      const f = Math.min(1, (this.gravity * this.unwedge) / lift);
       dx *= f;
       dy *= f;
       dz *= f;

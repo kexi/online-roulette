@@ -1,5 +1,6 @@
 import {
   BallWorld,
+  type Bounds,
   type Collider,
   type ContactSink,
   type Material,
@@ -46,10 +47,16 @@ import {
 export const SAMPLE_DT = 1 / 240;
 /** 打ち出しの間隔（秒） */
 export const FIRE_INTERVAL = 0.6;
-/** これだけ打っても入らなければ、打ち出した全部を捨ててやり直す */
-export const MAX_VOLLEY_BALLS = 40;
+/**
+ * これだけ打っても入らなければ、打ち出した全部を捨ててやり直す。打ち続けて 2 分になる個数。
+ * 1 個の軌跡は 13〜20KB なので、記録も 4MB ほどまでに収まる
+ */
+export const MAX_VOLLEY_BALLS = 200;
 /** 1 個がこれより長く盤面に残ったら、引っかかったとみなす */
 const BALL_TIME_LIMIT = 10;
+/** 盤面でこれより長く STILL_DISTANCE（m）も動かなければ、ほかの球と支え合ってつかえたとみなす（秒） */
+const STILL_LIMIT = 1.5;
+const STILL_DISTANCE = 0.0005;
 
 export interface BoardBall {
   /** 打ち出した時刻（盤面の時計、秒） */
@@ -117,6 +124,7 @@ const shutterRoof = oncePerBall(
 class Shutter implements Collider, Mover, ContactSink {
   readonly surface: SurfaceKind = "wall";
   readonly material: Material;
+  readonly bounds: Bounds;
   readonly mover = this;
   private readonly roof: WallChain;
   private closeTime = Infinity;
@@ -131,6 +139,9 @@ class Shutter implements Collider, Mover, ContactSink {
   ) {
     this.material = MATERIALS[ball].rail;
     this.roof = shutterRoof(ball);
+    const { minX, maxX, minY, maxY } = this.roof.bounds;
+    const { x, y } = POCKETS[pocket];
+    this.bounds = { minX: minX + x, maxX: maxX + x, minY: minY + y - SHUTTER.liftTravel, maxY: maxY + y };
   }
 
   close(time: number, entered: boolean) {
@@ -178,8 +189,7 @@ const staticWalls = oncePerBall((ball): readonly Collider[] => {
 
 /** 釘の探索表は作るのに数 ms かかるので、レイアウトと球の種類ごとに 1 度だけ作る */
 const nailFields = oncePerBall(() => new WeakMap<NailLayout, PinField>());
-/** 釘を動かした直後や球を替えた直後に呼んでおくと、打ち出しのときに待たせない（呼ばなくても動く） */
-export const prepareNails = (nails: NailLayout, ball: BallKind): PinField => {
+const nailField = (nails: NailLayout, ball: BallKind): PinField => {
   const fields = nailFields(ball);
   let field = fields.get(nails);
   if (!field) {
@@ -209,6 +219,8 @@ interface LiveBall {
   recorder: TrajectoryRecorder;
   fireTime: number;
   gateTime: number | null;
+  /** 最後に動いたと認めた場所と時刻 */
+  still: { x: number; y: number; time: number };
 }
 
 export interface VolleyInput {
@@ -237,7 +249,7 @@ export const simulateVolley = ({ nails, power, ball: kind, rng }: VolleyInput): 
       })
   );
   const shutters = POCKETS.map((_, pocket) => new Shutter(pocket, kind));
-  const shared: readonly Collider[] = [prepareNails(nails, kind), ...staticWalls(kind), ...shutters, ...windmills];
+  const shared: readonly Collider[] = [nailField(nails, kind), ...staticWalls(kind), ...shutters, ...windmills];
   const group = new BallGroup({ ...materials.ball, movers: [...windmills, ...shutters] });
   const angles: number[][] = windmills.map(windmill => [windmill.angle]);
 
@@ -260,6 +272,7 @@ export const simulateVolley = ({ nails, power, ball: kind, rng }: VolleyInput): 
       colliders: [...shared, gate],
       sharedMovers: true,
       maxStep: 1 / 2400,
+      unwedge: 1e-5,
     })
       .setPosition(...LAUNCH_POINT, 0)
       .setVelocity(speed * Math.sin(LAUNCH_ANGLE), -speed * Math.cos(LAUNCH_ANGLE), 0);
@@ -267,7 +280,7 @@ export const simulateVolley = ({ nails, power, ball: kind, rng }: VolleyInput): 
     recorder.push(world, 0);
     group.add(world);
     order.set(world, order.size);
-    live.push({ world, gate, recorder, fireTime, gateTime: null });
+    live.push({ world, gate, recorder, fireTime, gateTime: null, still: { x: world.x, y: world.y, time: fireTime } });
   };
 
   const finish = ({ world, recorder, fireTime, gateTime }: LiveBall, exitTime: number, entered: boolean) => {
@@ -294,8 +307,13 @@ export const simulateVolley = ({ nails, power, ball: kind, rng }: VolleyInput): 
     if (windmills.some(({ angle }) => !Number.isFinite(angle))) return null;
     for (let i = live.length - 1; i >= 0; i--) {
       const ball = live[i];
-      const { world, gate, recorder } = ball;
+      const { world, gate, recorder, still } = ball;
       if (!world.finite || time - ball.fireTime > BALL_TIME_LIMIT) return null;
+      if (Math.hypot(world.x - still.x, world.y - still.y) > STILL_DISTANCE) {
+        still.x = world.x;
+        still.y = world.y;
+        still.time = time;
+      } else if (time - still.time > STILL_LIMIT) return null;
       recorder.push(world, 0);
       if (!gate.closed && world.x > (RAIL_RADIUS + 2 * BALL_RADIUS) * Math.cos(GATE_ANGLE) + BALL_RADIUS * 1.5) {
         gate.closed = true;

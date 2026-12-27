@@ -235,18 +235,24 @@ const ribbon = (points: readonly Point2[], half: number, back: number, front: nu
   return geometry;
 };
 
+/** 釘の頭の半径 */
+const NAIL_HEAD = NAIL_RADIUS * 2.1;
+/** 口のまわりの詰めて打った釘は、隣と重ならないように頭を小さくする */
+const SMALL_NAIL_HEAD = NAIL_RADIUS * 1.42;
+
 const createNails = () => {
-  // 頭の丸い釘。[半径, 高さ] を z 方向に立てる
-  const length = FRONT_Z - BACK_Z;
-  const profile = [
-    [NAIL_RADIUS, 0],
-    [NAIL_RADIUS, length - 0.0012],
-    [NAIL_RADIUS * 2.1, length - 0.0011],
-    [NAIL_RADIUS * 1.85, length - 0.0003],
-    [0, length],
-  ].map(([r, y]) => new THREE.Vector2(r, y));
-  const geometry = new THREE.LatheGeometry(profile, 10);
-  geometry.rotateX(Math.PI / 2);
+  /** 頭の丸い釘。[半径, 高さ] を z 方向に立てる */
+  const createGeometry = (head: number) => {
+    const length = FRONT_Z - BACK_Z;
+    const profile = [
+      [NAIL_RADIUS, 0],
+      [NAIL_RADIUS, length - 0.0012],
+      [head, length - 0.0011],
+      [head * 0.88, length - 0.0003],
+      [0, length],
+    ].map(([r, y]) => new THREE.Vector2(r, y));
+    return new THREE.LatheGeometry(profile, 10).rotateX(Math.PI / 2);
+  };
   const material = new THREE.MeshStandardMaterial({
     color: "#ffe2a4",
     emissive: "#ffb84d",
@@ -254,8 +260,15 @@ const createNails = () => {
     metalness: 1,
     roughness: 0.24,
   });
-  const nails = new THREE.InstancedMesh(geometry, material, NAILS.length);
-  nails.castShadow = true;
+  const isCrowded = NAILS.map(({ x, y }, i) =>
+    NAILS.some((other, k) => k !== i && Math.hypot(other.x - x, other.y - y) < NAIL_HEAD * 2)
+  );
+  const meshes = [NAIL_HEAD, SMALL_NAIL_HEAD].map((head, small) => {
+    const indices = NAILS.flatMap((_, i) => (Number(isCrowded[i]) === small ? [i] : []));
+    const nails = new THREE.InstancedMesh(createGeometry(head), material, indices.length);
+    nails.castShadow = true;
+    return { nails, indices };
+  });
   const matrix = new THREE.Matrix4();
   const base = new THREE.Vector3();
   const direction = new THREE.Vector3();
@@ -264,7 +277,8 @@ const createNails = () => {
   const one = new THREE.Vector3(1, 1, 1);
   /** 根元は動かさず、球の高さ（z = 0）で layout の位置を通るように傾ける */
   const lean = (layout: NailLayout, from: NailLayout = layout, progress = 1) => {
-    NAILS.forEach(({ x, y }, i) => {
+    const place = (nails: THREE.InstancedMesh, slot: number, i: number) => {
+      const { x, y } = NAILS[i];
       // 上の段から順に動かす。行き過ぎて揺れながら収まるので、小さい画面でも動いたことがわかる
       const delay = (0.35 * (FIELD_RADIUS - y)) / (2 * FIELD_RADIUS);
       const t = Math.min(1, Math.max(0, (progress - delay) / 0.65));
@@ -278,13 +292,16 @@ const createNails = () => {
         )
         .normalize();
       matrix.compose(base.set(x, y, NAIL_BASE_Z), rotation.setFromUnitVectors(up, direction), one);
-      nails.setMatrixAt(i, matrix);
-    });
-    nails.instanceMatrix.needsUpdate = true;
-    nails.computeBoundingSphere();
+      nails.setMatrixAt(slot, matrix);
+    };
+    for (const { nails, indices } of meshes) {
+      indices.forEach((i, slot) => place(nails, slot, i));
+      nails.instanceMatrix.needsUpdate = true;
+      nails.computeBoundingSphere();
+    }
   };
   lean(NAILS);
-  return { nails, lean };
+  return { nails: meshes.map(({ nails }) => nails), lean };
 };
 
 const createWindmill = (color: string) => {
@@ -454,7 +471,7 @@ export const createBoard = (compact: boolean): BoardView => {
   const openAngle = RAIL_END_ANGLE - Math.PI / 2;
 
   const { nails, lean } = createNails();
-  add(nails);
+  nails.forEach(add);
 
   // 入賞口。底は開いていて、入った球は透明な樋へ抜ける
   const cups = POCKET_CUPS.map(cup => {

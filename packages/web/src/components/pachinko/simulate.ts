@@ -288,10 +288,15 @@ export const simulatePhysics = (input: PhysicsInput): PachinkoPhysics => {
   throw new Error("pachinko simulation did not settle");
 };
 
-/** 1 ゲーム。席順は球の動きより先に、球の動きとは無関係に引く */
+/** 球の動きに席順を重ねて、当たりを決める。球の動きが席順に触れるのはここだけ */
+export const seatRun = (
+  physics: PachinkoPhysics,
+  { table, ball }: Pick<PhysicsInput, "table" | "ball">,
+  assignment: Assignment
+): PachinkoRun => ({ ...physics, table, ball, assignment, winner: assignment[physics.position] });
+
+/** 1 ゲーム。席順は球の動きより先に、球の動きとは無関係に引く。画面では同じことを、計算だけ Worker に任せて行う */
 export const simulatePachinko = (input: PhysicsInput): PachinkoRun => {
-  const { table, ball, rng } = input;
-  const assignment = drawAssignment(table.optionCount, rng);
-  const physics = simulatePhysics(input);
-  return { ...physics, table, ball, assignment, winner: assignment[physics.position] };
+  const assignment = drawAssignment(input.table.optionCount, input.rng);
+  return seatRun(simulatePhysics(input), input, assignment);
 };
