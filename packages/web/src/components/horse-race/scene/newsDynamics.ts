@@ -686,7 +686,9 @@ export class NewsDynamics {
         cap,
         sideburns: !female,
         fibers:
-          !crew && mesh.name === "Fibers" && mesh.material instanceof THREE.ShaderMaterial ? mesh.material : undefined,
+          this.contact.canBindGuides && mesh.name === "Fibers" && mesh.material instanceof THREE.ShaderMaterial
+            ? mesh.material
+            : undefined,
       });
     }
     for (const mesh of body.children) {

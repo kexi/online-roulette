@@ -35,6 +35,43 @@ export function fibers(role: Person, lamps?: HairLights) {
     vertexShader: /* glsl */ `
       attribute vec3 restPosition;
       attribute vec4 _contact;
+      #if !BOB && !MAIN_ANCHOR
+        uniform bool wearingHeadset;
+      #endif
+      #ifdef HEADSET
+        attribute float hairGrip;
+        uniform highp sampler2D padLimits;
+        uniform vec4 padGrid;
+        // X 軸の限界位置を頭部の奥行きと高さから引く。テクスチャの
+        // 上下に左右の表が並ぶため、反対の耳の値を補間に含めない。
+        float padBoundary(vec3 p) {
+          vec2 q = (p.zy-padGrid.xy) / padGrid.z + padGrid.w;
+          ivec2 size = textureSize(padLimits,0);
+          size.y /= 2;
+          if (any(lessThan(q,vec2(0.))) || any(greaterThanEqual(q,vec2(size)-1.))) return .14;
+          ivec2 cell = ivec2(q);
+          if (p.x <= 0.) cell.y += size.y;
+          vec2 t = fract(q);
+          float a = mix(texelFetch(padLimits,cell,0).r,texelFetch(padLimits,cell+ivec2(1,0),0).r,t.x);
+          float b = mix(texelFetch(padLimits,cell+ivec2(0,1),0).r,texelFetch(padLimits,cell+ivec2(1,1),0).r,t.x);
+          return mix(a,b,t.y);
+        }
+        vec3 fitHeadset(vec3 p) {
+          p = mix(p,restPosition,hairGrip);
+          float edge = padBoundary(p);
+          p.x = clamp(p.x,-edge,edge);
+          float dy = p.y-.131;
+          float dz = abs(p.z-.008);
+          if (dz < .017 && dy > 0.) {
+            float r = length(vec2(p.x/.086,dy/.116));
+            float grip = 1.-smoothstep(.011,.017,dz);
+            float scale = 1.-grip*max(0.,1.-.993/max(r,.001));
+            p.x *= scale;
+            p.y = .131+dy*scale;
+          }
+          return p;
+        }
+      #endif
       #ifdef HAIR_PARTICLES
         attribute vec4 hairIndices;
         attribute vec4 hairWeights;
@@ -42,9 +79,13 @@ export function fibers(role: Person, lamps?: HairLights) {
         uniform mat4 intoChest, intoHead;
         uniform vec3 shoulderL, shoulderR;
         uniform vec4 collar;
-        // HairContactと同じ肩・襟・首。耳当てのあるADはCPUで解く。
+        // 毛根は固定。HairContact と同じ順序で機材、肩、襟と首に沿わせる。
         vec3 fitGuide(vec3 p) {
-          if (uv.y <= 0. || p.y > .118) return p;
+          if (uv.y <= 0.) return p;
+          #ifdef HEADSET
+            if (wearingHeadset) p = fitHeadset(p);
+          #endif
+          if (p.y > .118) return p;
           vec3 q = (intoChest * vec4(p, 1.)).xyz;
           if (q.y > .143) return p;
           vec3 axis = q.x > 0. ? shoulderL : shoulderR;
@@ -73,9 +114,6 @@ export function fibers(role: Person, lamps?: HairLights) {
           float gap = _contact.w+dot(strand-restPosition,_contact.xyz);
           return strand + _contact.xyz*max(0.,-gap);
         }
-      #endif
-      #if !BOB && !MAIN_ANCHOR
-        uniform bool wearingHeadset;
       #endif
       uniform float resolution;
       uniform vec3 keyDirection, rimDirection;

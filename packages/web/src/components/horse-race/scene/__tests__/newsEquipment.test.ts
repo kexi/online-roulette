@@ -2,17 +2,21 @@ import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { expandNormals } from "../models";
 import { neutral, sampleAction, type NewsPose } from "../newsActions";
 import { NewsCrew } from "../newsCrew";
 import { sampleFrame, type Choreography } from "../newsDance";
 import { HairContact } from "../newsHairContact";
+import { fitEarPads } from "../newsEquipment";
+import { fibers } from "../newsFibers";
+import type { CastAssets } from "../newsWardrobe";
 import { modelBytes } from "./modelBytes";
 
 const dance: Choreography = JSON.parse(
   readFileSync(new URL("../../../../../public/models/news/dance.json", import.meta.url), "utf8")
 );
+let files: CastAssets;
 let actor: NewsCrew;
 let head: THREE.Object3D;
 const material = new THREE.MeshStandardMaterial();
@@ -24,7 +28,8 @@ beforeAll(async () => {
     return expandNormals(await loader.parseAsync(await modelBytes(`news-${model}.glb`), ""));
   };
   const [human, wardrobe, equipment] = await Promise.all(["ad", "wardrobe", "equipment"].map(read));
-  actor = new NewsCrew({ human, wardrobe, equipment }, part => (part.materialName === "StaffShirt" ? polo : material));
+  files = { human, wardrobe, equipment };
+  actor = new NewsCrew(files, part => (part.materialName === "StaffShirt" ? polo : material));
   head = actor.group.getObjectByName("AD_Head")!;
 });
 
@@ -254,6 +259,49 @@ it("装着時だけ左右のパッドと頭頂バンドが近くの毛束の横�
   contact.project(loose, 0, probes[1]);
   expect(loose.x).toBe(-0.108);
   band.visible = true;
+});
+
+it("ADの毛束は左右の耳当てと同じ境界をGPUで参照し、首を振っても頂点バッファを転送し直さない", () => {
+  const hair = fibers("AD");
+  const crew = new NewsCrew(files, part => (part.materialName === "Fibers" ? hair : material));
+  const head = crew.group.getObjectByName("AD_Head")!;
+  const pad = fitEarPads(head)!;
+  const { position, hairGrip } = (head.getObjectByName("Fibers") as THREE.Mesh).geometry.attributes;
+  const texture: THREE.DataTexture = hair.uniforms.padLimits.value;
+  const grid: THREE.Vector4 = hair.uniforms.padGrid.value;
+  const { data, width, height } = texture.image;
+  const point = new THREE.Vector3();
+  let maximum = 0;
+  for (let side = 0; side < 2; side++) {
+    const rows = height / 2;
+    for (let y = 1; y < rows - 1; y++)
+      for (let z = 1; z < width - 1; z++) {
+        point.set(side === 0 ? 0.15 : -0.15, grid.y + (y - grid.w) * grid.z, grid.x + (z - grid.w) * grid.z);
+        pad.project(point);
+        const limit = (data as Float32Array)[(side * rows + y) * width + z];
+        maximum = Math.max(maximum, Math.abs(Math.abs(point.x) - limit));
+      }
+  }
+  expect(maximum).toBeLessThan(0.000001);
+  expect(hair.defines.HEADSET).toBe(1);
+  expect(hairGrip.count).toBe(position.count);
+  let pressure = 0,
+    mismatch = 0;
+  for (let i = 0; i < hairGrip.count; i += 2) {
+    pressure = Math.max(pressure, hairGrip.getX(i));
+    const difference = hairGrip.getX(i) !== hairGrip.getX(i + 1);
+    if (difference) mismatch++;
+  }
+  expect(pressure).toBeCloseTo(0.978, 4);
+  expect(mismatch).toBe(0);
+  const version = (position as THREE.BufferAttribute).version;
+  crew.update(1 / 30, sampleAction("turn", 1, true));
+  expect((position as THREE.BufferAttribute).version).toBe(version);
+  const released = vi.fn();
+  texture.addEventListener("dispose", released);
+  crew.dispose();
+  hair.dispose();
+  expect(released).toHaveBeenCalledOnce();
 });
 
 it("スタッフ証の印刷面は胸の前、無線機の表示面は腰帯と同じ高さにある", () => {

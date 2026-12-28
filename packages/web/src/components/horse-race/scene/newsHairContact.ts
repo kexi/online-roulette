@@ -37,8 +37,13 @@ export class HairContact {
     this.pads = fitEarPads(head);
   }
 
+  // 耳当てのメッシュがない旧モデルは楕円近似の CPU 判定を残す。
+  get canBindGuides() {
+    return !this.earphone || !!this.pads;
+  }
+
   // 複数の毛で共有する格子の変位だけを送る。表と裏の2頂点は必ず同じ
-  // 格子点を参照させる。動的な耳当て形状を持つADは従来のCPU判定を使う。
+  // 格子点を参照させる。
   bindGuides(
     material: THREE.ShaderMaterial,
     geometry: THREE.BufferGeometry,
@@ -59,6 +64,7 @@ export class HairContact {
     geometry.setAttribute("hairIndices", new THREE.BufferAttribute(ids, 4));
     geometry.setAttribute("hairWeights", new THREE.BufferAttribute(gains, 4));
     material.defines.HAIR_PARTICLES = particles.length;
+    this.pads?.bindGuides(material, geometry);
     Object.assign(material.uniforms, {
       guideOffset: { value: particles },
       intoChest: { value: this.intoChest },
@@ -94,7 +100,7 @@ export class HairContact {
   // ヘッドバンドは頭に固定。外へ押し出すと髪が機材を覆うので、
   // バンドの内周と耳当ての内面までに毛束の動ける範囲を絞る。
   private headset(p: THREE.Vector3, rest?: ArrayLike<number>, start = 0) {
-    this.pads?.(p, rest, start);
+    this.pads?.project(p, rest, start);
     const dy = p.y - 0.131,
       dz = p.z - 0.008;
     const reach = this.pads ? 0.017 : 0.014;

@@ -310,27 +310,47 @@ export function fitEarPads(head: THREE.Object3D) {
     const b = lerp(table[first + columns], table[first + columns + 1], column - c);
     return lerp(a, b, row - r);
   }
-  function pressure(x: number, y: number, z: number) {
+  function friction(x: number, y: number, z: number) {
     const band = smoothstep(y, 0.116, 0.142) * (1 - smoothstep(Math.abs(z - 0.008), 0.012, 0.025));
     const pad = smoothstep(Math.abs(x) - boundary(x, y, z), -0.025, -0.006);
-    return Math.max(band, pad);
+    return 0.978 * Math.max(band, pad);
   }
 
-  return (p: THREE.Vector3, rest?: ArrayLike<number>, start = 0) => {
+  function project(p: THREE.Vector3, rest?: ArrayLike<number>, start = 0) {
     // 耳の後ろから顔側へ滑る毛先を単に内側へ押すと、耳を横切る。
     // 当て面とバンドの下だけ静止摩擦を効かせ、自由端の動きは残す。
     if (rest) {
       const x = rest[start],
         y = rest[start + 1],
         z = rest[start + 2];
-      const grip = 0.978 * pressure(x, y, z);
+      const grip = friction(x, y, z);
       p.x = lerp(p.x, x, grip);
       p.y = lerp(p.y, y, grip);
       p.z = lerp(p.z, z, grip);
     }
     const limit = boundary(p.x, p.y, p.z);
     p.x = Math.sign(p.x) * Math.min(Math.abs(p.x), limit);
-  };
+  }
+
+  function bindGuides(material: THREE.ShaderMaterial, guides: THREE.BufferGeometry) {
+    // パッド下の静止摩擦は毛の静止位置だけで決まる。束を複製するたびに
+    // 同じ座標で耳当てを読むと、頂点シェーダーの参照回数が倍になる。
+    const rest = guides.getAttribute("restPosition");
+    const grip = new Float32Array(rest.count);
+    for (let i = 0; i < rest.count; i += 2) {
+      grip[i] = grip[i + 1] = friction(rest.getX(i), rest.getY(i), rest.getZ(i));
+    }
+    guides.setAttribute("hairGrip", new THREE.BufferAttribute(grip, 1));
+    // 左右の表を uniform 配列に置くと WebGL2 の頂点 uniform 上限を超える。
+    // CPU で作った表をそのまま使い、線形フィルターの拡張には依存しない。
+    const limits = new THREE.DataTexture(table, columns, 2 * rows, THREE.RedFormat, THREE.FloatType);
+    limits.needsUpdate = true;
+    material.defines.HEADSET = 1;
+    material.uniforms.padLimits = { value: limits };
+    material.uniforms.padGrid = { value: new THREE.Vector4(min.z, min.y, pitch, radius) };
+    material.addEventListener("dispose", () => limits.dispose());
+  }
+  return { project, bindGuides };
 }
 
 const beltSections = 20;
