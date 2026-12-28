@@ -10,9 +10,11 @@ export interface DetailOptions {
   period: number;
   /**
    * どの座標で引くか。world は動かない物（床・デスク）、object は動く物（キャスターの服・髪・肌）。
-   * object にすると、頭を回しても模様が体に貼りついたまま動く
+   * 頭部は object、物理変形する布・毛髪は rest で変形前の座標を使う
    */
-  space: "world" | "object";
+  space: "world" | "object" | "rest";
+  /** 裾の接触処理で既に法線を更新した面には再度曲げを加えない。 */
+  dynamicNormals?: boolean;
   /** テクスチャの軸の入れ替え（例: "yxz" で木目を横向きに） */
   swizzle?: string;
   /** diffuseColor を変える GLSL。vec4 detail（各チャンネル 0..1）が使える */
@@ -34,6 +36,7 @@ export interface DetailOptions {
 export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, options: DetailOptions): T => {
   const swizzle = options.swizzle ?? "xyz";
   const bump = options.bump ?? 0;
+  const useRest = options.space === "rest";
   material.onBeforeCompile = shader => {
     shader.uniforms.uDetail = { value: options.texture };
     if (options.uniforms) Object.assign(shader.uniforms, options.uniforms);
@@ -41,12 +44,13 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
       .replace(
         "#include <common>",
         `#include <common>
+        ${useRest ? "attribute vec3 restPosition; varying vec3 vRestView;" : ""}
         varying vec3 vDetailPos;`
       )
       .replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
-        vec3 detailSource = transformed;
+        vec3 detailSource = ${useRest ? "restPosition" : "transformed"};
         ${
           options.space === "world"
             ? `
@@ -56,6 +60,16 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
         detailSource = (modelMatrix * vec4(detailSource, 1.0)).xyz;`
             : ""
         }
+        ${
+          useRest
+            ? `
+        vec4 fitted = vec4(restPosition,1.);
+        #ifdef USE_SKINNING
+          fitted = skinMatrix * fitted;
+        #endif
+        vRestView = (modelViewMatrix * fitted).xyz;`
+            : ""
+        }
         vDetailPos = detailSource.${swizzle} * ${(1 / options.period).toFixed(6)};`
       );
     shader.fragmentShader = shader.fragmentShader
@@ -63,6 +77,7 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
         "#include <common>",
         `#include <common>
         uniform highp sampler3D uDetail;
+        ${useRest ? "varying vec3 vRestView;" : ""}
         varying vec3 vDetailPos;
         ${options.declarations ?? ""}
         // 高さの勾配から法線を傾ける（three.js の bumpmap と同じ求め方。UV がいらない）
@@ -92,6 +107,16 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
         "#include <normal_fragment_maps>",
         `#include <normal_fragment_maps>
         {
+          ${
+            useRest && !options.dynamicNormals
+              ? `
+          // 補間した法線の滑らかさを残し、布と毛束の動きによる面の傾きだけを加える。
+          vec3 restFace = cross(dFdx(vRestView), dFdy(vRestView));
+          vec3 deformed = cross(dFdx(vViewPosition), dFdy(vViewPosition));
+          vec3 bend = deformed / max(1e-15,length(deformed)) - restFace / max(1e-15,length(restFace));
+          normal = normalize(normal + bend / max(1.,length(bend)*2.));`
+              : ""
+          }
           float h = detail.a;
           vec2 dHdxy = vec2(dFdx(h), dFdy(h)) * ${bump.toFixed(4)};
           normal = detailBump(-vViewPosition, normal, dHdxy, faceDirection);
@@ -100,7 +125,7 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
     }
   };
   material.customProgramCacheKey = () =>
-    `detail:${options.space}:${swizzle}:${bump}:${options.period}:${options.color ?? ""}:${options.roughness ?? ""}`;
+    `detail:${options.space}:${options.dynamicNormals}:${swizzle}:${bump}:${options.period}:${options.color ?? ""}:${options.roughness ?? ""}`;
   return material;
 };
 

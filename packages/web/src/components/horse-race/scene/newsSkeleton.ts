@@ -1,0 +1,846 @@
+import * as THREE from "three";
+import { layerContact } from "./newsContact";
+import { bindPalms } from "./newsPalm";
+import { gripCueCard } from "./newsCardGrip";
+import { SleeveFit } from "./newsSleeves";
+import { LapContact } from "./newsLap";
+import type { NewsHead, Person } from "./newsHead";
+import type { CastAssets } from "./newsWardrobe";
+import { stride, type DancePose, type NewsPose } from "./newsActions";
+
+interface RestPose {
+  arm: THREE.Vector3Tuple[];
+  leg: THREE.Vector3Tuple[];
+  fingers: THREE.Vector3Tuple[];
+  palm: THREE.Vector4Tuple;
+  open: THREE.Vector4Tuple[];
+}
+
+const { clamp, smoothstep, lerp } = THREE.MathUtils;
+function bone(parent: THREE.Object3D, name: string, offset: THREE.Vector3) {
+  const joint = new THREE.Bone();
+  joint.name = name;
+  joint.position.copy(offset);
+  parent.add(joint);
+  return joint;
+}
+
+// 上腕と前腕、大腿と下腿で共通の二関節IK。肘と膝の向きは目標点だけでは
+// 決まらないため、曲げたい方向を軸と直交する平面に射影しておく。
+class Limb {
+  readonly start: THREE.Vector3;
+  readonly end: THREE.Vector3;
+  readonly first: THREE.Bone;
+  readonly hinge: THREE.Bone;
+  readonly tip: THREE.Bone;
+  readonly goal = new THREE.Vector3();
+  readonly pole = new THREE.Vector3();
+  readonly total: number;
+  private readonly base = new THREE.Vector3();
+  private readonly axis = new THREE.Vector3();
+  private readonly segment = new THREE.Vector3();
+  private readonly tmp = new THREE.Vector3();
+  private readonly world = new THREE.Quaternion();
+  private readonly inv = new THREE.Quaternion();
+  private readonly a: number;
+  private readonly b: number;
+
+  constructor(points: THREE.Vector3Tuple[], names: string[], side: string, parent: THREE.Bone, origin: THREE.Vector3) {
+    const [start, middle, end] = points.map(p => new THREE.Vector3(...p));
+    this.start = start;
+    this.end = end;
+    this.first = bone(parent, names[0] + side, start.clone().sub(origin));
+    this.hinge = bone(this.first, names[1] + side, middle.clone().sub(start));
+    this.tip = bone(this.hinge, names[2] + side, end.clone().sub(middle));
+    this.a = this.hinge.position.length();
+    this.b = this.tip.position.length();
+    this.total = this.a + this.b;
+  }
+
+  solve(origin: THREE.Vector3, rotation: THREE.Quaternion) {
+    this.base.copy(this.first.position).applyQuaternion(rotation).add(origin);
+    const distance = this.axis.subVectors(this.goal, this.base).length();
+    this.axis.normalize();
+    const reach = clamp(distance, Math.abs(this.a - this.b) + 1e-6, this.total - 1e-6);
+    const x = (this.a * this.a - this.b * this.b + reach * reach) / (2 * reach);
+    const h = Math.sqrt(Math.max(0, this.a * this.a - x * x));
+    this.pole.addScaledVector(this.axis, -this.pole.dot(this.axis)).normalize();
+    this.segment.copy(this.axis).multiplyScalar(x).addScaledVector(this.pole, h);
+    this.world.setFromUnitVectors(this.tmp.copy(this.hinge.position).normalize(), this.segment.normalize());
+    this.first.quaternion.copy(this.inv.copy(rotation).invert()).multiply(this.world);
+    this.hinge.quaternion.copy(this.world).invert();
+    this.segment.multiplyScalar(-this.a).addScaledVector(this.axis, reach).normalize();
+    this.world.setFromUnitVectors(this.tmp.copy(this.tip.position).normalize(), this.segment);
+    this.hinge.quaternion.multiply(this.world);
+    this.tip.quaternion.copy(this.world).invert();
+  }
+}
+
+// ADはカンペを持った姿勢が原型。骨の重みだけを動かすと、原型の時点で
+// 交差した肘の内側が戻らないため、バインド前に長手方向だけを広げる。
+function relaxElbows(geometry: THREE.BufferGeometry, sides: Side[]) {
+  const { position, normal, uv1 } = geometry.attributes;
+  const frames = sides.map(({ arm }) => {
+    const upper = arm.hinge.position.clone().normalize();
+    const lower = arm.tip.position.clone().normalize();
+    return {
+      center: arm.start.clone().add(arm.hinge.position),
+      along: lower.clone().add(upper).normalize(),
+      across: lower.clone().cross(upper).normalize(),
+      inward: lower.sub(upper).normalize(),
+    };
+  });
+  const adjusted = new Map<number, number>();
+  const point = new THREE.Vector3();
+  for (let i = 0; i < position.count; i++) {
+    const offset = uv1.getY(i) - 32 / 56;
+    const inElbow = uv1.getX(i) === 0 && Math.abs(offset) < 0.13;
+    if (!inElbow) continue;
+    const { center, along, across, inward } = frames[position.getX(i) > 0 ? 1 : 0];
+    point.fromBufferAttribute(position, i).sub(center);
+    const distance = point.dot(along);
+    const weight =
+      smoothstep(point.dot(inward), -0.01, 0.016) *
+      (1 - smoothstep(Math.abs(offset), 0.025, 0.13)) *
+      (1 - smoothstep(Math.abs(distance), 0.012, 0.047));
+    if (!weight) continue;
+    // 折り目の中央は皮膚が寄る。両脇まで同じ間隔に詰めると肘が痩せてしまう。
+    const edge = smoothstep(point.dot(across) ** 2, 0, 0.04 ** 2);
+    const target = lerp(0.16, 0.42, edge) * offset - 0.003;
+    point.addScaledVector(along, (target - distance) * weight).add(center);
+    adjusted.set(i, weight);
+    position.setXYZ(i, point.x, point.y, point.z);
+  }
+  // 掌の補正済みの法線に影響が及ばないよう、肘の内側だけ差し替える。
+  geometry.deleteAttribute("normal");
+  geometry.computeVertexNormals();
+  const recalculated = geometry.attributes.normal;
+  geometry.setAttribute("normal", normal);
+  const next = new THREE.Vector3();
+  for (const [i, weight] of adjusted) {
+    point.fromBufferAttribute(normal, i).lerp(next.fromBufferAttribute(recalculated, i), weight).normalize();
+    normal.setXYZ(i, point.x, point.y, point.z);
+  }
+}
+
+const forward = new THREE.Vector3(0, 0, 1);
+const lateral = new THREE.Vector3(1, 0, 0);
+const up = new THREE.Vector3(0, 1, 0);
+const down = new THREE.Vector3(0, -1, 0);
+
+function sidePhase(sign: number, entry: number) {
+  const span = 0.63;
+  const offset = sign > 0 ? 0.5 : 0;
+  const t = entry / span + offset;
+  const swing = smoothstep(t % 1, 0.09, 0.91);
+  const plant = (Math.floor(t) + swing - offset) * span;
+  return { slide: plant - entry, lift: 0.073 * Math.sin(Math.PI * swing) ** 2 };
+}
+// 左右で台本を押さえるときの指の曲がり方が異なる。
+const restingHand = { L: [0.03, 0.095, 0.36, 0.48, 0.49], R: [0.03, 0, 0.2, 0.48, 0.52] };
+// 正面の靴間隔と側面の重心線を同じ脚長で満たす。足首の間隔だけを
+// 狭めると余った長さで膝が前に出て、スカートまで前に引っ張られる。
+const heelInset = 0.064;
+const heelSetback = 0.025;
+const hipAdvance = 0.018;
+const thoracicAdvance = 0.026;
+
+class Side {
+  readonly arm: Limb;
+  readonly leg: Limb;
+  readonly clavicle: THREE.Bone;
+  readonly deltoid: THREE.Bone;
+  readonly fold: THREE.Bone;
+  private readonly shoulderFrame = new THREE.Quaternion();
+  private readonly pivot = new THREE.Vector3();
+  private readonly humerus = new THREE.Vector3();
+  readonly fingers: THREE.Bone[] = [];
+  readonly sign: number;
+  readonly palm: THREE.Quaternion;
+  readonly open: THREE.Quaternion[];
+  private readonly grip = new THREE.Quaternion();
+  private readonly target = new THREE.Vector3();
+  private readonly turn = new THREE.Quaternion();
+  private readonly rest = new THREE.Quaternion();
+  private readonly offset: THREE.Vector3;
+  constructor(
+    pose: RestPose,
+    side: string,
+    torso: THREE.Bone,
+    chest: THREE.Vector3,
+    pelvis: THREE.Bone,
+    private readonly skirted: boolean
+  ) {
+    this.sign = side === "L" ? 1 : -1;
+    const sternum = new THREE.Vector3(this.sign * 0.026, 0.011, 0.024);
+    this.clavicle = bone(torso, "Clavicle" + side, sternum);
+    this.arm = new Limb(pose.arm, ["Shoulder", "Elbow", "Wrist"], side, this.clavicle, chest.clone().add(sternum));
+    this.deltoid = bone(this.clavicle, "Deltoid" + side, this.arm.first.position);
+    this.fold = bone(this.arm.first, "ElbowFold" + side, this.arm.hinge.position);
+    this.leg = new Limb(pose.leg, ["Hip", "Knee", "Ankle"], side, pelvis, pelvis.position);
+    this.offset = this.arm.first.position.clone().add(sternum);
+    this.open = pose.open.map(q => new THREE.Quaternion(...q));
+    this.palm = new THREE.Quaternion(...pose.palm);
+    this.palm.y *= this.sign;
+    this.palm.z *= this.sign;
+    for (const [id, name] of ["Thumb", "Index", "Middle", "Ring", "Little"].entries()) {
+      let parent = this.arm.tip,
+        previous = this.arm.end;
+      for (let i = 0; i < 3; i++) {
+        const p = new THREE.Vector3(...pose.fingers[3 * id + i]);
+        parent = bone(parent, name + (i + 1) + side, p.clone().sub(previous));
+        previous = p;
+        this.fingers.push(parent);
+      }
+    }
+  }
+
+  // 肩甲帯は胸骨側を支点に持ち上がる。上腕と同じ角度で回すと、脇の布まで裏返る。
+  private socket(chest: THREE.Vector3, rotation: THREE.Quaternion) {
+    const { arm, clavicle } = this;
+    const rest = this.pivot.copy(this.offset).sub(clavicle.position);
+    const direction = this.humerus.copy(arm.first.position).sub(clavicle.position).normalize();
+    arm.first.position.copy(rest);
+    clavicle.quaternion.setFromUnitVectors(rest.normalize(), direction);
+    this.pivot.copy(clavicle.position).applyQuaternion(rotation).add(chest);
+    this.shoulderFrame.multiplyQuaternions(rotation, clavicle.quaternion);
+  }
+
+  private volume() {
+    // 補助骨で回転を二段に分け、上腕や肘を深く曲げたときの断面の潰れを抑える。
+    this.deltoid.quaternion.identity().slerp(this.arm.first.quaternion, 0.43);
+    this.fold.quaternion.identity().slerp(this.arm.hinge.quaternion, 0.5);
+  }
+
+  // 正面で観測できる足首の座標を地面へ固定し、膝の横移動はIKの曲げ方向に使う。
+  placeFoot(dance: DancePose, hips: THREE.Vector3) {
+    const k = this.sign > 0 ? 2 : 0;
+    const { leg } = this;
+    const p = dance.joints;
+    const unit = leg.total / 121;
+    const lift = clamp(275 - p[25 + k], 0, 28) * unit;
+    leg.goal.set(hips.x + (p[24 + k] - 144) * unit, leg.end.y + lift, hips.z + 0.045 + lift * 0.64);
+    // 画面端から入る間だけ足を交互に運ぶ。各歩の接地中は体の移動を相殺する。
+    const entering = dance.entry > 0;
+    if (entering) {
+      const phase = sidePhase(this.sign, dance.entry);
+      leg.goal.x += phase.slide;
+      leg.goal.y += phase.lift;
+    }
+  }
+
+  dance(dance: DancePose, pelvis: THREE.Bone, chest: THREE.Vector3, rotation: THREE.Quaternion) {
+    const side = this.sign;
+    const k = side > 0 ? 2 : 0;
+    const { arm, leg } = this;
+    const p = dance.joints;
+    const bend = p[20 + k] - (p[16 + k] + p[24 + k]) * 0.5;
+    leg.pole.set(clamp(bend / 21, -1.18, 1.18) + 0.11 * side, 0, 1);
+    leg.solve(pelvis.position, pelvis.quaternion);
+    leg.tip.rotateY(side * 0.088);
+
+    // 肩と骨盤の傾きを独立させる。鎖骨の可動範囲で肩の高さの差を吸収する。
+    arm.first.position.copy(this.offset);
+    arm.first.position.y += side * clamp((dance.shoulders - dance.sway) * 0.12, -0.026, 0.026);
+    arm.first.position.z += 0.018 * dance.armsForward[side > 0 ? 1 : 0];
+    this.socket(chest, rotation);
+    arm.goal.copy(arm.first.position).applyQuaternion(this.shoulderFrame).add(this.pivot);
+    const upper = arm.hinge.position.length(),
+      lower = arm.tip.position.length();
+    const scale = arm.total / 78;
+    const elbowX = (p[8 + k] - p[4 + k]) * scale,
+      elbowY = (p[5 + k] - p[9 + k]) * scale;
+    const wristX = (p[12 + k] - p[8 + k]) * scale,
+      wristY = (p[9 + k] - p[13 + k]) * scale;
+    const cross = dance.armsForward[side > 0 ? 1 : 0];
+    const stretch = clamp(Math.hypot(wristX, wristY) / lower, 0, 1);
+    // 奥行きは単眼映像では決まらない。胸の前を横切る手は手前、肘は体側に逃がす。
+    const back = Math.sqrt(Math.max(0, upper * upper - elbowX * elbowX - elbowY * elbowY));
+    const drive = cross * (0.079 + 0.055 * stretch) - 0.012 - (1 - cross) * back * 0.36;
+    const outside = Math.max(0.018, elbowX * side);
+    arm.pole.set(outside * side, Math.min(-0.075, elbowY), drive).setLength(upper);
+    const toHand = this.target.set(
+      wristX,
+      wristY,
+      Math.max(0.055 + 0.07 * cross, lower * Math.sqrt(Math.max(0, 1 - stretch * stretch)))
+    );
+    toHand.setLength(lower);
+    arm.goal.add(arm.pole).add(toHand);
+    arm.solve(this.pivot, this.shoulderFrame);
+
+    const hand = dance.hands[side > 0 ? 1 : 0];
+    const [wrist, pronation, spread] = hand;
+    this.turn.setFromAxisAngle(forward, Math.PI).multiply(this.palm);
+    this.grip.setFromAxisAngle(up, -side * (1.3 - 0.74 * pronation)).multiply(this.turn);
+    toHand.y -= 0.011;
+    this.grip.premultiply(this.turn.setFromUnitVectors(down, toHand.normalize()));
+    this.grip.premultiply(this.turn.setFromAxisAngle(forward, 0.62 * wrist));
+    arm.tip.quaternion.multiply(this.grip);
+    this.distributeTwist();
+    this.volume();
+    for (const [i, joint] of this.fingers.entries()) {
+      const digit = Math.floor(i / 3);
+      const curl = hand[3 + digit];
+      const thumb = i < 3;
+      if (thumb) {
+        joint.quaternion.identity().slerp(this.open[i], 1 - 0.95 * curl);
+        continue;
+      }
+      // 第2関節の回転軸は指の開き成分を含まない。指先を軽く握り込む。
+      const flex = this.open[i - (i % 3) + 1];
+      const axis = this.target.set(flex.x, flex.y, flex.z).normalize();
+      const bend = (i % 3 === 0 ? 1.03 : i % 3 === 1 ? 1.46 : 0.85) * curl;
+      joint.quaternion.copy(this.open[i]);
+      joint.quaternion.premultiply(this.turn.setFromAxisAngle(axis, -bend));
+      const base = i % 3 === 0;
+      if (base)
+        joint.quaternion.premultiply(this.turn.setFromAxisAngle(forward, side * (digit - 2.5) * spread * 0.105));
+    }
+  }
+
+  private distributeTwist() {
+    const { arm } = this;
+    // 手首にひねりが集中すると線形スキニングで細く潰れる。前腕の長軸に沿った
+    // 回転を分離し、肘のほうに分配して手のひらの最終姿勢を保つ。
+    const q = arm.tip.quaternion;
+    const axis = this.target.copy(arm.tip.position).normalize();
+    const roll = axis.x * q.x + axis.y * q.y + axis.z * q.z;
+    this.turn.set(axis.x * roll, axis.y * roll, axis.z * roll, q.w).normalize();
+    arm.hinge.quaternion.multiply(this.turn);
+    arm.tip.quaternion.premultiply(this.turn.invert());
+  }
+
+  step(pose: NewsPose, pelvis: THREE.Bone) {
+    const leg = this.leg;
+    leg.goal.copy(leg.end);
+    const weight = pose.walkOn?.strideWeight ?? (pose.walking ? 1 : 0);
+    const feetTogether = this.skirted && pose.stand >= 0 && weight < 1;
+    const heelsTogether = feetTogether && pose.tpose;
+    if (feetTogether) {
+      leg.goal.x -= this.sign * (heelsTogether ? heelInset : 0.026) * (1 - weight);
+      leg.goal.z -= heelSetback * pose.stand * (1 - weight);
+    }
+    let footPitch = 0;
+    if (pose.walking) {
+      // 接地中の足の目標はワールド座標で一定。遊脚期だけ前の接地点から次へ補間する。
+      const offset = this.sign > 0 ? 0 : 0.5;
+      const phase = pose.cycles + offset;
+      const t = phase - Math.floor(phase);
+      const swing = clamp((t - 0.56) / 0.44, 0, 1);
+      leg.goal.z += weight * stride * (Math.floor(phase) - offset + 0.28 + smoothstep(swing, 0, 1) - pose.cycles);
+      // 蹴り出しではつま先、次の着地前には踵を支点に靴底を回す。
+      footPitch =
+        0.36 * smoothstep(swing, 0, 0.32) * (1 - smoothstep(swing, 0.32, 0.78)) -
+        0.13 * smoothstep(swing, 0.65, 0.84) * (1 - smoothstep(swing, 0.84, 1));
+      footPitch *= weight;
+      const lift = (footPitch > 0 ? (this.skirted ? 0.125 : 0.181) : -0.065) * Math.sin(footPitch);
+      leg.goal.y += lift + weight * 0.036 * Math.sin(swing * Math.PI) ** 2;
+    }
+    leg.pole.copy(leg.hinge.position);
+    if (pose.stand >= 0 || pose.shift !== 0) leg.pole.set(0, 0, 1);
+    leg.solve(pelvis.position, pelvis.quaternion);
+    leg.tip.rotateX(footPitch);
+    // 動画の正面では靴先が少し離れ、背面ではかかとが寄る。
+    // 平行のまま足首を寄せると、パンプスの一番広い部分が重なる。
+    if (heelsTogether) leg.tip.rotateY(this.sign * 0.105);
+  }
+
+  move(
+    pose: NewsPose,
+    breath: number,
+    yaw: number,
+    chest: THREE.Vector3,
+    rotation: THREE.Quaternion,
+    card?: THREE.Group,
+    cardOrigin?: THREE.Vector3
+  ) {
+    const arm = this.arm,
+      side = this.sign;
+    arm.first.position.copy(this.offset);
+    arm.first.position.y += breath * 0.003;
+    arm.first.position.x += yaw * 0.006;
+    arm.first.position.z -= yaw * arm.start.x * 0.09;
+    arm.goal.copy(arm.end);
+    this.grip.identity();
+    const left = side === 1;
+    const presenterCard = card && !cardOrigin && !pose.tpose ? card : undefined;
+    const raise = left && !presenterCard ? pose.raise : 0;
+    const gesture = left && !presenterCard ? pose.reach : 0;
+    const standing = pose.stand >= 0;
+    if (pose.tpose) {
+      arm.first.position.y += this.skirted ? -0.009 : 0.004;
+      arm.goal.copy(arm.first.position).applyQuaternion(rotation).add(chest);
+      // 正面の腕幅だけで合わせると、横姿では指先が肩の前へ出る。
+      // 肩から手首までの距離を保ち、斜め後ろに開く分だけ幅を引く。
+      const sweep = this.skirted ? 0.038 : 0;
+      arm.goal.x += side * Math.sqrt((arm.total - 0.00035) ** 2 - sweep ** 2);
+      arm.goal.z -= sweep;
+      arm.goal.y += this.skirted ? -0.004 : 0.002;
+      this.grip.setFromAxisAngle(forward, (-side * Math.PI) / 2).multiply(this.palm);
+      this.grip.premultiply(this.rest.setFromAxisAngle(lateral, Math.PI / 2));
+      if (this.skirted) {
+        this.grip.premultiply(this.rest.setFromAxisAngle(forward, -side * 0.084));
+        this.grip.premultiply(this.rest.setFromAxisAngle(up, side * 0.126));
+      }
+    } else if (card && cardOrigin) {
+      this.grip.copy(card.quaternion);
+      arm.goal.sub(cardOrigin).applyQuaternion(this.grip).add(card.position);
+    } else if (presenterCard) {
+      gripCueCard(presenterCard, this, this.skirted, arm.goal, this.grip);
+    } else if (standing) {
+      // 立位では腕を体側へ下ろし、歩行時は反対脚に合わせて振る。
+      const swing = pose.walking
+        ? -side * Math.cos(2 * Math.PI * (pose.cycles - 0.028)) * 0.125 * (pose.walkOn?.strideWeight ?? 1)
+        : 0;
+      const amount = smoothstep(pose.stand, 0, 0.83);
+      this.target.copy(arm.first.position).applyQuaternion(rotation).add(chest);
+      this.target.x += side * (this.skirted ? 0.043 : 0.061);
+      this.target.y -= Math.sqrt(Math.max(0.02, arm.total ** 2 - swing ** 2)) - 0.026;
+      this.target.z += swing + 0.029;
+      arm.goal.z = 0.221;
+      // 太ももの傾きが二人で違うため、手首の高さも脚に合わせる。
+      const thigh = this.leg.hinge.position;
+      const fall = ((arm.goal.z - this.leg.start.z) * thigh.y) / thigh.z;
+      const slope = Math.atan2(-thigh.y, thigh.z);
+      const restHeight = this.skirted ? 0.134 : 0.117;
+      arm.goal.y = this.leg.start.y + fall + restHeight - 0.044 * slope;
+      arm.goal.x = side * 0.115;
+      // ニュースの後だけは、腿の上でなく天板の原稿に手を置いた姿勢から立つ。
+      if (pose.walkOn) arm.goal.copy(arm.end);
+      arm.goal.lerp(this.target, amount);
+      // 手を膝の上へ弧を描いて運ぶ。立位と着座の手首の直線補間は腿の中を通る。
+      const arc = Math.sin(Math.PI * pose.stand);
+      arm.goal.y += 0.19 * arc;
+      arm.goal.z += (pose.walkOn ? -0.08 : 0.106) * arc;
+      arm.goal.x += side * 0.049 * arc;
+      this.turn.setFromAxisAngle(forward, Math.PI).multiply(this.palm);
+      this.grip.setFromAxisAngle(up, -1.33 * side).multiply(this.turn);
+      this.turn.setFromAxisAngle(lateral, Math.PI * 0.5 + slope + (left ? 0.008 : 0.058)).multiply(this.palm);
+      this.turn.premultiply(this.rest.setFromAxisAngle(forward, -side * 0.405));
+      this.turn.premultiply(this.rest.setFromAxisAngle(up, -side * 0.19));
+      if (pose.walkOn) this.turn.identity();
+      this.grip.slerp(this.turn, 1 - smoothstep(pose.stand, 0.44, 1));
+    }
+    if (gesture > 0) {
+      arm.goal.x += 0.106 * gesture;
+      arm.goal.y += 0.114 * gesture;
+      arm.goal.z -= 0.039 * gesture;
+      this.grip.setFromAxisAngle(this.target.set(0.72, 0.1, 0.69).normalize(), -0.52 * gesture);
+    }
+    if (raise > 0) {
+      const lift = smoothstep(raise, 0.12, 1);
+      arm.goal.x += 0.1 * Math.sin(Math.PI * raise);
+      arm.goal.y += 0.042 * Math.sin(Math.PI * raise);
+      this.target.set(chest.x + 0.285, chest.y + (card ? 0.31 : 0.34), chest.z + 0.085);
+      arm.goal.lerp(this.target, lift);
+      this.turn.setFromAxisAngle(forward, 0.32).multiply(this.palm);
+      this.turn.premultiply(this.rest.setFromAxisAngle(lateral, -0.12 * lift));
+      this.grip.slerp(this.turn, smoothstep(raise, 0.08, 0.93));
+      arm.first.position.y += 0.057 * lift;
+      arm.first.position.z += 0.014 * lift;
+    }
+    arm.pole.copy(arm.hinge.position).applyQuaternion(rotation);
+    arm.pole.x += raise * 0.37;
+    arm.pole.z -= raise * 0.17;
+    if (standing && !card) arm.pole.set(0.048 * side, -0.14, -0.16);
+    if (pose.tpose) arm.pole.set(0, -0.45, -1);
+    this.socket(chest, rotation);
+    arm.solve(this.pivot, this.shoulderFrame);
+    arm.tip.quaternion.multiply(this.grip);
+    this.distributeTwist();
+    this.volume();
+    if (presenterCard) return;
+    const seated = standing && !card ? 1 - smoothstep(pose.stand, 0, 0.83) : 0;
+    const hand = left ? restingHand.L : restingHand.R;
+    for (const [i, joint] of this.fingers.entries()) {
+      const digit = Math.floor(i / 3);
+      const delay = (4 - digit) * 0.023 + (i % 3) * 0.013;
+      const extend = smoothstep(raise, 0.09 + delay, 0.8 + delay);
+      const relax = standing && !card ? lerp(0.28 - 0.038 * digit, hand[digit], seated) : 0;
+      const motion = card ? 0 : (0.004 + 0.001 * digit) * breath;
+      const amount = pose.tpose ? 0.98 : extend + gesture * (0.61 - 0.085 * digit) + relax + motion;
+      joint.quaternion.identity().slerp(this.open[i], clamp(amount, 0, 1));
+      // 手首を持ち上げると手のひらまで反り返る。付け根から指先だけを伸ばす。
+      const fingerBase = pose.tpose && this.skirted && digit > 0 && i % 3 === 0;
+      if (fingerBase) {
+        const axis = this.target.copy(forward).applyQuaternion(this.turn.copy(this.grip).invert());
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * 0.22));
+      }
+      const flatThumb = pose.tpose && i === 0;
+      if (flatThumb) {
+        this.turn.copy(this.grip).invert();
+        const axis = this.target.copy(forward).applyQuaternion(this.turn);
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * 0.55));
+        axis.copy(up).applyQuaternion(this.turn);
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * 0.32));
+      }
+      const thumb = i === 0 && seated > 0;
+      if (thumb) {
+        const axis = this.target.copy(forward).applyQuaternion(this.turn.copy(this.grip).invert());
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, -side * seated * 0.16));
+      }
+    }
+  }
+}
+
+export class NewsSkeleton {
+  private readonly skeleton: THREE.Skeleton;
+  private transition?: Array<{ joint: THREE.Object3D; position: THREE.Vector3; rotation: THREE.Quaternion }>;
+  private readonly lap: LapContact;
+  private readonly sleeves: SleeveFit;
+  private readonly separate: () => void;
+  private readonly sides: Side[];
+  private readonly cardOrigin?: THREE.Vector3;
+  private readonly pelvis: THREE.Bone;
+  private readonly torso: THREE.Bone;
+  private readonly neck: THREE.Bone;
+  private readonly waist?: THREE.Bone;
+  private readonly hips: THREE.Vector3;
+  private readonly spine: THREE.Vector3;
+  private readonly chest = new THREE.Vector3();
+  private readonly chestRotation = new THREE.Quaternion();
+  private readonly parentInverse = new THREE.Quaternion();
+  constructor(
+    files: CastAssets,
+    role: Person,
+    body: THREE.Group,
+    private readonly head: NewsHead,
+    private readonly card?: THREE.Group
+  ) {
+    this.cardOrigin = card?.position.clone();
+    const poses = files.human.scene.getObjectByName(role + "_Body")!.userData.joints as RestPose[];
+    const midpoint = (joint: "arm" | "leg") =>
+      new THREE.Vector3(...poses[0][joint][0]).lerp(new THREE.Vector3(...poses[1][joint][0]), 0.5);
+    const chest = midpoint("arm");
+    this.hips = midpoint("leg");
+    this.spine = chest.clone().sub(this.hips);
+    this.pelvis = bone(body, "Pelvis", this.hips);
+    this.torso = bone(this.pelvis, "Torso", this.spine);
+    const onHeels = role === "AnchorF";
+    if (onHeels) this.waist = bone(this.pelvis, "Waist", new THREE.Vector3());
+    head.position.sub(chest);
+    this.neck = bone(this.torso, "Neck", head.position.clone().multiplyScalar(0.52));
+    head.position.sub(this.neck.position);
+    this.neck.add(head);
+    this.sides = poses.map(
+      (pose, i) => new Side(pose, i === 0 ? "R" : "L", this.torso, chest, this.pelvis, role === "AnchorF")
+    );
+    const accessories = body.children.filter(
+      item => !(item instanceof THREE.SkinnedMesh) && ["Microphone", "Pass", "Radio"].includes(item.userData.garment)
+    );
+    for (const item of accessories) {
+      const { garment } = item.userData;
+      const socket = new THREE.Group();
+      const belt = garment === "Radio";
+      socket.position.copy(belt ? this.hips : chest).negate();
+      (belt ? this.pelvis : this.torso).add(socket);
+      socket.add(item);
+    }
+    body.updateMatrixWorld(true);
+    const bones: THREE.Bone[] = [];
+    this.pelvis.traverse(node => {
+      if (node instanceof THREE.Bone) bones.push(node);
+    });
+    this.skeleton = new THREE.Skeleton(bones);
+    body.traverse(object => {
+      if (!(object instanceof THREE.SkinnedMesh)) return;
+      const hands = object.name === "Skin";
+      if (hands) bindPalms(object.geometry, this.sides);
+      const exposedElbows = hands && role === "AD";
+      if (exposedElbows) relaxElbows(object.geometry, this.sides);
+      this.attach(object, role);
+    });
+    // バインド前に頭だけ移すと襟に埋まり、首の下端まで一緒に動く。
+    // 胸側の頂点を残して首の両節で詰め、髪やヘッドセットは頭ごと下げる。
+    const crew = role === "AD";
+    if (crew) {
+      this.neck.position.y -= 0.014;
+      head.position.y -= 0.014;
+    }
+    this.separate = layerContact(body, role, this.pelvis, this.hips);
+    this.sleeves = new SleeveFit(
+      body,
+      this.sides.map(side => side.arm),
+      role === "AD"
+    );
+    this.lap = new LapContact(
+      body,
+      role,
+      this.sides.map(side => side.leg)
+    );
+  }
+
+  settleHem() {
+    this.sleeves.apply();
+    this.lap.apply(this.torso);
+    this.separate();
+  }
+
+  private attach(mesh: THREE.SkinnedMesh, role: Person) {
+    const { position, uv, uv1 } = mesh.geometry.attributes;
+    const indices = new THREE.Uint16BufferAttribute(new Uint16Array(position.count * 4), 4);
+    const weights = new THREE.Float32BufferAttribute(new Float32Array(position.count * 4), 4);
+    const bones = this.skeleton.bones;
+    const blouse = mesh.name === "StudioBlouse";
+    const baseLayer = mesh.name === "BaseLayer";
+    const point = new THREE.Vector3();
+    for (let i = 0; i < position.count; i++) {
+      point.fromBufferAttribute(position, i);
+      // UV1 records the limb and longitudinal position on a continuous surface.
+      // Hand vertices need explicit ownership where the two hands overlap.
+      const part = mesh.name === "Face" ? 0 : (uv1?.getX(i) ?? 0);
+      const hand = mesh.name === "Skin" && part !== 0;
+      const side = this.sides[(part || point.x) > 0 ? 1 : 0];
+      const { first: shoulder, hinge: elbow, tip: wrist } = side.arm;
+      const set = (a: THREE.Bone, b: THREE.Bone, t: number) => {
+        indices.setXYZW(i, bones.indexOf(a), bones.indexOf(b), 0, 0);
+        weights.setXYZW(i, 1 - t, t, 0, 0);
+      };
+      // 帯、タック、インナーに別々の重みを与えると、同じ高さの面が
+      // 腰を曲げた瞬間に離れる。袖と脚は高さに関係なく各自の関節を使う。
+      const trunk = baseLayer && part === 0 && uv.getX(i) === 0 && uv.getY(i) === 0;
+      const tucked = blouse && mesh.geometry.attributes._cloth.getY(i) === 0;
+      const atWaist = (trunk || tucked || mesh.name === "Skirt") && point.y < 0.86;
+      if (this.waist && atWaist) {
+        const below = point.y < 0.74;
+        if (below) set(this.pelvis, this.waist, smoothstep(point.y, 0.596, 0.74));
+        else set(this.waist, this.torso, smoothstep(point.y, 0.74, 0.86));
+        continue;
+      }
+      // 袖まで一枚の型紙にしたブラウスは SleeveFit が胴座標で両腕を曲げる。
+      // 袖の UV を通常のスキン判定に渡すと、胸まで肩と一緒に回ってしまう。
+      if (blouse) {
+        set(this.torso, this.torso, 0);
+        continue;
+      }
+      if (mesh.name === "Face") {
+        // ADの顎先はうなじより低い。喉から顎へ先に頭の回転を渡す。
+        const weight =
+          role === "AD"
+            ? smoothstep(point.y, -0.068, lerp(0.038, 0.009, smoothstep(point.z, 0.024, 0.069)))
+            : Math.max(smoothstep(point.z, 0.056, 0.091), smoothstep(point.y, -0.055, 0.021));
+        if (weight < 0.5) set(this.torso, this.neck, weight * 2);
+        else set(this.neck, this.head, weight * 2 - 1);
+        continue;
+      }
+      if (hand) {
+        const index = Math.round(Math.abs(uv1.getX(i))) - 1;
+        const base = index % 3 === 0 ? wrist : side.fingers[index - 1];
+        set(base, side.fingers[index], uv1.getY(i));
+        continue;
+      }
+      // 袖丈だけで回すと、鎖骨と上腕の境界で脇が開く。インナーはGNMの
+      // 肩の重みをUV0.xの負の範囲に格納し、三角筋の補助骨を経由させる。
+      const shoulderBlend = baseLayer && uv.getX(i) < 0;
+      if (shoulderBlend) {
+        const lift = -uv.getX(i);
+        const clavicle = lift < 1;
+        const rotation = lift - 1;
+        const inner = rotation < 0.43;
+        if (clavicle) set(this.torso, side.clavicle, lift);
+        else if (inner) set(side.clavicle, side.deltoid, rotation / 0.43);
+        else set(side.deltoid, shoulder, (rotation - 0.43) / 0.57);
+        continue;
+      }
+      // UV1の脚区分で骨盤と太腿を切り替えると立位で腰の面が折れる。
+      // インナーの股関節ではGNMの左右の寄与から主に動く側を選ぶ。
+      const hipBlend = baseLayer && (uv.getX(i) > 0 || uv.getY(i) > 0);
+      if (hipBlend) {
+        const right = uv.getX(i);
+        const left = uv.getY(i);
+        set(this.pelvis, this.sides[left > right ? 1 : 0].leg.first, Math.max(left, right));
+        continue;
+      }
+      const shoe = mesh.userData.garment === "Bottoms" && !uv1;
+      if (shoe || Math.abs(part) === 2) {
+        const { first: hip, hinge: knee, tip: ankle } = side.leg;
+        const t = shoe ? 1 : uv1.getY(i);
+        const pivot = role === "AD" ? 0.5 : 22 / 36;
+        if (t > 0.8) set(knee, ankle, smoothstep(t, 0.82, 1));
+        else set(hip, knee, smoothstep(t, pivot - 0.12, pivot + 0.12));
+        continue;
+      }
+      if (uv1 && part === 0 && mesh.name !== "Skin") {
+        // 胸に鎖骨の寄与が現れる前に胴へ乗せ切る。服用の高さを共用すると
+        // お辞儀で鎖骨側だけが先行する。3人のGNM重みは腰側が背丈の22%まで、
+        // 鎖骨側が69%以上なので、その間だけ骨盤から胴へ連続的に移す。
+        const height = (point.y - this.hips.y) / this.spine.y;
+        const torsoWeight = baseLayer
+          ? smoothstep(height, 0.23, 0.68)
+          : smoothstep(point.y, role === "AD" ? 0.96 : 0.59, role === "AD" ? 1.34 : 1);
+        set(this.pelvis, this.torso, torsoWeight);
+        continue;
+      }
+      if (mesh.userData.garment === "Radio") {
+        set(this.pelvis, this.torso, smoothstep(point.y, 1.02, 1.245));
+        continue;
+      }
+      const bodice = !uv1 && !uv;
+      if (bodice) {
+        const cuff = role !== "AD" && point.z > 0.25;
+        const waist = role === "AD" ? 0.9 : 0.56;
+        const armhole =
+          smoothstep(Math.abs(point.x), 0.09, Math.abs(side.arm.start.x)) *
+          smoothstep(point.y, side.arm.start.y - 0.18, side.arm.start.y - 0.014);
+        if (cuff) set(elbow, elbow, 0);
+        else if (armhole > 0) set(this.torso, side.clavicle, armhole);
+        else set(this.pelvis, this.torso, smoothstep(point.y, waist, waist + 0.18));
+        continue;
+      }
+      // 袖は肘の前後を含めて SleeveFit が肩座標で解く。
+      if (!uv1) {
+        set(shoulder, shoulder, 0);
+        continue;
+      }
+      const t = uv1.getY(i);
+      if (t < 0.14) set(side.clavicle, side.deltoid, smoothstep(t, 0.017, 0.14));
+      else if (t < 0.35) set(side.deltoid, shoulder, smoothstep(t, 0.14, 0.315));
+      else if (t < 0.56) set(shoulder, side.fold, smoothstep(t, 0.375, 0.56));
+      else if (t < 0.78) set(side.fold, elbow, smoothstep(t, 0.56, 0.752));
+      else set(elbow, wrist, smoothstep(t, 0.82, 0.98));
+    }
+    mesh.geometry.setAttribute("skinIndex", indices);
+    mesh.geometry.setAttribute("skinWeight", weights);
+    mesh.bind(this.skeleton, mesh.matrixWorld);
+    // 初回描画時の着席姿勢だけでは伸ばした指先や立ち位置が範囲外になる。
+    mesh.computeBoundingSphere();
+    mesh.boundingSphere!.radius += 0.93;
+  }
+
+  private perform(dance: DancePose, pose: NewsPose) {
+    const { pelvis, torso, sides } = this;
+    const p = dance.joints;
+    const origin = pelvis.position.copy(this.hips);
+    const leg = sides[0].leg;
+    const scale = leg.total / 121;
+    origin.x += (0.65 * p[2] + 0.175 * (p[16] + p[18]) - 144) * scale;
+    origin.z -= 0.035 + 0.05 * dance.bounce;
+    const requested = leg.end.y + leg.total - 0.004 - 0.078 * dance.bounce;
+    pelvis.rotation.z = clamp(dance.hips * 0.46, -0.13, 0.13);
+    origin.y = requested;
+    for (const side of sides) {
+      // Unequal hip heights must be accounted for before solving the two chains.
+      side.placeFoot(dance, this.hips);
+      const base = this.chest.copy(side.leg.first.position).applyQuaternion(pelvis.quaternion).add(origin);
+      const dx = side.leg.goal.x - base.x,
+        dz = side.leg.goal.z - base.z;
+      const reach = Math.sqrt(Math.max(0, (side.leg.total - 0.003) ** 2 - dx * dx - dz * dz));
+      origin.y = Math.min(origin.y, side.leg.goal.y + reach - (base.y - origin.y));
+    }
+    const bank = clamp(dance.sway * 0.87 + dance.shoulders * 0.13, -0.56, 0.56);
+    torso.rotation.set(pose.lean, pose.turn, bank, "ZXY");
+    const world = this.chestRotation.copy(torso.quaternion);
+    torso.quaternion.premultiply(this.parentInverse.copy(pelvis.quaternion).invert());
+    torso.position.copy(this.spine).applyQuaternion(torso.quaternion);
+    if (this.waist) {
+      this.waist.position.z = 0;
+      this.waist.quaternion.identity().slerp(torso.quaternion, 0.38);
+    }
+    this.chest.copy(this.spine).applyQuaternion(world).add(origin);
+    const [yaw, pitch, roll, neckRoll] = dance.face;
+    // 顔のランドマークから得た向きは正面カメラ基準。胴の傾きを二重に加えない。
+    this.neck.rotation.set(
+      0.32 * (pitch - pose.lean),
+      0.34 * (yaw - pose.turn),
+      clamp(neckRoll - bank, -0.32, 0.32),
+      "ZXY"
+    );
+    this.head.rotation.set(pitch, yaw, roll, "ZXY");
+    this.head.quaternion.premultiply(this.parentInverse.multiplyQuaternions(world, this.neck.quaternion).invert());
+    for (const side of sides) side.dance(dance, pelvis, this.chest, world);
+  }
+
+  update(breath: number, pose: NewsPose, presenterCard?: THREE.Group) {
+    if (pose.dance) return this.perform(pose.dance, pose);
+    this.neck.quaternion.identity();
+    this.pelvis.quaternion.identity();
+    const origin = this.pelvis.position.copy(this.hips);
+    origin.x += pose.shift;
+    origin.y -= Math.abs(pose.shift) * 0.19;
+    const leg = this.sides[0].leg;
+    const weight = pose.walkOn?.strideWeight ?? (pose.walking ? 1 : 0);
+    const upright = this.waist ? Math.max(0, pose.stand) * (1 - weight) : 0;
+    if (pose.stand >= 0) {
+      const seated = this.card ? 0.562 : this.hips.y;
+      let reach = leg.total - (pose.tpose ? 0.003 : 0.012 + weight * 0.022);
+      const onHeels = this.waist && pose.tpose;
+      if (onHeels) {
+        const dx = Math.abs(leg.end.x) - heelInset - Math.abs(leg.start.x);
+        const dz = 0.016 - hipAdvance - heelSetback;
+        reach = Math.sqrt((leg.total - 0.00022) ** 2 - dx ** 2 - dz ** 2);
+      }
+      const height = leg.end.y + reach;
+      origin.y = lerp(seated, height, pose.stand);
+      const ankles = (leg.end.z + this.sides[1].leg.end.z) * 0.5;
+      origin.z = lerp(this.card ? ankles - 0.38 : this.hips.z, ankles - 0.016, pose.stand) + hipAdvance * upright;
+      if (pose.walking) {
+        origin.y -= weight * 0.021 * Math.cos((pose.cycles - 0.024) * 4 * Math.PI);
+      }
+    }
+    // ヒールで立つと腰椎から胸椎にかけて反る。顔まで一緒に上を
+    // 向かせないよう首で戻し、骨盤から胸郭へ連続的に重みを移す。
+    if (this.waist) {
+      this.waist.position.z = 0.019 * upright;
+      this.waist.rotation.set(pose.lean * 0.38, pose.turn * 0.38, 0, "YXZ");
+    }
+    const arch = 0.096 * upright;
+    this.neck.rotation.x = arch;
+    this.torso.rotation.set(pose.lean - arch, pose.turn, 0, "YXZ");
+    this.torso.position.copy(this.spine).applyQuaternion(this.torso.quaternion);
+    this.torso.position.z += thoracicAdvance * upright;
+    this.chest.addVectors(origin, this.torso.position);
+    const releaseCard = this.card?.userData.releaseGrip === true || pose.holdCard === false;
+    if (this.card && this.cardOrigin) {
+      this.card.visible = !pose.tpose && !releaseCard;
+      this.card.position.x = this.cardOrigin.x;
+      this.card.position.z = this.cardOrigin.z;
+      this.card.position.sub(this.hips).applyQuaternion(this.torso.quaternion).add(origin);
+      this.card.position.z += thoracicAdvance * upright;
+      this.card.quaternion.premultiply(this.torso.quaternion);
+    }
+    // AD は静止時の手首が既に紙を握っている。持ち主をキャスターに切り替えた
+    // ときだけ腕を下ろし、脚や重心には立ち上がる動作を適用しない。
+    const lowerHands = this.card && releaseCard && pose.stand < 0;
+    const armPose = lowerHands ? { ...pose, stand: 1 } : pose;
+    for (const side of this.sides) {
+      side.step(pose, this.pelvis);
+      side.move(
+        armPose,
+        breath,
+        this.head.rotation.y,
+        this.chest,
+        this.torso.quaternion,
+        presenterCard ?? (releaseCard ? undefined : this.card),
+        this.cardOrigin
+      );
+    }
+    // 頭だけでうつむくと顎下の面が折り返す。腕と視線に使う向きを
+    // 決めた後に首にも回転を分配し、顔と機材の絶対角度を保つ。
+    if (this.card) {
+      this.neck.quaternion.slerp(this.head.quaternion, 0.4);
+      this.head.quaternion.premultiply(this.parentInverse.copy(this.neck.quaternion).invert());
+    }
+    const leadIn = pose.walkOn;
+    if (!leadIn?.first?.dance || !leadIn.ready) return;
+    // 収録した最初の足・手の位置まで先に構える。歩行と踊りでIKの目標空間が
+    // 違うため、両方を解いてから各関節のローカル回転を補間する。
+    this.transition ??= [...this.skeleton.bones, this.head].map(joint => ({
+      joint,
+      position: new THREE.Vector3(),
+      rotation: new THREE.Quaternion(),
+    }));
+    for (const { joint, position, rotation } of this.transition) {
+      position.copy(joint.position);
+      rotation.copy(joint.quaternion);
+    }
+    this.perform(leadIn.first.dance, leadIn.first);
+    for (const { joint, position, rotation } of this.transition) {
+      joint.position.lerp(position, 1 - leadIn.ready);
+      joint.quaternion.slerp(rotation, 1 - leadIn.ready);
+    }
+  }
+
+  dispose() {
+    this.skeleton.dispose();
+  }
+}

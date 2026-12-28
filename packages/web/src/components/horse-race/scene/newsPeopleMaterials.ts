@@ -1,0 +1,1447 @@
+import { fibers } from "./newsFibers";
+import { palmMaterial, palmPattern } from "./newsPalm";
+import * as THREE from "three";
+import presenterPoints from "../../../../tools/news/presenter_points.json";
+import { addDetail } from "./newsMaterials";
+import type { Person } from "./newsHead";
+import type { ModelPart } from "./models";
+
+export interface Portrait {
+  skin: THREE.Texture;
+  shirt?: THREE.Texture;
+  views: THREE.Texture;
+  suiting: { albedo: THREE.Texture; normal: THREE.Texture; roughness: THREE.Texture; jacquard: THREE.Texture };
+}
+
+interface Detail {
+  skin: THREE.Data3DTexture;
+  hair: THREE.Data3DTexture;
+  wool: THREE.Data3DTexture;
+}
+
+// 各画像での耳の中心、目の高さ、1 mm の幅（px）。視線から投影すると
+// カットが変わるたびに顔がずれるので、すべて変形前の頭部座標で引く。
+const registration = {
+  AnchorM: { close: [436, 556, 3.76, 1], side: [272, 1072, 273, 1.46], eyeHeight: 92, skin: "#d79c7c" },
+  AnchorF: {
+    close: [430, 477, 3.17, 0.025],
+    side: [237, 1109, 184, 0.793],
+    eyeHeight: 95,
+    skin: "#e5ae92",
+  },
+  AD: { close: [431, 496, 3.56, 0.08], side: [266, 1078, 363, 1.35], eyeHeight: 123, skin: "#c38e72" },
+};
+
+const faceViews = /* glsl */ `
+  uniform sampler2D uSkinMap;
+  uniform vec4 uClose;
+  uniform sampler2D uViews;
+  uniform vec4 uProfile;
+  uniform float uEyeHeight;
+
+  vec3 sideSample(vec3 p) {
+    float col = p.x > 0.0 ? uProfile.x : uProfile.y;
+    float x = col - sign(p.x) * p.z * uProfile.w;
+    return texture2D(uViews, vec2(x, 756.0 - uProfile.z + p.y * uProfile.w) / vec2(1344.,756.)).rgb;
+  }
+`;
+
+// 保持する光源の数・距離減衰・影は標準材質と同一。表皮のすぐ下で
+// 広がる赤い光、毛髪の繊維方向の二次反射だけを各光源に加える。
+const directLight = (material: THREE.MeshPhysicalMaterial, contribution: string) => {
+  const applyDetail = material.onBeforeCompile;
+  const key = material.customProgramCacheKey();
+  material.customProgramCacheKey = () => key + contribution;
+  material.onBeforeCompile = (shader, renderer) => {
+    applyDetail.call(material, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <lights_physical_pars_fragment>",
+      /* glsl */ `#include <lights_physical_pars_fragment>
+      void newsLight(const in IncidentLight light, const in vec3 pos, const in vec3 n, const in vec3 v,
+        const in vec3 coat, const in PhysicalMaterial surface, inout ReflectedLight reflected) {
+        RE_Direct_Physical(light, pos, n, v, coat, surface, reflected);
+        float cosine = dot(n, light.direction);
+        ${contribution}
+      }
+      #undef RE_Direct
+      #define RE_Direct newsLight`
+    );
+  };
+  return material;
+};
+
+const skinLight = /* glsl */ `
+  float wrap = saturate((cosine + 0.48) / 1.48) - saturate(cosine);
+  float forward = pow(saturate(dot(-light.direction, v)), 6.0);
+  reflected.directDiffuse += light.color * surface.diffuseColor * RECIPROCAL_PI *
+    (vec3(0.83, 0.42, 0.26) * wrap + vec3(0.24, 0.045, 0.02) * forward * saturate(-cosine));
+`;
+
+const hairLight = /* glsl */ `
+  vec3 h = normalize(light.direction + v);
+  float along = dot(surface.anisotropyB, h) + 0.13;
+  float lobe = exp(-along * along * 38.) * saturate(cosine);
+  reflected.directSpecular += light.color * vec3(0.007,0.005,0.004) * lobe;
+`;
+
+// video_landmarks.py の左右別の計測点を内側から並べる。
+// モーフ後の頂点座標を使うと、まばたきで眉の生え際まで下がってしまう。
+const filmFeatures = [
+  [39, 42],
+  [38, 43],
+  [37, 44],
+  [36, 45],
+  [40, 47],
+  [41, 46],
+  [21, 22],
+  [20, 23],
+  [19, 24],
+  [18, 25],
+  [17, 26],
+  [31, 35],
+  [48, 54],
+  [8, 8],
+].map(([left, right]) => {
+  const [cx, cy, scale] = registration.AnchorF.close;
+  const [lx, ly] = presenterPoints[left];
+  const [rx, ry] = presenterPoints[right];
+  return new THREE.Vector4((cx - lx) / scale, (cy - ly) / scale, (rx - cx) / scale, (cy - ry) / scale);
+});
+
+const faceDetail = /* glsl */ `
+  varying vec2 vAnatomy, vLid;
+  varying float vJaw;
+  uniform vec4 uFilmFeatures[${filmFeatures.length}];
+  vec2 filmPoint(int index, float side) {
+    vec4 point = uFilmFeatures[index];
+    return mix(point.xy,point.zw,side);
+  }
+  float arcRise(float x,vec2 from,vec2 to) {
+    return (to.y-from.y)*smoothstep(from.x,to.x,x);
+  }
+
+  // 毛束を一列に並べると眉頭から眉尻まで縞がつながる。
+  // 一本ごとに根元と毛先の位置を変え、両端で細くする。
+  float browStrand(vec2 uv) {
+    uv.x += 0.618*floor(uv.y);
+    vec2 cell = floor(uv);
+    vec2 unit = fract(uv)-.5;
+    vec2 seed = fract(sin(vec2(dot(cell,vec2(13.7,63.1)),dot(cell,vec2(31.1,26.7))))*719.3)-.5;
+    float y = unit.y-.46*seed.x-.48*unit.x*seed.y+.29*(unit.x*unit.x-.1);
+    float tip = 1.-smoothstep(.12,.50,abs(unit.x));
+    return (1.-smoothstep(.01,.153,abs(y)))*tip*(1.+.67*seed.x);
+  }
+`;
+
+const faceColor = /* glsl */ `
+  vec3 p = vDetailPos * 18.0 - vec3(0., uEyeHeight, 0.);
+  vec3 profileColor = sideSample(p);
+  float sub = 1.-step(.05,uClose.w);
+  // 開眼時の上まつ毛をそのまま伸ばすと、閉眼時に黒目が瞼に残る。
+  // 下がった皮膚に限り、同じ目の二重の線と眉の間から色を採る。
+  vec2 film = (vUv*vec2(864.,1152.)-vec2(uClose.x,1152.-uClose.y))/uClose.z;
+  float side = step(0.,film.x);
+  float x = abs(film.x);
+  vec2 inner = filmPoint(0,side), outer = filmPoint(3,side);
+  vec2 a = filmPoint(1,side), b = filmPoint(2,side);
+  vec2 c = filmPoint(4,side), d = filmPoint(5,side);
+  float upper = inner.y+arcRise(x,inner,a)+arcRise(x,a,b)+arcRise(x,b,outer);
+  float lower = inner.y+arcRise(x,inner,c)+arcRise(x,c,d)+arcRise(x,d,outer);
+  float lidY = p.y-vLid.x;
+  float dxLid = 2.*(x-inner.x)/(outer.x-inner.x)-1.;
+  float canthus = mix(abs(abs(p.x)-31.),abs(dxLid)*.5*(outer.x-inner.x),sub);
+  float eyelid = smoothstep(.15,1.8,vLid.x)*smoothstep(.02,.38,vLid.y)
+    * (1.-smoothstep(10.,16.,canthus))*(1.-smoothstep(7.,12.,abs(p.y)))*smoothstep(74.,89.,p.z);
+  float lidRow = uClose.y-uClose.z*mix(8.8,13.2,sub)-.74*lidY;
+  vec2 lidUV = vec2(vUv.x,1.-lidRow/1152.);
+  vec3 lidSkin = texture2D(uSkinMap,lidUV).rgb;
+  float mainAnchor = step(.9,uClose.w);
+  // 眉毛の細部を描き直すと元の眉と二重になる。映像の眉自身を
+  // 実測した稜線に沿って少し下げ、幅を狭める。瞼まで動かさない。
+  vec2 start = filmPoint(6,side), mid = filmPoint(8,side), end = filmPoint(10,side);
+  vec2 rise = filmPoint(7,side), fall = filmPoint(9,side);
+  float browY = start.y+arcRise(x,start,rise)+arcRise(x,rise,mid)+arcRise(x,mid,fall)+arcRise(x,fall,end);
+  float browLine = mix(browY,mix(start.y,mid.y,.5),.28)-.17+1.04*side;
+  float browSpan = smoothstep(start.x-3.,start.x+3.,x)*(1.-smoothstep(end.x-3.,end.x+2.,x));
+  float browWarp = sub*browSpan*(1.-smoothstep(4.,10.,abs(film.y-browLine)))*smoothstep(7.,13.,film.y);
+  vec2 faceUV = vUv+vec2(0.,browWarp*(browY-browLine+.12*(film.y-browLine))*uClose.z/1152.);
+  vec3 photo = texture2D(uSkinMap,faceUV).rgb;
+  // 目尻では上瞼の移動量が小さくても、開眼時の黒い縁が残る。
+  // 元映像で開口部だった範囲に限って、閉眼に合わせて地肌に戻す。
+  float opening = smoothstep(lower-1.,lower+1.,film.y)*(1.-smoothstep(upper+.3,upper+3.,film.y));
+  float sealed = smoothstep(.36,.83,vLid.y)*smoothstep(.04,.73,vLid.x)
+    *(1.-smoothstep(.81,1.09,abs(dxLid)))*smoothstep(74.,89.,p.z);
+  float stretch = sub*max(eyelid,opening*sealed)+eyelid*mainAnchor*(1.-smoothstep(.05,.36,photo.r));
+  photo = mix(photo,lidSkin,stretch);
+  vec3 low = mix(texture2D(uSkinMap,faceUV,1.8).rgb,lidSkin,stretch);
+  // UV の下瞼と閉眼モーフの縁は一致しない。閉じるほど実際の上瞼の
+  // 下端（左右別の実測値）へ移し、眼球と上瞼の境目に線を一本だけ残す。
+  float t = (abs(p.x)-31.)/12.;
+  float closedY = mix(-4.448+t*(-1.149+1.127*t),-3.869+t*(-.652+.697*t),step(0.,p.x));
+  float lashHeight = mix(film.y-upper,p.y-closedY,vLid.y)-vLid.x;
+  float lashSpan = (1.-smoothstep(.83,1.08,abs(dxLid)))*smoothstep(74.,89.,p.z);
+  float lash = exp(-pow(abs(lashHeight-.25)/.77,2.))*sub*lashSpan;
+  float lashInk = lash*mix(.22,.89,smoothstep(.03,.49,vLid.y))*mix(1.,smoothstep(.08,1.,vLid.x),vLid.y);
+  photo *= 1.-lashInk;
+  low *= 1.-lashInk;
+  float lip = saturate(vAnatomy.x);
+  float inside = max(0.,vAnatomy.y);
+  float cavity = saturate(-vAnatomy.y);
+  float front = smoothstep(28., 78., p.z) * smoothstep(-121., -94., p.y)
+    * (1. - smoothstep(58., 84., p.y)) * (1. - smoothstep(51., 73., abs(p.x)));
+  // 正面写真の顎の輪郭やその下の影を首の側面まで投影しない。
+  // 顎の先・唇は正面、下顎の裏は同じ頬から採った肌でつなぐ。
+  float underside = smoothstep(46.,79.,-p.y) * (1.-smoothstep(64.,94.,p.z));
+  front *= 1.-underside;
+  float profile = smoothstep(38., 64., abs(p.x)) * smoothstep(-38., 4., p.z)
+    * (1. - smoothstep(3., 35., p.y)) * smoothstep(-104.,-59.,p.y);
+  profile *= smoothstep(0.06,0.20,profileColor.r) * smoothstep(0.025,0.12,profileColor.r-profileColor.b);
+  // 杉浦の正面写真は向かって右の前髪が眉尻まで掛かる。色判定だけでは
+  // 肌の透けた毛束が残るので、眉と生え際を写真の座標で分ける。
+  float browTop = 22.-.37*max(0.,x-35.);
+  float aboveBrow = smoothstep(browTop-3.,browTop+2.,film.y);
+  float hairLimit = mix(54.-.19*film.y,38.-.46*film.y,side);
+  float forelock = aboveBrow*smoothstep(hairLimit-13.,hairLimit,x);
+  float scalp = max(smoothstep(48.,64.,film.y),forelock);
+  float sidelock = smoothstep(51.,62.,x)*smoothstep(-20.,7.,film.y);
+  // ADの生え際は前髪より上にある。左右で違う写真の境界を避け、
+  // 眉尻は残したまま浮いた毛先の下を額の肌でつなぐ。
+  float ad = step(110.,uEyeHeight);
+  float limitX = mix(57.,45.,side) - .72*max(0.,film.y-15.);
+  float crewEdge = smoothstep(limitX-11.,limitX,x)*smoothstep(20.-.61*max(0.,x-32.),25.-.61*max(0.,x-32.),film.y);
+  float crewTemple = smoothstep(47.,54.,x)*smoothstep(-23.,8.,film.y);
+  float crewScalp = max(crewEdge,max(crewTemple,smoothstep(47.,63.,film.y)));
+  float forehead = mainAnchor*max(scalp,sidelock)+ad*crewScalp;
+  front *= 1.-forehead;
+  profile *= 1.-(mainAnchor+ad)*smoothstep(-46.,-22.,p.y);
+  // 生え際に残すのは短い産毛まで。長い毛束は物理演算で別々に動く。
+  float hairline = max(smoothstep(31.,59.,p.y),smoothstep(39.,62.,abs(p.x))*smoothstep(0.,23.,p.y));
+  float fringe = hairline * (1.-smoothstep(.024,.115,photo.r-photo.b));
+  float temple = smoothstep(43.,69.,abs(p.x)) * smoothstep(-4.,25.,p.y);
+  float ear = saturate(-vAnatomy.x);
+  profile *= (1.-ear)*(1.-smoothstep(28.,49.,-p.y))*(1.-smoothstep(65.,73.,abs(p.x)));
+  if (uClose.w<.05) profile *= .29;
+  front *= 1.-ear;
+  vec3 base = mix(diffuseColor.rgb, profileColor, .88*profile);
+  vec3 albedo = mix(base, max(vec3(.002),photo + (photo-low)*(.32-.22*sub)),front*(1.-fringe*.69));
+  // 映像に残った鼻孔の黒を二重に投影しない。鼻腔の遮蔽は内壁だけに残す。
+  vec2 ala = filmPoint(11,side);
+  vec2 nasal = mix(vec2(abs(p.x)-14.,p.y+44.),vec2(x-ala.x,film.y-ala.y),sub);
+  float nose = smoothstep(91.,106.,p.z)*(1.-smoothstep(0.,7.,nasal.x))
+    *(1.-smoothstep(4.,12.,abs(nasal.y)));
+  // 鼻孔の内壁と小鼻の外側を分ける。鼻先を基準にしたマスクだけでは、
+  // 小鼻の付け根に元の陰と形状から求めた遮蔽が重なり、黒い縁になる。
+  vec3 wingDistance = vec3(abs(p.x+1.5)-13.8,p.y+35.,p.z-102.)/vec3(7.4,8.,9.);
+  float alaSkin = sub*exp(-dot(wingDistance,wingDistance))*(1.-smoothstep(.56,.93,cavity));
+  float ink = (1.-smoothstep(.14,.48,photo.r))*nose;
+  vec3 neckPixel = texture2D(uSkinMap,mix(vec2(.656,.468),vec2(.621,.546),1.-step(.05,uClose.w))).rgb;
+  vec3 rimSkin = mix(diffuseColor.rgb*vec3(.66,.5,.46),neckPixel*.77,sub);
+  albedo = mix(albedo,rimSkin,ink);
+  float neck = smoothstep(58.,99.,-p.y) * (1.-smoothstep(47.,89.,p.z));
+  albedo = mix(albedo,neckPixel,neck*.51);
+  albedo = mix(albedo,mix(diffuseColor.rgb,neckPixel,.45),underside*.68);
+  float jawline = -p.y - (72.+.34*p.z-.14*abs(p.x));
+  float jawShade = exp(-pow((abs(jawline-9.)/16.),2.)) * smoothstep(-14.,28.,p.z);
+  albedo *= 1.-(.155-.095*sub)*jawShade*underside;
+  albedo = mix(albedo,diffuseColor.rgb*vec3(.92,.75,.68),ear*.27);
+  vec2 patchUV = mix(vec2(.645,.465),vec2(.625,.55),1.-step(.05,uClose.w))+vec2(.042,.037)*sin(.053*vec2(p.x+p.z,p.y-.32*p.z));
+  // 頬の陰をこめかみに反復しない。眉上では自身の額の中央から肌理を採る。
+  // UV同士を線形補間すると、間にある目や眉が横縞になる。
+  float browSkin = (mainAnchor+ad)*smoothstep(-9.,21.,p.y);
+  vec2 browPatch = mix(vec2(.446,.656),vec2(.49,.69),ad) + vec2(.081,.041)*sin(vec2(.067*(p.x-.54*p.z),.082*(p.y-.35*p.z)));
+  patchUV = mix(patchUV,browPatch,step(.5,browSkin));
+  vec3 patchColor = texture2D(uSkinMap,patchUV).rgb;
+  vec3 grain = patchColor-texture2D(uSkinMap,patchUV,2.8).rgb;
+  grain *= smoothstep(0.,.44,abs(browSkin-.5));
+  albedo = mix(albedo,patchColor,.22*forehead*smoothstep(20.,85.,p.z)*smoothstep(.5,1.,browSkin));
+  float contour = (1.-front)*(.38+.22*uClose.w);
+  // 頬の写真にある深い溝を首へ繰り返すと、襟足に同じ模様が並ぶ。
+  // 首の後ろは頭部座標の肌理を残し、写真由来の凹凸だけを弱める。
+  float nape = (mainAnchor+ad)*smoothstep(34.,71.,-p.y)*(1.-smoothstep(9.,51.,p.z));
+  contour *= 1.-.94*nape;
+  albedo = max(vec3(.005),albedo+grain*contour);
+  float flush = (detail.g-.5)*(1.-front);
+  albedo *= 1.+flush*vec3(.14,.45,.54);
+  albedo *= 1.-.12*ear*smoothstep(.15,.58,detail.a);
+  float cheek = exp(-dot((abs(p.xy)-vec2(42.,26.))/24.,(abs(p.xy)-vec2(42.,26.))/24.));
+  albedo *= vec3(.92,.907,.90) + (cheek + ear) * vec3(.04,-.025,-.02);
+  albedo *= 1. - .20*smoothstep(88.,143.,-p.y) - .27*smoothstep(39.,72.,p.y) - .16*temple;
+  albedo *= 1.0 + vec3(0.22,0.32,0.37) * (detail.r-0.5);
+  // 口角や目の下を一律に明るくすると、動画に写る固有の陰影が消える。
+  float skinFront = sub*front*(1.-inside)*(1.-cavity);
+  vec3 scattered = texture2D(uSkinMap,faceUV,3.15).rgb;
+  // 鼻翼と口角で暗くなった部分に、同じフレームの頬からの回り込みを加える。
+  // まぶたの内側や開いた口腔まで明るくすると、瞬きと発話時に縁が浮く。
+  vec2 corner = vec2(x,film.y)-filmPoint(12,side);
+  float lipCorner = 1.-smoothstep(1.,11.,length(corner));
+  float tearDuct = 1.-smoothstep(1.,9.,length(vec2(x,film.y)-inner));
+  float chin = 1.-smoothstep(7.,31.,length(vec2(x,film.y)-filmPoint(13,side)));
+  float fill = .39*nose+.15*tearDuct+.16*lipCorner+.10*chin+.14*alaSkin;
+  albedo += fill*skinFront*max(vec3(0.),neckPixel-albedo);
+  albedo *= mix(vec3(1.),vec3(1.075,1.014,.952),sub);
+  // 分け目のすぐ下は地肌にも毛根の陰が落ちる。
+  float roots = smoothstep(42.,64.,p.y)*(1.-smoothstep(6.,31.,abs(p.x-11.)));
+  albedo *= 1.-.29*skinFront*roots;
+  // 前髪の内縁は分け目で丸く、左右で傾斜が違う。前髪の根元に近いほど
+  // 半影を細く、額から浮いている毛先ほど広くして、眉まで線状の影を引かない。
+  float partX = p.x-13.;
+  float spread = sqrt(partX*partX+144.)-12.;
+  float hairEdge = 56.-spread*mix(1.27,1.62,smoothstep(-12.,12.,partX));
+  float penumbra = 12.+8.*smoothstep(3.,33.,spread);
+  float rootShadow = smoothstep(-penumbra,5.,p.y-hairEdge+5.*(detail.r-.5))*smoothstep(-6.,13.,p.y);
+  albedo *= 1.-skinFront*rootShadow*vec3(.34,.40,.44);
+  // 顎のすぐ下では上からの光を顎が遮る。首の前面から側面へ連続的に弱める。
+  float throat = neck*smoothstep(-15.,29.,p.z)*smoothstep(74.,102.,-p.y);
+  albedo *= 1.-sub*throat*vec3(.28,.365,.4);
+  // 正面42コマでの色差。鼻翼は明度、鼻筋とあごは主に色温度を補正する。
+  // 頬まで一律に補正すると、薄いチークに赤が重なる。
+  vec2 midFace = vec2(p.x, -p.y);
+  float line = exp(-dot(midFace/vec2(13.,53.),midFace/vec2(13.,53.)));
+  float baseNose = exp(-dot((midFace-vec2(0.,39.))/vec2(20.,7.),(midFace-vec2(0.,39.))/vec2(20.,7.)));
+  float philtrum = exp(-dot((midFace-vec2(0.,48.))/vec2(12.,7.),(midFace-vec2(0.,48.))/vec2(12.,7.)));
+  float chinPad = exp(-dot((midFace-vec2(0.,88.))/vec2(28.,15.),(midFace-vec2(0.,88.))/vec2(28.,15.)));
+  albedo *= 1.+skinFront*(1.-lip)*(
+     vec3(.05,-.068,-.124)*line - vec3(.125,.174,.144)*baseNose
+    -vec3(.012,.152,.186)*philtrum+vec3(.015,-.038,-.063)*chinPad);
+  // 鼻筋の左右は色と明度の差が異なる。正面の明るい筋を塗ると、
+  // 顔を回した時にハイライトまで皮膚に貼り付いてしまう。
+  float bridgeSkin = skinFront*smoothstep(87.,101.,p.z)*(1.-smoothstep(14.,20.,abs(p.x)));
+  float bridgeX = p.x+1.35-.041*p.y;
+  vec2 socketUV = vec2(bridgeX/17.,(p.y-1.)/5.7);
+  vec2 shaftUV = vec2((bridgeX-1.)/12.,(p.y+12.2)/10.6);
+  vec2 flankUV = vec2((bridgeX+8.9)/6.5,(p.y+13.)/11.);
+  vec2 crestUV = vec2((bridgeX-2.85)/3.85,(p.y+15.)/18.2);
+  vec2 endUV = vec2((bridgeX-1.85)/5.65,(p.y+28.)/5.35);
+  float socket = exp(-dot(socketUV,socketUV));
+  float shaft = exp(-dot(shaftUV,shaftUV));
+  float flank = exp(-dot(flankUV,flankUV));
+  float crest = exp(-dot(crestUV,crestUV));
+  float apex = exp(-dot(endUV,endUV));
+  albedo *= 1.+bridgeSkin*(
+      vec3(.032,.127,.178)*socket - vec3(.108,.204,.218)*shaft
+    - vec3(.169,.121,.071)*flank + vec3(.462,.111,.068)*crest
+    + vec3(.137,.173,.14)*apex);
+  // 下顎から首へ落ちる影は正面ほど濃く、下を向いたときに髪の裏で消える。
+  float underChin = smoothstep(92.,109.,-p.y)*(1.-smoothstep(54.,78.,p.z))*smoothstep(24.,46.,p.z);
+  float jawContact = exp(-pow(abs(p.y+108.+.20*abs(p.x))/16.,2.));
+  albedo *= 1.-sub*underChin*jawContact*vec3(.29,.385,.455);
+  float age = .23+.77*uClose.w;
+  float arc = p.y+102.+.005*p.x*p.x+1.28*sin(.067*p.x+.012*p.z)+.47*detail.g;
+  float folds = exp(-pow(abs(arc)/.82,2.))+ .67*exp(-pow(abs(arc+8.2)/.7,2.));
+  folds *= neck*age*smoothstep(-58.,-16.,p.z);
+  albedo *= 1.-.115*folds;
+  vec3 nostril = mix(vec3(.009,.002,.002),vec3(.026,.007,.005),sub);
+  albedo = mix(albedo,nostril,smoothstep(.03+.27*sub+.20*alaSkin,.91+.17*sub,cavity));
+  diffuseColor.rgb = mix(albedo, vec3(0.06,0.012,0.008), inside * 0.94);
+  // 毛穴、薄い色むら、唇を縦に走る溝を異なる空間周波数で重ねる。
+  // 画素より小さな凹凸は平均色に戻し、引きの映像でちらつかせない。
+  vec3 dermis = texture(uDetail, vDetailPos*.39+vec3(.37,.08,.82)).rgb;
+  float footprint = max(length(dFdx(p)),length(dFdy(p)));
+  float poreVisibility = 1.-smoothstep(.31,.85,footprint);
+  float surfaceMask = sub*(1.-ear)*(1.-inside)*(1.-cavity);
+  // Gの深い毛穴だけでは平らな部分が広く残る。肌理を別の周期で重ねて艶を散らす。
+  vec3 skinGrain = texture(uDetail, vDetailPos.yzx*8.73+.81*dermis).rgb;
+  float skinDetail = poreVisibility*surfaceMask*(1.-lip);
+  float pore = (1.-smoothstep(.397,.501,detail.g))*skinDetail;
+  float relief = (skinGrain.b-.492)*skinDetail;
+  float flushVariation = ((dermis.r-.5)+.74*(detail.r-.5))*(1.-.42*cheek);
+  float capillary = surfaceMask*(1.-lip)*(cheek+.76*nose)*front;
+  diffuseColor.rgb *= vec3(1.) + surfaceMask*vec3(.20,1.04,1.26)*flushVariation
+    + capillary*vec3(.026,-.014,-.015) + skinDetail*(skinGrain.r-.498)*vec3(.66,1.,1.11)
+    + .46*relief - .113*pore;
+  // 唇の溝は中央から外側に開く。一定間隔の縦線になるのを組織の揺らぎで防ぐ。
+  float ridge = p.x*(.91+.006*(p.y+60.))+.14*sin(1.4*p.x)+3.6*detail.b+2.7*skinGrain.r;
+  float vermilion = lip*surfaceMask*(1.-smoothstep(12.,23.,abs(p.x)));
+  // 唇の縦皺は途中で枝分かれし、隣の溝へつながる。周期だけでは均一な縞が残る。
+  float lipPhase = 6.283185*ridge + 1.78*sin(.33*p.y+5.*detail.r)+7.3*(skinGrain.g-.48);
+  float lipLine = (.37*cos(lipPhase)+.24*cos(lipPhase*.63+.19*p.y+3.2*detail.b))
+      *vermilion*(1.-smoothstep(.22,.74,fwidth(ridge)));
+  diffuseColor.rgb *= 1.+.058*lipLine;
+  // 頬骨の上だけ反射が広がる。小鼻や瞼まで同じ強さで光らせない。
+  vec2 cheekbone = (vec2(abs(p.x),p.y)-vec2(39.,-22.))/vec2(19.,14.);
+  float blush = skinFront*(1.-lip)*exp(-dot(cheekbone,cheekbone))*smoothstep(8.,17.,-p.y);
+  float warmth = clamp(5.*(dermis.r-.5)+2.*(dermis.b-.49),-.65,.65);
+  diffuseColor.rgb *= 1.+blush*(vec3(.010,-.017,-.011)+warmth*vec3(.028,-.051,-.042));
+  // 口を閉じた写真の唇の境だけを和らげる。口腔は発話中も暗く保つ。
+  float lipEdge = lip*skinFront*smoothstep(.10,.31,low.r);
+  diffuseColor.rgb += lipEdge*clamp(scattered-low,-.12,.12)*vec3(.31,.24,.21);
+  // 上唇の影では赤の比率が大きくなる。光を受けた下唇や口内の色は保つ。
+  float lipChroma = lipEdge*smoothstep(.08,.32,low.r-low.g);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb,vec3(.4,.45,.15))),.17*lipChroma);
+  // 上唇と下唇の境界では、相手の唇が近いところほど拡散光が届きにくい。
+  // 閉口の影を写真に残すと、発話で両唇に同じ横線が現れる。
+  float seal = sub*smoothstep(.18,.85,vAnatomy.x-1.)*(1.-.85*smoothstep(.02,.44,vJaw));
+  float lowerTint = smoothstep(65.,69.,-p.y);
+  diffuseColor.rgb *= mix(vec3(1.),vec3(1.,.82,.86),lipEdge*lowerTint);
+  diffuseColor.rgb *= 1.-seal*vec3(.22,.28,.26);
+  float redLip = exp(-pow(abs(p.y+69.)/3.7,2.))*vermilion;
+  diffuseColor.rgb *= 1.-redLip*vec3(.045,.113,.080);
+  float bow = skinFront*(1.-smoothstep(8.,22.,abs(p.x)))*(1.-smoothstep(1.,7.,abs(p.y+54.)));
+  diffuseColor.rgb += bow * .082 * neckPixel;
+  float localSheen = blush*(.062+.09*warmth)+lipEdge*(.082*warmth-.009)-.29*seal;
+  // 映像の眉の暗部にだけ細かい毛流れを足す。左右の輪郭は別々に追う。
+  float closeFace = skinFront*(1.-smoothstep(.21,.52,footprint));
+  // 眉の高さは映像の左右別の実測値。毛の向きまで折れ線に沿わせると、
+  // 測定点の境界で毛束が一斉に曲がるため、なだらかな弧に沿って生やす。
+  float browX = x-mid.x;
+  float browFlow = film.y-mid.y+.025*browX*browX+.13*sin(1.8*film.y+.4*x);
+  vec2 browUV = vec2(browX/3.35,browFlow/.90);
+  float browDistance = abs(film.y-browLine);
+  float browMask = browSpan*(1.-smoothstep(1.3,5.9,browDistance))*(1.-smoothstep(.26,.53,low.r));
+  float arch = smoothstep(1.,7.,abs(film.y-browLine))*(1.-smoothstep(6.,12.,abs(film.y-browY)));
+  diffuseColor.rgb += skinFront*browSpan*(.027*browMask+.148*arch)*max(vec3(0.),neckPixel-albedo);
+  vec2 crossed = vec2(browUV.x*.79,(film.y-mid.y-.14*browX+.021*browX*browX)*1.17);
+  float tufts = browStrand(browUV)+browStrand(crossed+vec2(3.73,7.39))+.73*browStrand(.83*browUV+2.25);
+  float browHair = closeFace*browMask*(tufts-.26)*(1.-smoothstep(.20,.49,fwidth(browUV.y)));
+  diffuseColor.rgb *= 1.-.21*browHair-skinFront*browMask*vec3(.24,.117,.072);
+  // 下瞼の薄い血色と水際。上瞼の縁と二重の線は閉眼するにつれて離れる。
+  float eyelidSpan = 1.-smoothstep(.74,1.13,abs(t));
+  float eyeSkin = skinFront*eyelidSpan*smoothstep(71.,88.,p.z);
+  float lidEdge = p.y-closedY;
+  float lowerLid = exp(-pow(abs(lidEdge+.78)/1.14,2.))*eyeSkin*(1.-smoothstep(-.35,.4,lidEdge));
+  float tearFold = exp(-pow(abs(lidEdge+4.6-1.1*t*t)/1.85,2.))*eyeSkin;
+  diffuseColor.rgb *= 1.-lowerLid*vec3(.21,.33,.31)-tearFold*vec3(.078,.132,.12);
+  localSheen += lowerLid*.094;
+  localSheen += bridgeSkin*(.025*crest-.076*flank-.047*apex);
+  float orbitY = p.y-(4.6-5.2*t*t+.4*t);
+  float upperLid = eyeSkin*exp(-pow(abs(orbitY-2.1)/3.7,2.))*(1.-smoothstep(.05,.5,vLid.y));
+  diffuseColor.rgb += upperLid*max(vec3(0.),neckPixel-diffuseColor.rgb)*vec3(.057,.071,.066);
+  float lidFold = exp(-pow(abs(orbitY-4.35+.78*t)/.58,2.));
+  diffuseColor.rgb *= 1.-.38*upperLid*lidFold;
+  // 上まつ毛は既存の縁から目尻側へ。閉眼中に同じ線を開眼位置に残さない。
+  float lashBase = abs(p.x)-lashHeight*(.28+.64*dxLid+.045*lashHeight);
+  float lashPhase = 7.9*lashBase+1.9*sin(2.4*lashBase)+.61*sin(3.7*lashBase);
+  float lashLength = 3.3+.85*sin(1.71*lashBase)+.51*sin(4.6*lashBase);
+  float lashes = closeFace*(1.-smoothstep(.03,.54,vLid.y))*(1.-smoothstep(.76,1.1,abs(dxLid)))
+    *smoothstep(-.28,.75,lashHeight)*(1.-smoothstep(1.1,lashLength,lashHeight))
+    *(1.-smoothstep(1.9,3.8,fwidth(lashPhase)))*smoothstep(.24,.94,cos(lashPhase));
+  float lashTip = 1.-smoothstep(1.,2.2+.65*sin(2.3*lashBase),lashHeight);
+  float smallLash = 10.35*lashBase+2.*dxLid+sin(3.53*lashBase+1.7*lashHeight);
+  float fringeLash = closeFace*(1.-smoothstep(.02,.33,vLid.y))*(1.-smoothstep(.78,1.04,abs(dxLid)))
+    *smoothstep(-.32,.31,lashHeight)*lashTip*(1.-smoothstep(2.2,3.7,fwidth(smallLash)))
+    *smoothstep(.25,.98,sin(smallLash));
+  diffuseColor.rgb *= 1.-.4*lashes-.31*fringeLash;
+  // 個人の写真にある細かい溝だけを高さ・粗さに伝える。頬の大きい陰影は除く。
+  float fine = clamp(dot(photo-low,vec3(.3,.6,.1)),-.08,.08)*front;
+  detail.a = detail.a * (1.-lip*.68) + fine*1.35*(1.-ink) + grain.g*contour-.09*folds;
+  detail.a += .146*lipLine-.09*pore+1.46*relief+.035*browHair+.038*lashes;
+`;
+
+const hairColor = /* glsl */ `
+  vec3 p = vDetailPos * 80.0 - vec3(0., uEyeHeight, 0.);
+  vec2 pixel = uClose.xy + vec2(p.x, -p.y) * uClose.z;
+  vec3 front = texture2D(uSkinMap,vec2(pixel.x,1152.-pixel.y)/vec2(864.,1152.)).rgb;
+  vec3 back = texture2D(uViews, vec2(672. - p.x * uProfile.w,756.-uProfile.z + p.y*uProfile.w)/vec2(1344.,756.)).rgb;
+  vec3 source = mix(sideSample(p * vec3(1.,.94,.93)), back, smoothstep(24.,81.,-p.z));
+  source = mix(source,front,smoothstep(18.,66.,p.z));
+  float rim = smoothstep(34.,66.,p.z)*(1.-smoothstep(70.,88.,p.y))*smoothstep(0.,24.,p.y);
+  float skin = smoothstep(.078,.25,front.r-front.b);
+  float end = .907+.017*sin(vUv.x*22.)+.022*cos(vUv.x*5.+1.);
+  float loose = smoothstep(end-.054,end+.088,vUv.y);
+  float bob = 1.-step(.05,uClose.w);
+  float ends = mix(loose,smoothstep(.95,1.,vUv.y),bob);
+  diffuseColor.a = (1.-.67*(1.-bob)*rim*skin*smoothstep(.74,.99,vUv.y)) * (1.-ends);
+  // 一本の毛が見分けられない画角では、密度を落とすと襟と首が透ける。
+  float closeHair = bob*(1.-smoothstep(.45,1.35,1000.*abs(dFdy(vViewPosition.y))));
+  // 前髪の途中で下地を透かすと、奥の毛束がこめかみにV字の影を作る。
+  // 毛束ごとの透けは毛先と両縁だけに留める。
+  float sweptBrow = smoothstep(24.,62.,p.z)*smoothstep(-20.,22.,p.y)*(1.-smoothstep(48.,78.,abs(p.x)));
+  float across = p.x-.81*(p.y-62.);
+  detail = texture(uDetail, vec3(vUv.x*.76, vUv.y, vUv.x*.06));
+  float clump = clamp(2.*(detail.r-.5)+.87*(detail.g-.38),-.76,.76);
+  float strand = 11.*clump+2.7*sin(1.75*across)*(1.-smoothstep(.6,1.75,fwidth(across)));
+  // 眉下まで繊維だけにすると、細くなる毛先の隙間に眼球の輪郭が透ける。
+  float curtain = smoothstep(65.,90.,p.z)*(1.-smoothstep(-34.,-17.,p.x));
+  float lowerFringe = curtain*(1.-smoothstep(-8.,13.,p.y+strand));
+  // 耳の前は、下地まで残すと短い毛先が黒い三角に潰れる。
+  float shortHair = (1.-bob)*smoothstep(54.,69.,abs(p.x))*smoothstep(8.,22.,p.z);
+  diffuseColor.a *= 1.-.79*shortHair*(1.-smoothstep(-9.,10.,p.y+strand));
+  if(diffuseColor.a<.12) discard;
+  float safe = (1.-smoothstep(.11,.23,max(source.r,source.b))) * (1.-smoothstep(.038,.115,source.r-source.b));
+  float fiber = vUv.x * 19. + 0.19 * sin(9.*vUv.y + vUv.x) + 0.12*sin(27.*vUv.x);
+  float fade = 1.-smoothstep(0.15,0.55,fwidth(fiber));
+  float fine = sin(fiber*6.2831853)*fade;
+  float silver = uClose.w * smoothstep(.595,.65,detail.r) * smoothstep(.52,.78,detail.g);
+  vec3 color = mix(diffuseColor.rgb,source,safe * .93);
+  if(uClose.w<.05) {
+    float chestnut = smoothstep(.012,.075,source.r-source.b)*(1.-smoothstep(.25,.48,source.r));
+    // 目や眉の茶色は髪に近く、色差だけで選ぶと前髪に目の形が写る。
+    float forehead = smoothstep(49.,82.,p.z)*(1.-smoothstep(45.,67.,abs(p.x)))*(1.-smoothstep(28.,55.,abs(p.y)));
+    vec3 pigment = mix(diffuseColor.rgb,source, .77*chestnut*(1.-forehead));
+    // 毛束が丸く寝る部分で反射が揃う。頭頂まで均一に照らすと分け目が白く浮く。
+    float rear = smoothstep(15.,91.,-p.z);
+    float bend = 69.-16.*rear+4.*sin(vUv.x*.85)+9.*(detail.b-.5);
+    float scatter = sin(2.8*vUv.x+detail.g*4.)+1.25*clump;
+    float rimLight = exp(-pow(abs(p.y-bend-2.8*scatter)/(11.+8.*rear+1.3*scatter), 2.))*(1.-.57*sweptBrow);
+    float inner = smoothstep(.92,.97,vUv.y);
+    float sheen = (1.+.99*clump)*(1.+.21*fine)*(1.-.24*closeHair);
+    color = pigment * (.71+.16*smoothstep(-71.,95.,p.y)) + vec3(.63,.509,.421)*rimLight*sheen;
+    color *= 1.-.43*inner*(1.-.88*rim);
+    detail.rgb=mix(detail.rgb,vec3(.5),.77*inner);
+  }
+  diffuseColor.rgb = (color * 1.16 + vec3(.072,.067,.06)*silver) *
+    (.43 + .76*detail.r + .57*detail.g + (.26-.13*bob)*fine);
+  detail.a += .1*fine;
+`;
+
+// 裏側まで一枚の面を残すと、曲げた裾の下に水平な縁が出る。
+// 外側の毛束が残る範囲だけ下地の被覆率を少しずつ変える。
+const bobTips = /* glsl */ `
+  float turn = atan(p.x,p.z+.001);
+  float endsAt = .925 + .016*sin(27.*turn+1.6*sin(11.*turn))+.009*sin(91.*turn)+.009*fine;
+  float under = (1.-smoothstep(-96.,-77.,p.y))*(1.-smoothstep(16.,60.,p.z));
+  diffuseColor.a *= 1.-.25*closeHair*under*smoothstep(endsAt-.039,endsAt+.027,vUv.y);
+`;
+
+// 先端の細い繊維が同じ高さで途切れないよう、束の横断方向に長さを変える。
+const lockTips = /* glsl */ `
+  float strandBreak = sin(vUv.x*108.+.65*sin(vUv.x*67.));
+  float taper = smoothstep(.68,.99,vUv.y);
+  float edge = abs(fract(vUv.x)-.5);
+  float edgeBreak = sin(vUv.x*319. + sin(vUv.y*14.)) * .029;
+  float feather = 1.-smoothstep(.27-.09*bob*sweptBrow+.14*bob*lowerFringe, .48, edge + edgeBreak);
+  diffuseColor.a *= feather * smoothstep(.06,.36,vUv.y+edgeBreak);
+  if(diffuseColor.a<.09) discard;
+  float tipEnd = .901+.058*strandBreak+.019*sin(vUv.x*214.);
+  tipEnd -= closeHair*curtain*(.063+.036*strandBreak);
+  diffuseColor.a *= mix(1.-step(tipEnd,vUv.y),1.-smoothstep(tipEnd-.065,tipEnd+.01,vUv.y),bob);
+  // 襟足の裏へ巻き込む直前にリボンが重なると、先端に横線が残る。
+  // 重なる面を少し早く終え、輪郭は一本ずつ曲がる繊維に任せる。
+  float tucked = bob*(1.-smoothstep(-59.,-26.,p.z));
+  diffuseColor.a *= 1.-tucked*(1.-smoothstep(-103.,-46.,p.y+strand*2.));
+  if(diffuseColor.a<.07) discard;
+  diffuseColor.rgb *= (.96+.07*sin(vUv.x*3.42)) * (1.-.18*taper);
+  diffuseColor.a *= 1.-.44*taper*(1.-bob*lowerFringe);
+`;
+
+function cornea(role: Person, portrait: Portrait) {
+  // 眼球も顔と同じ基準姿勢に登録。閉眼時は上から瞼が覆う。
+  const presenter = role === "AnchorF";
+  const eye = new THREE.MeshPhysicalMaterial({
+    map: portrait.skin,
+    roughness: presenter ? 0.235 : 0.205,
+    clearcoat: presenter ? 0.143 : 0.31,
+    clearcoatRoughness: presenter ? 0.112 : 0.155,
+    specularIntensity: presenter ? 0.325 : 0.27,
+  });
+  eye.defines = { ...eye.defines, USE_UV1: "", PRESENTER_EYE: presenter };
+  const gaze = new THREE.Vector2();
+  eye.userData.gaze = gaze;
+  eye.onBeforeCompile = shader => {
+    shader.uniforms.uGaze = { value: gaze };
+    shader.vertexShader =
+      "varying vec2 vIris;\n" + shader.vertexShader.replace("#include <uv_vertex>", "#include <uv_vertex>\nvIris=uv1;");
+    shader.fragmentShader =
+      "uniform vec2 uGaze; varying vec2 vIris;\n" +
+      shader.fragmentShader
+        .replace(
+          "#include <map_fragment>",
+          `vec2 gaze = uGaze;
+        #ifdef PRESENTER_EYE
+          // 眼球モデルの軸と映像の左右の虹彩中心はわずかに異なる。
+          float side = step(.5,vMapUv.x);
+          gaze -= vec2(mix(.084,.017,side),.072);
+        #endif
+        vec2 iris = vIris-gaze;
+        #ifdef PRESENTER_EYE
+          float movable = 1.-smoothstep(.82,1.7,length(vIris));
+          diffuseColor *= texture2D(map,vMapUv-gaze*vec2(.025,.019)*movable);
+        #else
+          // 顔写真のUVをずらすと瞼まで白目に入り込む。強膜は眼窩に
+          // 残し、虹彩の中心を角膜の座標で動かす。
+          diffuseColor *= texture2D(map,vMapUv);
+          iris.y += .144;
+          iris += .12*gaze*dot(iris,gaze);
+        #endif`
+        )
+        .replace(
+          "#include <roughnessmap_fragment>",
+          `#include <roughnessmap_fragment>
+        #ifdef PRESENTER_EYE
+          roughnessFactor -= .027*closeEye;
+        #endif`
+        )
+        .replace(
+          "#include <opaque_fragment>",
+          `#ifdef PRESENTER_EYE
+          // 下瞼と角膜の交線を左右別に近似。視線を振っても涙の縁は動かさない。
+          float meniscus = (lidDistance-.065-.008*sin(5.*x))/.031;
+          float water = exp(-meniscus*meniscus)*(1.-smoothstep(1.28,1.94,abs(x)))
+            *(.48+.24*sin(4.*x)+.16*cos(12.*x)+.09*sin(30.*x));
+          // 角膜上の光点はスタジオの光源に従わせ、重なった反射だけを圧縮する。
+          vec3 reflection = max(vec3(0.),outgoingLight-totalDiffuse);
+          vec3 reflectedRay = reflect(-geometryViewDir,normal);
+          float upperSky = smoothstep(-.29,.53,reflectedRay.y);
+          vec3 studio = totalDiffuse/max(vec3(.004),diffuseColor.rgb);
+          vec3 veil = studio*vec3(.025,.027,.03)*upperSky*irisMask;
+          outgoingLight = totalDiffuse + veil + reflection/(1.+(1.52-.66*closeEye)*reflection)
+            + vec3(.17,.177,.18)*water*closeEye;
+        #else
+          float tear = exp(-740.*pow(abs(vIris.y+.63-.085*vIris.x*vIris.x),2.));
+          float water = tear*smoothstep(.6,.98,abs(vIris.x))*(1.-smoothstep(1.15,1.7,abs(vIris.x)));
+          vec2 glint = vIris-.32*gaze;
+          vec2 key = (glint-vec2(-.29,.23))*vec2(6.3,8.2);
+          vec2 fill = (glint-vec2(.39,.18))*vec2(13.,9.);
+          outgoingLight += vec3(.97,1.,1.06)*(.72*exp(-dot(key,key))+.15*exp(-dot(fill,fill))+.023*water);
+        #endif
+        #include <opaque_fragment>`
+        )
+        .replace(
+          "#include <color_fragment>",
+          /* glsl */ `#include <color_fragment>
+        float radius = length(iris);
+        float angle = atan(iris.y,iris.x);
+        float edge = 1.-smoothstep(.79,.89,radius);
+        float pupil = 1.-smoothstep(.32,.391,radius);
+        float ring = (1.-smoothstep(.72,.92,radius))*smoothstep(.61,.78,radius);
+        float twist = sin(angle*19.+4.5*radius)+.32*sin(angle*31.-2.2*radius);
+        float filaments = sin(angle*67.+radius*6.+twist)*sin(angle*39.-radius*2.4);
+        float fiberMask = (1.-smoothstep(.025,.095,fwidth(iris.x)))*edge*(1.-pupil);
+        vec3 tint = vec3(.063,.029,.015)*(1.+.5*filaments+.13*twist);
+        #ifdef PRESENTER_EYE
+          float closeEye = 1.-smoothstep(.035,.09,max(length(dFdx(vIris)),length(dFdy(vIris))));
+          // 写真の白点を残すと視線を動かしたときに反射まで瞳孔を追いかける。
+          float x = mix(-vIris.x,vIris.x,side);
+          float lower = mix(-.942+x*(-.104+x*(.108+.007*x)),-.921+x*(-.088+x*(.096+.011*x)),side);
+          float upper = mix(.547+x*(.138-x*(.159+.005*x)),.543+x*(.167-x*(.175+.003*x)),side);
+          float lidDistance = vIris.y-lower;
+          float irisMask = 1.-smoothstep(.841,1.105,radius+.0037*twist);
+          vec3 irisBase = clamp(diffuseColor.rgb,vec3(.07,.033,.017),vec3(.109,.061,.035));
+          // 上瞼の影を受ける虹彩の上部に対し、下側は角膜を通った光が筋に沿って返る。
+          float stroma = (.6-.41*iris.y+.065*twist)*edge*(1.-pupil);
+          float rays = sin(angle*33.+1.7*twist-8.*radius)*sin(angle*14.+3.*radius);
+          float fleck = sin(39.*radius+2.1*rays+twist)*sin(17.*angle+twist);
+          vec3 pigment = irisBase*(1.+(.14*filaments+.046*twist)*fiberMask);
+          pigment += stroma*vec3(.036,.019,.011)*(1.+closeEye*(.32*rays+.3*fleck));
+          float limbus = smoothstep(.69,.941,radius+.014*twist);
+          float aperture = 1.-smoothstep(.335,.476,radius+.003*twist);
+          pigment = mix(pigment,vec3(.008,.005,.004),.89*aperture)*(1.-.42*limbus);
+          float corner = smoothstep(1.15,2.23,abs(vIris.x));
+          vec3 sclera = mix(diffuseColor.rgb,vec3(.49,.431,.405),.47-.16*corner);
+          sclera *= vec3(1.)-corner*vec3(.21,.334,.34);
+          // 涙丘と下瞼の内側では、白目の縁にも隣接する粘膜の色が回り込む。
+          float duct = smoothstep(1.21,2.02,-x);
+          sclera *= vec3(1.)-duct*vec3(.08,.25,.21);
+          float vessels = vIris.y+.04*sin(6.*x+side)+.019*sin(16.*x+2.*vIris.y);
+          float capillary = (.5+.5*sin(18.*vessels+sin(9.*vessels+7.3*x)));
+          sclera *= 1.-closeEye*corner*pow(capillary,6.)*vec3(.008,.084,.072);
+          diffuseColor.rgb = mix(sclera,pigment,irisMask);
+          float margin = 1.-smoothstep(.006,.115,lidDistance);
+          diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.464,.252,.197),.67*margin);
+          diffuseColor.rgb *= 1.-.44*(1.-smoothstep(-.06,.48,upper-vIris.y));
+        #else
+          float exposed = 1.-smoothstep(.91,1.25,length(vIris+vec2(0.,.14)));
+          float shade = smoothstep(-.15,.54,vIris.y+.105*vIris.x*vIris.x);
+          vec3 white = vec3(.345,.272,.28)*(1.-.67*shade-.32*smoothstep(.52,1.,-vIris.y));
+          vec3 sclera = mix(diffuseColor.rgb,white,exposed);
+          vec3 pigment = vec3(.042,.022,.014) * (1.-.32*iris.y);
+          pigment = mix(pigment,tint,.42*fiberMask)*(1.+.29*filaments*fiberMask);
+          pigment = mix(pigment,vec3(.0037,.0027,.0029),.94*pupil)*(1.-ring*.43);
+          float border = 1.-smoothstep(.747,.905,radius+.006*twist);
+          diffuseColor.rgb = mix(sclera,pigment*(1.-.43*shade),border);
+        #endif
+        diffuseColor.rgb *= 1.-.22*smoothstep(.10,.79,vIris.y);
+      `
+        );
+  };
+  return eye;
+}
+
+const tailoring = new Set([
+  "Trousers",
+  "Skirt",
+  "JacketF",
+  "SuitM",
+  "SleeveM",
+  "SleeveF",
+  "Shirt",
+  "Blouse",
+  "ShirtSleeve",
+  "BlouseSleeve",
+  "Tie",
+  "StaffShirt",
+  "StaffSleeve",
+]);
+// 前身頃・ラペル・袖の型紙上の距離を使う。カメラの正面写真では
+// 肘を曲げたときに地の目が伸び、撮影時の影も残ってしまう。
+const suiting = /* glsl */ `
+  vec3 p = vDetailPos * .037;
+  float lapel = 1. - step(.4,abs(vCut.z-1.));
+  float skirt = step(3.5,vCut.z);
+  float leg = step(2.5,vCut.z)-skirt;
+  float sleeve = step(1.5,vCut.z)-leg-skirt;
+  float panel = 1.-lapel-sleeve-leg-skirt;
+  vec2 grain = vCut.xy;
+  if(dot(grain,grain)<1e-7) grain = vec2(p.x+.43*p.z,p.y);
+  if(lapel>.5) grain = mat2(.86,-.51,.51,.86)*grain;
+  if (leg>.5) {
+    // 筒の半周ずつ前後身頃に展開。膝が曲がっても裾まで同じ経糸を追える。
+    float angle = atan(vCut.x,max(.001,abs(vCut.y)));
+    float width = mix(.061,.091,smoothstep(.18,.7,vCut.w));
+    grain=vec2(width*angle,vCut.w);
+  }
+  vec2 clothUV = grain / vec2(.29,.296);
+  vec3 yarnColor = texture2D(uWool,clothUV,-.06).rgb;
+  float localRoughness = texture2D(uNap,clothUV).g;
+  float mottling = dot(yarnColor,vec3(.29,.60,.11));
+  vec2 woven = grain / .042;
+  // 型紙の地の目だけで上書きすると、スカートの背面の継ぎ目で毛羽まで途切れる。
+  // addDetail の変形前の3次元座標から引いた織り目も残し、風で裾が動いても柄を固定する。
+  vec4 weave = texture(uDetail,vec3(woven,.57+dot(p,vec3(1.2,.83,-1.))));
+  detail = mix(weave,detail,.52*skirt);
+  // 生地の細い綾目を離れたカメラでそのまま表示するとモアレが出る。
+  vec2 yarn = grain*vec2(1650.,1430.);
+  float span = max(fwidth(yarn.x),fwidth(yarn.y));
+  float fine = (1.-skirt)*(1.-smoothstep(.21,.69,span))*sin(6.283*yarn.x)*sin(6.283*yarn.y);
+  float resolved = 1.-smoothstep(.58,2.1,span);
+  float nap = .31*(detail.g-.5)+.19*(detail.b-.5)+resolved*.22*(detail.r-.5);
+  float rear = 1.-smoothstep(-.08,-.033,p.z);
+  float seam = exp(-abs(p.x)*540.)*rear*panel;
+  float darts = exp(-abs(abs(p.x)-.088-.022*(p.y-.84))*470.)*(1.-rear)*panel;
+  float joined = 1.-.20*seam-.14*darts-.45*vCut.w*panel;
+  float rim = exp(-abs(vCut.w)*700.)*(lapel+sleeve);
+  float pick = (1.-smoothstep(.00015,.00056,abs(vCut.w-.003)))*lapel;
+  pick *= smoothstep(.16,.45,fract(grain.y*273.)) * (1.-smoothstep(.18,.65,span*.18));
+  float armhole = exp(-abs(abs(p.x)-.15)*72.) * panel;
+  float roll = lapel * smoothstep(.001,.012,vCut.w);
+  float fleece = clamp(1.+(mottling-.18)*5.1,.48,1.78);
+  diffuseColor.rgb *= fleece * (1.+nap+.075*fine)*joined*(1.-.17*armhole-.32*rim+.145*roll+.28*pick);
+  if(vCut.z<-.5){
+    float holes=1.-smoothstep(.00062,.00128,length(abs(vCut.xy)-.0017));
+    diffuseColor.rgb=mix(vec3(.021,.018,.015)*(1.+.23*sin(950.*vCut.x+9.*detail.r)),vec3(.002),holes);
+  }
+  if(skirt>.5){
+    float fold=exp(-abs(vCut.w-.014)*480.);
+    float band=1.-smoothstep(.040,.054,vCut.y);
+    float wrap = smoothstep(.015,.12,-p.z);
+    // 型紙の前中心から背中のベンツまで、左右で別の織り柄を使う。
+    // 背中心でUVが1から0に戻る差を画素の幅に含めると、白い筋が揺れる。
+    float side = p.x < 0. ? -1. : 1.;
+    vec2 panelUV = vCut.xy / vec2(6.2831853*.152,.628);
+    vec2 scale = vec2(side,-1.);
+    vec2 patternUV = vec2(.5,1.) + panelUV*scale;
+    vec2 stitches = vec2(textureSize(uJacquard,0))*panelUV;
+    float pitch = max(length(dFdx(stitches)),length(dFdy(stitches)));
+    float filterWidth = mix(.94,1.18,smoothstep(.68,3.8,pitch));
+    vec2 footprint = scale*filterWidth;
+    float relief = textureGrad(uJacquard,patternUV,dFdx(panelUV)*footprint,dFdy(panelUV)*footprint).r;
+    float motif = clamp(relief/.22,.23,2.25);
+    // 糸の曲がりと浮きは模様と一緒に焼き込む。別の等間隔の糸を重ねると格子が残る。
+    // ジャカードの濃淡だけを強調すると織り糸まで平坦になる。地の織りと柄の起伏を分ける。
+    // 背面のベルトには身頃の影が落ちるが、斜めから見た毛羽は
+    // 縁に沿って光を拾う。地色だけ明るくすると前中心の柄が白く飛ぶ。
+    float facing = abs(dot(normalize(vNormal), normalize(vViewPosition)));
+    float grazing = 1.-smoothstep(.05,.91,facing);
+    float bodyShade = smoothstep(.04,.36,grain.y);
+    float glimmer = .98+.84*grazing+.092*(1.-bodyShade)-.108*wrap;
+    // 裾の型紙と同じ山と谷に沿わせる。撮影時の陰を残すとひだの動きと逆になる。
+    float angle = vCut.x*side/.152;
+    float drape = (.055*cos(9.*angle+.78*panelUV.y)+.024*sin(11.*angle-1.5*panelUV.y))
+                * smoothstep(.12,.86,panelUV.y);
+    float reliefVisible = 1.-smoothstep(.88,3.7,pitch);
+    float fuzz = (detail.g-.5)*reliefVisible;
+    diffuseColor.rgb *= vec3(.948,.986,.914)*glimmer*mix(.98,1.0/fleece,.82)*motif*(1.+drape+.26*fuzz);
+    detail.a+=.31*(motif-1.)*reliefVisible+.19*fuzz;
+    localRoughness+=.28*(1.-motif)+.33*fuzz-.12*(detail.r-.5)+.18*(detail.b-.49);
+    float seam=exp(-abs(abs(p.x)-.126)*230.)*smoothstep(.22,.49,p.y);
+    float overlap = clamp((vCut.y/.628-.76)/.24,0.,1.);
+    float allowance = .012*pow(overlap,1.6)-step(0.,p.x)*.006*sin(3.14159265*overlap);
+    float vent = (1.-smoothstep(.0008,.0028,abs(abs(p.x)-allowance)))*wrap;
+    float lining = gl_FrontFacing ? 1. : .15;
+    float facingHem = 1.-smoothstep(.0001,.003,abs(vCut.w-.0016));
+    diffuseColor.rgb *= lining*(1.-.24*fold-.44*wrap*band-.11*seam-.22*vent+.14*facingHem);
+    detail.a -= .13*vent;
+    detail.a -= .15*fold;
+  }
+  if(leg>.5){
+    float legSeam=exp(-abs(vCut.y)*25.);
+    float pressed=exp(-abs(vCut.x)*13.)*(1.-smoothstep(.57,.7,vCut.w));
+    float hem=exp(-abs(vCut.w-.015)*610.);
+    diffuseColor.rgb *= 1.+.20*pressed-.29*legSeam-.14*hem;
+    detail.a+=.075*pressed-.19*legSeam-.11*hem;
+  }
+  detail.a = mix(.5,detail.a,.35+.55*resolved)+.11*fine+.15*pick-.15*seam;
+`;
+
+// 共通の人物写真には別人も写るため、杉浦のシャツ以外に渡さない。
+const shirtPanel = /* glsl */ `
+    vec2 size = vec2(textureSize(uShirt,0));
+    vec2 pixel = vec2(372.+p.x*1520.,size.y-225.-y*1550.);
+    vec3 source = texture2D(uShirt,pixel/size).rgb;
+    float lightCloth = smoothstep(.26,.62,source.r)*smoothstep(.2,.52,source.b);
+    diffuseColor.rgb = mix(diffuseColor.rgb,source,.95*lightCloth*panel*(1.-rear));
+`;
+
+const fabricLight = (useShirt: boolean) => /* glsl */ `
+  vec3 p = vDetailPos * 0.037;
+  float y = uPattern.y - p.y;
+  float x = abs(p.x);
+  float rear = 1.-smoothstep(-.08,.015,p.z-uPattern.z);
+  float top = 1.-smoothstep(.34,.465,y);
+  if (uPattern.x < 1.5) {
+    // 袖が動いても杢糸の色の濃淡は縫製前の位置に残す。
+    float roll = exp(-abs(y-.48)*11.) * cos(y*92.+sin(p.x*27.)*4.);
+    vec4 jersey = texture(uDetail, vDetailPos*vec3(.83,.27,.71));
+    float marl = .58*(jersey.g-.5)+.22*(jersey.b-.5);
+    diffuseColor.rgb *= 1.39*(1.+marl);
+    diffuseColor.rgb += vec3(.006,.0065,.0066)*(1.+.26*roll);
+    detail.a += .33*(jersey.g-.5);
+  } else if (uPattern.x < 2.5) {
+    float panel = (1.-smoothstep(.045,.061,x)) * smoothstep(.13,.18,y)*top;
+    ${useShirt ? shirtPanel : ""}
+    float neck = 1.-smoothstep(.133,.193,y);
+    float edge = smoothstep(.030,.048,x)*(1.-smoothstep(.05,.08,x));
+    diffuseColor.rgb *= (1.-.18*panel) * (1.-.28*edge) * (1.-.32*neck);
+    float buttonY=uHasTie?.83:.795;
+    float quarter=clamp((buttonY-.011-p.y)/(buttonY-.515),0.,1.);
+    float opening=quarter>0.?(.021*pow(quarter,1.5)+.037*pow(quarter,7.)):.045*smoothstep(buttonY,buttonY+.176,p.y);
+    float shade=exp(-abs(x-opening)*109.)*smoothstep(.028,.067,p.z)*(1.-smoothstep(buttonY+.11,buttonY+.19,p.y));
+    diffuseColor.rgb *= 1.-.38*shade;
+    // 白いシャツに落ちる結び目と襟先の接触陰影。
+    if (uHasTie) {
+      float tieWidth = .010+abs(y-.193)*.21;
+      float shadow = (1.-smoothstep(tieWidth,tieWidth+.011,x))*top;
+      float collar = exp(-abs(y-.146-x*1.31)*171.) * smoothstep(.01,.023,x);
+      diffuseColor.rgb *= 1.-(.29*shadow+.39*collar)*(1.-rear);
+    }
+  } else {
+    // シルクの結び目と剣先では綾の向きが変わる。
+    float slope = y < .194 ? -.63 : 1.42;
+    float stripe = (y + slope*p.x)*23. + .16;
+    float width = min(.2,.4*fwidth(stripe));
+    float line = abs(abs(fract(stripe)-.5)-.042);
+    float thread = (1.-smoothstep(.008,.022+width,line))*(1.-smoothstep(.07,.35,width));
+    diffuseColor.rgb *= (.75+.32*cos(105.*p.x+8.*y)) * vec3(1.03,.89,.81);
+    diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.74,.63,.52),thread*.65);
+    diffuseColor.rgb *= .95 + .32*(detail.g-.5) - .25*exp(-abs(y-.195)*139.);
+  }
+
+  // 綾目の周波数が画素のナイキスト周波数を超えた所で平均値に戻す。
+  float visibility = 1.-smoothstep(.15,.64,length(fwidth(vDetailPos))*24.);
+  vec2 threads = vec2(p.x+p.z*.74,p.y-p.z*.32)*vec2(1760.,1510.);
+  vec2 filterWidth = fwidth(threads);
+  float weave = sin(6.283*threads.x)*sin(6.283*threads.y)*
+    (1.-smoothstep(.13,.52,max(filterWidth.x,filterWidth.y)));
+  detail.a = mix(.5,detail.a,visibility)+.12*weave;
+  diffuseColor.rgb *= 1.+.09*weave;
+  diffuseColor.rgb *= .95 + .40*(detail.g-.5) + .24*(detail.b-.5) + visibility*.42*(detail.r-.5);
+`;
+
+const imageUniforms = (role: Person, { views, skin }: Portrait) => {
+  const settings = registration[role];
+  return {
+    uSkinMap: { value: skin },
+    uClose: { value: new THREE.Vector4(...settings.close) },
+    uViews: { value: views },
+    uProfile: { value: new THREE.Vector4(...settings.side) },
+    uEyeHeight: { value: settings.eyeHeight },
+  };
+};
+
+function fabric(role: Person, name: string, color: THREE.Color, portrait: Portrait, texture: THREE.Data3DTexture) {
+  const silk = name === "Tie";
+  const cotton = name.startsWith("Blouse") || name.startsWith("Shirt");
+  const crew = role === "AD";
+  const female = role === "AnchorF";
+  const skirt = name === "Skirt";
+  const kind = crew ? 0 : silk ? 3 : cotton ? 2 : 1;
+  const material = new THREE.MeshPhysicalMaterial({
+    color,
+    roughness: silk ? 0.42 : cotton ? 0.69 : 0.87,
+    sheen: silk ? 0.42 : cotton ? 0.25 : 0.23,
+    sheenRoughness: silk ? 0.39 : 0.74,
+    sheenColor: color.clone().lerp(new THREE.Color("#cfdbed"), silk ? 0.42 : 0.075),
+    specularIntensity: silk ? 0.51 : cotton ? 0.32 : 0.22,
+    side: THREE.DoubleSide,
+  });
+  // 暗いニットの面を一律に明るくすると袖下の陰影が消える。毛羽の反射は斜面に残す。
+  if (crew || skirt) {
+    material.sheen = crew ? 0.48 : 0.37;
+    material.sheenRoughness = crew ? 0.62 : 0.59;
+    material.sheenColor.copy(color).lerp(new THREE.Color("#cfdbed"), crew ? 0.18 : 0.12);
+  }
+  if (crew) {
+    material.roughness = 0.78;
+    material.specularIntensity = 0.32;
+  }
+  const suit = kind === 1;
+  const shirt = role === "AnchorM" && name === "Shirt" ? portrait.shirt : undefined;
+  addDetail(material, {
+    texture,
+    period: 0.037,
+    space: "rest",
+    dynamicNormals: !silk,
+    uniforms: {
+      ...(shirt ? { uShirt: { value: shirt } } : {}),
+      uHasTie: { value: name === "Shirt" },
+      uPattern: {
+        value: new THREE.Vector3(kind, crew ? 1.578 : female ? 1.193 : 1.25, crew ? 0.08 : 0),
+      },
+    },
+    declarations: suit
+      ? "varying vec4 vCut; uniform sampler2D uWool,uNap,uWeave,uJacquard;"
+      : "uniform vec3 uPattern; uniform bool uHasTie;" + (shirt ? "uniform sampler2D uShirt;" : ""),
+    color: suit ? suiting : fabricLight(Boolean(shirt)),
+    roughness: suit
+      ? "roughnessFactor=vCut.z<-.5 ? .33 : clamp(.78+1.28*(localRoughness-.86)+.12*(detail.g-.5),.41,.99);"
+      : crew
+        ? "roughnessFactor = clamp(roughnessFactor + .53*(detail.g-.5) + .39*(detail.b-.49) - .22*(detail.r-.5),.59,.94);"
+        : "roughnessFactor = clamp(roughnessFactor + .24*(detail.g-.5),.3,.98);",
+    bump: 0.0002,
+  });
+  if (suit) {
+    const applyDetail = material.onBeforeCompile;
+    material.onBeforeCompile = (shader, renderer) => {
+      applyDetail.call(material, shader, renderer);
+      shader.uniforms.uJacquard = { value: portrait.suiting.jacquard };
+      shader.uniforms.uWool = { value: portrait.suiting.albedo };
+      shader.uniforms.uNap = { value: portrait.suiting.roughness };
+      shader.uniforms.uWeave = { value: portrait.suiting.normal };
+      // 型紙の縦横に沿って法線を回す。袖の曲げやラペルの反転にも追従する。
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <normal_fragment_maps>",
+        `
+        #include <normal_fragment_maps>
+        vec3 dx = dFdx(-vViewPosition), dy=dFdy(-vViewPosition);
+        vec3 sx=cross(dy,normal), sy=cross(normal,dx);
+        vec2 du=dFdx(clothUV), dv=dFdy(clothUV);
+        vec3 warp=sx*du.x+sy*dv.x, weft=sx*du.y+sy*dv.y;
+        float density=inversesqrt(max(1e-17,max(dot(warp,warp),dot(weft,weft))));
+        vec2 slopes=texture2D(uWeave,clothUV).xy*2.-1.;
+        normal=normalize(normal+.81*faceDirection*density*(warp*slopes.x+weft*slopes.y));
+      `
+      );
+      shader.vertexShader =
+        "attribute vec4 _cloth; varying vec4 vCut;\n" +
+        shader.vertexShader.replace("#include <uv_vertex>", "#include <uv_vertex>\nvCut = _cloth;");
+    };
+  }
+  return material;
+}
+
+function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
+  const satin = new THREE.MeshPhysicalMaterial({
+    color,
+    roughness: 0.443,
+    specularIntensity: 0.43,
+    anisotropy: 0.39,
+    sheen: 0.3,
+    sheenRoughness: 0.56,
+    sheenColor: new THREE.Color("#bfdcff"),
+    side: THREE.DoubleSide,
+  });
+  satin.defines = { ...satin.defines, USE_UV: "" };
+  addDetail(satin, {
+    texture,
+    period: 0.038,
+    space: "rest",
+    dynamicNormals: true,
+    uniforms: { uSleeveColor: { value: new THREE.Color("#79a2d4") } },
+    declarations: /* glsl */ `
+      uniform vec3 uSleeveColor;
+      varying vec3 vSleeve;
+      // 襟とカフスの座標を先に混ぜると、肩の補間区間にも架空の縫い目ができる。
+      vec2 stitching(vec2 seamAt, vec2 rows) {
+        vec2 distanceToRow = abs(seamAt.y-rows);
+        float line = min(distanceToRow.x,distanceToRow.y);
+        float width = max(.00017,fwidth(seamAt.y));
+        float piping = 1.-smoothstep(.00019,.00066+width,line);
+        float stitch = piping*smoothstep(.1,.3,fract(seamAt.x*386.))*(1.-smoothstep(.0004,.0016,width));
+        return vec2(piping,stitch);
+      }
+    `,
+    color: /* glsl */ `
+      vec3 cut = vDetailPos * .038;
+      float sleeve = smoothstep(0.,1.,vSleeve.x);
+      // 背面に回ったときも前身頃と同じ反射を返すと、映像より背中だけ白く浮く。
+      float center = mix(-.022,.011,smoothstep(.753,1.055,cut.y));
+      float backPanel = 1.-smoothstep(-.08,.073,cut.z-center);
+      vec3 bodice = diffuseColor.rgb*mix(vec3(.751,.729,.775),vec3(.317,.346,.392),backPanel);
+      float rearGather = .436*(1.-smoothstep(.788,.85,cut.y))+.209*smoothstep(.91,.976,cut.y);
+      bodice *= 1.+rearGather*backPanel;
+      float collar = smoothstep(1.005,1.051,cut.y)*(1.-smoothstep(.063,.108,abs(cut.x)));
+      float theta = atan(cut.x,cut.z-.011);
+      float edge = smoothstep(1.0558,1.066,cut.y);
+      float pinch = 1.02*sin(3.*theta)+.76*cos(7.*theta+.2)-.39*sin(11.*theta-.7);
+      float ruffle = cos(29.*theta+pinch+edge*(.59*sin(5.*theta)-.38*cos(9.*theta)));
+      float stand = edge*ruffle*(1.-smoothstep(.04,.14,fwidth(theta)));
+      // 薄い折り返しの縁だけが光を拾う。襟全体の反射を強めると厚く見える。
+      float hem = smoothstep(1.062,1.068,cut.y+.0012*ruffle);
+      bodice *= 1.-collar*(.215-.067*backPanel)+.089*stand+.124*hem;
+
+      // 袖の周方向は単位円上で補間。角度のままでは筒の継ぎ目で表裏が逆転する。
+      float phi = atan(vSleeve.z,vSleeve.y+1.e-6);
+      float backSleeve = 1.-smoothstep(-.93,.85,cos(phi)-.36*sin(phi));
+      float ring = 56.*vUv.y;
+      float cuff = exp(-pow(abs(ring-46.)/5.6,2.))*(1.-smoothstep(46.,49.,ring));
+      float pleat = sin(10.*phi+.72*sin(phi)+.17*ring+.68*cos(3.*phi)+.49);
+      float tuck = cuff*pleat*(1.-smoothstep(.126,.465,length(fwidth(vSleeve.yz))));
+      // 袖のUVに固定すると腕を下ろしても白い筋が残るので、変形後の法線で光を拾う。
+      vec3 sleeveNormal = normalize(vNormal);
+      float up = transformDirectionByInverseViewMatrix(sleeveNormal, viewMatrix).y;
+      float grazing = 1.-abs(dot(sleeveNormal, normalize(vViewPosition)));
+      // 三角形ごとの曲率は段状の陰を作るため、谷では生地の向きと透過光を使う。
+      // 袖の上端のフレネル反射は斜めから見た薄い縁に限る。
+      // 手前を向いたひだにも足すと、白い帯で折り目が消える。
+      float rim = smoothstep(.69,.99,up)*(.051+.949*smoothstep(.42,.89,grazing));
+      vec3 arm = uSleeveColor*vec3(.986,.947,.914)*(1.+.234*tuck-.201*cuff)
+                  *(1.-.37*backSleeve)*(.716-.215*up);
+      arm += vec3(.30,.396,.54)*rim*(.97+.22*(detail.b-.49));
+      arm *= 1.+.059*up;
+
+      float gather = mix(stand,tuck,sleeve);
+      float back = mix(backPanel,backSleeve,sleeve);
+      vec2 seam = mix(stitching(vec2(.056*theta,cut.y),vec2(1.0441,1.0566)),
+                      stitching(vUv*vec2(.229,.468),vec2(.412,.463)),sleeve);
+      // 経糸・緯糸と3Dテクスチャの毛羽は、肩や脇のUVをまたいで同じ変形前座標を使う。
+      vec2 thread = vec2(cut.x+cut.z*.8, cut.y-.3*cut.x)*1470.;
+      float span = max(fwidth(thread.x),fwidth(thread.y));
+      float glint = sin(6.283*(thread.x+.57*thread.y))*(1.-smoothstep(.22,.65,span));
+      float crossYarn = sin(6.283*thread.y)*sin(6.283*thread.x)*(1.-smoothstep(.27,.75,span));
+      // ウールの低周波の染めむらを明度と光沢の両方に重ねると、薄い袖に
+      // 斑点が浮く。綾目は高さに残し、毛羽と染料の影響を別に弱める。
+      float fuzz = (detail.g-.5)*(1.-.56*sleeve);
+      float dye = (detail.b-.49)*(1.-.82*sleeve);
+      float warp = .099*glint+.068*crossYarn+.41*fuzz+(.22-.067*sleeve)*(detail.r-.5)+.17*dye;
+      diffuseColor.rgb = mix(bodice,arm,sleeve)*(1.+warp)*(1.-.23*seam.x+.28*seam.y);
+      float yarn = .16*glint+.12*crossYarn+.72*(detail.a-.5);
+      detail.a = .5+(1.-.43*sleeve)*yarn+.72*mix(.10*stand,.14*tuck,sleeve)
+                 +.27*fuzz+.23*seam.y-.10*seam.x;
+      float elbow = sleeve*(1.-smoothstep(3.,11.,abs(ring-32.)));`,
+    roughness: `roughnessFactor = clamp(roughnessFactor+.055*sleeve+.018*back-.056*gather
+                  +.042*elbow-.029*cuff-.26*warp+.16*fuzz+.31*dye,.26,.57);`,
+    bump: 0.0002,
+  });
+  const applyDetail = satin.onBeforeCompile;
+  satin.onBeforeCompile = (shader, renderer) => {
+    applyDetail.call(satin, shader, renderer);
+    shader.vertexShader =
+      "attribute vec4 _cloth; varying vec3 vSleeve;\n" +
+      shader.vertexShader.replace(
+        "#include <uv_vertex>",
+        `#include <uv_vertex>
+        float azimuth = 6.2831853*uv.x*_cloth.y;
+        vSleeve = vec3(_cloth.x,cos(azimuth),sin(azimuth));`
+      );
+    // 身頃のUVはゼロ。肩から袖先までの経糸を変形後の面に沿わせないと、
+    // 挙手したとき光沢だけが縦に残ってしまう。
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <lights_physical_fragment>",
+      `#if defined(USE_ANISOTROPY) && !defined(USE_TANGENT)
+        mat3 grainAxis = getTangentFrame(-vViewPosition,normal,vec2(-cut.y,.468*vUv.y));
+        vec3 yarnAxis = mix(grainAxis[0],grainAxis[1],sleeve);
+        vec3 across = abs(normal.y)<.92 ? vec3(0.,1.,0.) : vec3(1.,0.,0.);
+        tbn[0] = normalize(dot(yarnAxis,yarnAxis)<1.e-6 ? cross(normal,across) : yarnAxis);
+        tbn[1] = cross(normal,tbn[0]);
+      #endif
+      #include <lights_physical_fragment>
+      // 袖ぐりは異なる地の目を縫い合わせている。片側の経糸で反射を
+      // 決めると、光の帯が脇の三角形の辺に沿って不連続になる。
+      #ifdef USE_ANISOTROPY
+        float join = smoothstep(.096,.152,abs(cut.x))*(1.-smoothstep(12.,23.,ring));
+        material.anisotropy *= 1.-join;
+        material.alphaT = mix(material.alphaT,pow2(material.roughness),join);
+      #endif
+      float satinReflection = mix(1.,.7+.335*cuff,sleeve)*(1.+.62*warp-.28*fuzz);
+      material.specularColor *= satinReflection;
+      material.specularColorBlended *= satinReflection;
+      material.specularF90 *= satinReflection;
+      #ifdef USE_SHEEN
+        material.sheenRoughness = mix(material.sheenRoughness,.39,sleeve)+.041*elbow+.19*fuzz;
+      #endif`
+    );
+  };
+  return directLight(
+    satin,
+    /* glsl */ `
+    // 薄い袖では表側から入った光が袖下へ届く。環境光の加算では
+    // 影の中でも明るくなるため、各光源の遮蔽と角度を使う。
+    float sleeve = smoothstep(0.,1.,vSleeve.x);
+    float wrap = saturate((cosine+.48)/1.48)-saturate(cosine);
+    float behind = smoothstep(.1,.88,-cosine);
+    float through = smoothstep(.024,.48,abs(cosine));
+    float scattering = mix(.29,.30+.23*through,sleeve)*wrap + mix(.068,.198,sleeve)*behind;
+    float facing = abs(dot(n,v));
+    float grazing = smoothstep(.033,.397,1.-facing)*(.58+.42*smoothstep(.21,.59,facing));
+    float neckline = smoothstep(1.003,1.044,vDetailPos.y*.038)*(1.-sleeve);
+    grazing *= 1.-.517*neckline;
+    float sheen = mix(1.058,.538,sleeve) * grazing * saturate(cosine+.43);
+    reflected.directDiffuse += light.color * surface.diffuseColor * RECIPROCAL_PI *
+      (vec3(1.29,1.,.95)*scattering + sheen);
+
+    #ifdef USE_ANISOTROPY
+      // サテンの経糸が拾う帯状の反射。面の向きに合わせ、風でたわむひだを追う。
+      vec3 h = normalize(v + light.direction);
+      float along = dot(h,surface.anisotropyT);
+      float across = dot(h,surface.anisotropyB);
+      float alignment = surface.anisotropy*10.;
+      float lobe = exp(-((11.-alignment)*along*along + (11.+alignment)*across*across));
+      float front = smoothstep(-.07,.07,vDetailPos.z*.038);
+      float bodice = (mix(.038,.076,front)+.123*grazing)*(1.-.46*neckline);
+      reflected.directSpecular += light.color * vec3(.61,.94,1.) * lobe *
+        saturate(cosine) * mix(bodice,.017,sleeve);
+    #endif
+  `
+  );
+}
+
+export function personMaterial(
+  role: Person,
+  { geometry, color, materialName: name }: ModelPart,
+  portrait: Portrait,
+  detail: Detail
+): THREE.Material | null {
+  const { skin } = registration[role];
+  const blouse = name === "StudioBlouse";
+  if (blouse) return studioBlouse(color, detail.wool);
+  if (tailoring.has(name)) return fabric(role, name, color, portrait, detail.wool);
+  const face = name === "Face";
+  const locks = name === "HairLocks";
+  const hair = locks || name === "HairM" || name === "HairF";
+  const flesh = name === "Skin";
+  if (name === "Fibers") return fibers(role);
+  if (name === "Clip") return new THREE.MeshStandardMaterial({ color, metalness: 0.72, roughness: 0.28 });
+  if (name === "Cornea") return cornea(role, portrait);
+  if (name === "Gold") return new THREE.MeshPhysicalMaterial({ color, metalness: 0.82, roughness: 0.28 });
+  if (name === "BaseLayer") {
+    const sock = new THREE.Color(role === "AnchorF" ? "#aa806d" : "#211f26");
+    const base =
+      role === "AnchorF"
+        ? new THREE.MeshPhysicalMaterial({
+            color,
+            roughness: 0.72,
+            sheen: 0.18,
+            sheenColor: new THREE.Color("#ad8d7f"),
+            sheenRoughness: 0.65,
+          })
+        : new THREE.MeshStandardMaterial({ color, roughness: 0.92 });
+    return addDetail(base, {
+      texture: detail.wool,
+      period: 0.042,
+      space: "object",
+      uniforms: { uSock: { value: sock } },
+      declarations: "uniform vec3 uSock;",
+      color:
+        role === "AnchorF"
+          ? `vec3 stocking=vDetailPos*.042;
+             vec2 loop=vec2(stocking.x+.45*stocking.z,stocking.y)*1410.;
+             float resolved=1.-smoothstep(.16,.64,max(fwidth(loop.x),fwidth(loop.y)));
+             float knit=resolved*sin(6.283*loop.x)*cos(6.283*loop.y+sin(6.283*loop.x));
+             float ankle=exp(-pow(abs(stocking.y-.123)/.031,2.));
+             vec3 hose=uSock*(.93+.14*detail.r+.065*knit-.085*ankle);
+             diffuseColor.rgb=mix(hose,diffuseColor.rgb,smoothstep(.517,.55,stocking.y));
+             detail.a+=.13*knit;
+             // 裾の落ち影が脛を横切ると段差に見える。膝と履き口の接触影を
+             // 残し、離れたふくらはぎでは光源の広がりに合わせて半影を広げる。
+             float calf = smoothstep(.145,.28,stocking.y) * (1.-smoothstep(.305,.437,stocking.y));
+             float shade = 1. - .59*calf;
+             float spread = 1. + 2.15*calf;
+             #define getShadow(m,s,p,b,r,c) getShadow(m,s,(p)*shade,b,(r)*spread,c)
+             `
+          : "diffuseColor.rgb = mix(uSock,diffuseColor.rgb,smoothstep(.18,.21,vDetailPos.y*.042));",
+      bump: 0.00015,
+    });
+  }
+  if (name === "Rubber") return new THREE.MeshStandardMaterial({ color, roughness: 0.86 });
+  if (name === "Sneakers")
+    return addDetail(new THREE.MeshPhysicalMaterial({ color, roughness: 0.78, sheen: 0.28, sheenColor: color }), {
+      texture: detail.wool,
+      period: 0.052,
+      space: "object",
+      bump: 0.0003,
+      color: "diffuseColor.rgb *= .96+.53*(detail.g-.5)+.45*(detail.r-.5);",
+    });
+  if (name === "Shoes") {
+    return addDetail(
+      new THREE.MeshPhysicalMaterial({
+        color: role === "AnchorF" ? "#b99786" : color,
+        roughness: role === "AnchorF" ? 0.4 : 0.39,
+        clearcoat: role === "AnchorF" ? 0.435 : 0.26,
+        clearcoatRoughness: role === "AnchorF" ? 0.287 : 0.31,
+        side: THREE.DoubleSide,
+      }),
+      {
+        texture: detail.skin,
+        period: 0.022,
+        space: "object",
+        bump: 0.0001,
+        color:
+          role === "AnchorF"
+            ? `
+          vec3 leather = vDetailPos*.022;
+          float back = 1.-smoothstep(.352,.418,leather.z);
+          float shine = 1.-abs(dot(normalize(vNormal),normalize(vViewPosition)));
+          diffuseColor.rgb *= .849+.247*smoothstep(.017,.072,leather.y)+.353*back+.157*shine;
+        `
+            : undefined,
+        roughness: "roughnessFactor+=.14*(detail.g-.5);",
+      }
+    );
+  }
+  if (name === "Hosiery")
+    return new THREE.MeshStandardMaterial({
+      color: role === "AnchorF" ? "#a77966" : "#211f26",
+      roughness: 0.92,
+      side: THREE.DoubleSide,
+    });
+  if (name === "Welt" || name === "Lace" || name === "Outsole")
+    return new THREE.MeshStandardMaterial({
+      color: role === "AnchorF" ? (name === "Welt" ? "#b7927d" : "#725042") : color,
+      roughness: name === "Welt" ? 0.49 : 0.76,
+      side: THREE.DoubleSide,
+    });
+  if (name === "Mic") return new THREE.MeshStandardMaterial({ color, roughness: 0.76 });
+  if (flesh) {
+    const hands = new THREE.MeshPhysicalMaterial({ color: skin, roughness: 0.6, ior: 1.4 });
+    hands.defines = { ...hands.defines, USE_UV: "" };
+    const material = directLight(
+      addDetail(hands, {
+        texture: detail.skin,
+        period: 0.021,
+        space: "object",
+        uniforms: {
+          ...imageUniforms(role, portrait),
+          uPalmVariation: { value: role === "AnchorF" ? -1 : role === "AD" ? 1 : 0 },
+        },
+        declarations: faceViews + palmPattern,
+        color: `
+        float nail = smoothstep(.22,.86,vUv.x);
+        float palm = smoothstep(.035,.59,vPalm.z)*smoothstep(-14.,7.,vPalm.y)*(1.-nail);
+        float fold = saturate(-vUv.x)*(.64+.36*uClose.w)*(1.-.68*palm);
+        float joint = vUv.y;
+        vec3 p = vDetailPos*.021;
+        vec2 skinPatch = sin(vec2(p.x*36.+p.z*18.,p.y*46.-p.z*16.));
+        // 頬の内側だけを使う。耳や生え際を拾うと前腕に太い縞が出る。
+        vec2 uv = vec2(.655,.464)+skinPatch*vec2(.029,.025);
+        vec3 skin = texture2D(uSkinMap,uv).rgb;
+        vec3 pores = skin-texture2D(uSkinMap,uv,2.2).rgb;
+        vec3 hand = mix(diffuseColor.rgb,skin,.48) * vec3(.84,.77,.76) * (1. + .42*(detail.r-.5));
+        hand = max(vec3(.006),hand+pores*.51);
+        float crease = smoothstep(.28,.7,joint)*(1.-smoothstep(.12,.5,nail))*(1.-.68*palm);
+        float ridges = sin(690.*(p.x+.38*p.y+.61*p.z)+7.*detail.g);
+        hand *= 1.-.23*fold-.13*crease*(.6+.4*ridges)+.17*(detail.g-.5);
+        detail.a += .26*pores.g+.04*crease*ridges-.27*fold;
+        hand *= vec3(1.) - joint * vec3(.015,.14,.12);
+        palmSkin(hand,detail,palm);
+        float shadow = 1. - (.54-.38*palm)*smoothstep(.23,1.06,joint);
+        // 机の上の静止座標だけで判定すると、挙手中も小指側に接触影が残る。
+        float contact = (1.-step(110.,uEyeHeight))*(1.-smoothstep(.741,.778,p.y));
+        contact *= 1.-smoothstep(.005,.048,abs(vHandHeight-p.y));
+        shadow *= 1.-.61*contact;
+        vec3 pink = mix(hand*vec3(1.,.84,.91),vec3(.84,.56,.48),.42);
+        diffuseColor.rgb = mix(hand,pink,nail)*shadow;
+        detail.a = mix(detail.a,.54,nail);`,
+        roughness: "roughnessFactor += 0.25 * (detail.b - 0.5) - .28*nail;",
+        bump: 0.0003,
+      }),
+      skinLight
+    );
+    return palmMaterial(material);
+  }
+  const head = face || hair;
+  if (!head) return null;
+  const material = new THREE.MeshPhysicalMaterial(
+    hair
+      ? {
+          color: locks ? (role === "AnchorF" ? "#775141" : "#211b19") : color,
+          alphaToCoverage: true,
+          roughness: 0.5,
+          anisotropy: 0.56,
+          specularIntensity: 0.18,
+          envMapIntensity: 0.28,
+          side: THREE.DoubleSide,
+        }
+      : {
+          color: skin,
+          roughness: role === "AnchorF" ? 0.532 : 0.58,
+          ior: 1.4,
+          specularIntensity: role === "AnchorF" ? 0.62 : 0.58,
+        }
+  );
+  material.defines = { ...material.defines, USE_UV: "" };
+  addDetail(material, {
+    texture: hair ? detail.hair : detail.skin,
+    period: hair ? 0.08 : 0.018,
+    space: hair ? "rest" : "object",
+    uniforms: { ...imageUniforms(role, portrait), ...(face ? { uFilmFeatures: { value: filmFeatures } } : {}) },
+    declarations: faceViews + (face ? faceDetail : ""),
+    color: locks ? hairColor + lockTips : hair ? hairColor + (role === "AnchorF" ? bobTips : "") : faceColor,
+    roughness: hair
+      ? "roughnessFactor += 0.16 * (detail.b - 0.5) + .14*smoothstep(78.,111.,p.y) + closeHair*.092;"
+      : `float tZone = (1.-smoothstep(8., 28., abs(p.x))) * front;
+         float skinSheen = .73*relief+.063*pore-.044*lipLine+.42*surfaceMask*(dermis.b-.49);
+         float lipGloss = lip*(.16-.058*sub);
+         roughnessFactor = clamp(roughnessFactor + (.24+.68*sub)*(detail.b-.5) - lipGloss - .08*tZone - fine*.48 + skinSheen-localSheen, .32+.05*lip*sub,.76);`,
+    bump: hair ? 0.0001 : role === "AnchorF" ? 0.0002 : 0.0003,
+  });
+  if (face) {
+    material.defines.USE_UV1 = "";
+    const applyDetail = material.onBeforeCompile;
+    material.onBeforeCompile = (shader, renderer) => {
+      applyDetail.call(material, shader, renderer);
+      shader.vertexShader =
+        "varying vec2 vAnatomy, vLid; varying float vJaw;\n" +
+        shader.vertexShader.replace("#include <uv_vertex>", "#include <uv_vertex>\nvAnatomy = uv1;").replace(
+          "#include <morphtarget_vertex>",
+          `#include <morphtarget_vertex>
+             vLid = vec2(0.);
+             vJaw = 0.;
+             #if defined(USE_MORPHTARGETS) && !defined(USE_INSTANCING_MORPH)
+               // newsHead の先頭モーフは Blink。視線や首の回転を含めると閉眼位置がずれる。
+               vLid = vec2((position.y-transformed.y)*1000.,morphTargetInfluences[0]);
+               vJaw = morphTargetInfluences[1];
+             #endif`
+        );
+    };
+  }
+  if (hair) {
+    const base = material.onBeforeCompile;
+    material.onBeforeCompile = (shader, renderer) => {
+      base.call(material, shader, renderer);
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <opaque_fragment>",
+        `
+        if (uClose.w<.05) {
+          // ひさし状に折れた毛先の内側は、頭と外側の毛束が照明を遮る。
+          float fold = ${locks ? "0." : "smoothstep(.807,.903,vUv.y)"};
+          float covered = .58*sweptBrow;
+          float occluded = max(max(fold*(1.-.54*sweptBrow),covered),gl_FrontFacing ? 0. : 1.);
+          outgoingLight = mix(outgoingLight, vec3(.038,.019,.013)*(.74+.52*detail.r),occluded);
+          // 目元で毛束の裏面に切り替わる境界は、手前の繊維からも光を受ける。
+          float scatter = curtain*(1.-smoothstep(12.,48.,abs(p.y)));
+          vec3 veil = vec3(.132,.072,.047)*(1.+.34*clump+.09*fine);
+          outgoingLight = mix(outgoingLight,veil,.70*scatter);
+          // 頬に沿う下地を透かすと肌が網目状に出る。毛先の間から戻る
+          // 暖色の反射だけを加え、透けは前を横切る繊維に任せる。
+          float cheek = closeHair*smoothstep(29.,66.,p.z)*smoothstep(46.,69.,abs(p.x));
+          float rolled = cheek*(1.-smoothstep(23.,57.,abs(p.y+12.)))*smoothstep(.7,.93,vUv.y);
+          outgoingLight += vec3(.052,.027,.017)*rolled*(1.+.6*clump+.13*fine);
+          // 表層の束が離れた隙間でも、直下の毛束は同じ面光源を受ける。
+          float arc = closeHair*smoothstep(28.,71.,p.z)*smoothstep(15.,48.,p.y)*(1.-smoothstep(78.,108.,p.y));
+          vec3 fringeLight = vec3(.32,.184,.128)*(1.+.38*clump+.11*fine);
+          outgoingLight = mix(outgoingLight,fringeLight,.72*arc);
+          // 生え際の折り返しには額からの反射も届く。奥の束が透けると黒い線に戻る。
+          float rootX = p.x-17.;
+          float sweep = p.y+.88*abs(rootX)-.003*rootX*rootX-5.;
+          float hairline = smoothstep(60.,83.,p.z)*smoothstep(14.,34.,p.y)*(1.-smoothstep(58.,76.,sweep+5.*clump));
+          outgoingLight += hairline*(.87+.46*clump+.14*fine)*vec3(.095,.060,.044);
+          float edgeGlow = hairline*(1.-smoothstep(4.,32.,abs(rootX)))*(1.-smoothstep(59.,68.,sweep+4.*clump));
+          outgoingLight += edgeGlow*vec3(.108,.072,.053);
+          float nape = (1.-smoothstep(-50.,72.,p.z))*(1.-smoothstep(-12.,59.,p.y));
+          // 襟足の折り返しは既に遮蔽済み。外側の毛束には襟からの反射光が届く。
+          float outer = smoothstep(63.,102.,length(vec2(p.x,p.z+9.)));
+          outgoingLight *= 1.-.26*nape*(1.-occluded);
+          outgoingLight += vec3(.036,.021,.015)*nape*outer*(.65+.81*detail.r)*(1.-.69*occluded);
+          // 裾の内側に入った繊維の間から折り返しが帯状に見えるのを抑える。
+          float hem = (1.-smoothstep(-54.,38.,p.z))*(1.-smoothstep(-101.,-68.,p.y));
+          vec3 shadow = vec3(.045,.024,.016)*(1.+.32*clump+.073*fine);
+          outgoingLight = mix(outgoingLight,shadow,.95*hem);
+          float rear = smoothstep(15.,91.,-p.z);
+          float shadeMask = (1.-smoothstep(8.,66.,p.y))*smoothstep(-118.,-54.,p.y);
+          float sideLock = smoothstep(22.,84.,-p.x);
+          outgoingLight *= 1.-shadeMask*(.19+.31*sideLock)*(1.-.51*rear);
+          float lowerLight = exp(-pow(abs(p.y+98.-4.*clump)/16.,2.))*rear;
+          outgoingLight += vec3(.034,.021,.016)*lowerLight*(1.+.63*clump);
+        }
+        // 分け目では毛の間に入る光が減る。曲げた頭頂の縫い目に強い反射を出さない。
+        float part = smoothstep(85.,108.,p.y) * (1.-smoothstep(13.,38.,abs(p.x)));
+        vec3 rootColor = min(diffuseColor.rgb, vec3(.18,.095,.062))*.76;
+        vec3 partLight = mix(min(outgoingLight, rootColor*1.7), rootColor, .72);
+        outgoingLight = mix(outgoingLight, partLight, part);
+        outgoingLight = outgoingLight / (1. + (uClose.w<.05 ? 1.40 : 5.)*outgoingLight);
+        #include <opaque_fragment>
+      `
+      );
+    };
+  }
+  // 広い面光源による回り込み。正面写真に残った陰影を方向光で
+  // 再び濃くしないよう、頬と顎の明暗差を抑える。
+  const softKey = face && role === "AnchorF";
+  if (softKey) {
+    // 環境光と直接光に同じ陰を掛けると、小鼻や上唇の影が重なって黒くなる。
+    // 首の下に回る光は毛髪と顔を含む遮蔽、口元は開閉に連動する遮蔽で減衰させる。
+    const baked = geometry.hasAttribute("uv2");
+    if (baked) {
+      material.defines.USE_UV2 = "";
+      const applyGeometry = material.onBeforeCompile;
+      material.onBeforeCompile = (shader, renderer) => {
+        applyGeometry.call(material, shader, renderer);
+        shader.vertexShader =
+          "varying vec2 vBlocked;\n" +
+          shader.vertexShader.replace("#include <uv_vertex>", "#include <uv_vertex>\nvBlocked = uv2;");
+        shader.fragmentShader =
+          "varying vec2 vBlocked;\n" +
+          shader.fragmentShader.replace(
+            "#include <aomap_fragment>",
+            `#include <aomap_fragment>
+           float occlusion = vBlocked.x + .81 * max(0.,vBlocked.y-vBlocked.x);
+           float lipsMoving = lip * smoothstep(.03, .45, vJaw);
+           // 鼻孔の内壁は既に局所的な遮蔽を持つ。両方を全部掛ければ真っ黒になる。
+           float blocked = occlusion*(1.-.86*lipsMoving)*(1.-.76*lip)*(1.-.84*inside)*(1.-.79*nose);
+           blocked *= 1.-.76*alaSkin;
+           vec3 ambientVisibility = 1.-vec3(.76,.84,.92)*blocked;
+           reflectedLight.indirectDiffuse *= ambientVisibility;
+           // 小鼻の裏側では頬から回った拡散光を足し、鼻腔の奥は暗いままにする。
+           float slopeY = transformDirectionByInverseViewMatrix(normalize(vNormal),viewMatrix).y;
+           float turnUnder = 1.-smoothstep(-.65,.16,slopeY);
+           float lateral = smoothstep(5.,12.,abs(p.x+1.5));
+           reflectedLight.indirectDiffuse *= 1.+1.52*alaSkin*turnUnder*lateral;
+           // 鼻梁と小鼻は異なる方向を向く。正面の照り返しを側面まで延長しない。
+           float nasalBounce = smoothstep(15.,28.,-p.y)*(1.-smoothstep(30.,37.,-p.y));
+           reflectedLight.indirectDiffuse *= 1.+.51*bridgeSkin*nasalBounce*smoothstep(7.,14.,abs(bridgeX));
+           // こめかみの青いリムライトが目頭と鼻梁にも回り込む。
+           // 側面に入った光だけを和らげ、正面の反射と瞳の光を保つ。
+           float grazingNose = bridgeSkin*(1.-smoothstep(.12,.64,dot(normalize(vNormal),normalize(vViewPosition))));
+           // 鼻孔の内側では鼻翼が面光源を遮る。暗い内壁の一点だけが白く光るのを抑える。
+           float aperture = smoothstep(.07,.5,cavity)*smoothstep(89.,101.,p.z);
+           reflectedLight.directSpecular *= (1.-.89*grazingNose)*(1.-.93*aperture);
+           reflectedLight.indirectSpecular *= (1.-.69*grazingNose)*(1.-.87*aperture);
+           reflectedLight.indirectSpecular *= (1.-blocked);
+           reflectedLight.directDiffuse *= 1.-.42*blocked*smoothstep(64.,104.,-p.y);`
+          );
+        // 極小の三角形に出た鏡面反射がブルームの縮小バッファで顔全体に
+        // 拡散しないよう、通常の肌の露出を超えたハイライトだけを圧縮する。
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <opaque_fragment>",
+          `float peak = max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b);
+           float bright = max(peak-2.,0.);
+           outgoingLight *= (2.+bright/(1.+bright*.5))/max(peak,2.);
+           #include <opaque_fragment>`
+        );
+      };
+    }
+    return directLight(
+      material,
+      skinLight +
+        `
+      float bounce = .199 * (1.-saturate(cosine)) * smoothstep(-.75,.14,cosine);
+      // 明暗の境目では赤色光が表皮の下をより深く回り込む。正面光の露出は変えない。
+      float skin = 1.-saturate(abs(vAnatomy.x)+abs(vAnatomy.y));
+      float scatter = exp(-6.5*cosine*cosine)*skin;
+      reflected.directDiffuse += light.color * surface.diffuseColor * RECIPROCAL_PI *
+        (vec3(.99,.88,.84)*bounce+vec3(.060,.043,.032)*scatter);
+      // 頬とこめかみの産毛は斜光でだけ薄く見え、唇や鼻腔には出ない。
+      float grazing = pow(1.-saturate(dot(n,v)),3.);
+      float velvet = grazing*saturate(cosine+.15)*skin;
+      reflected.directSpecular += light.color*vec3(.021,.014,.010)*velvet;
+      // 正面の頬では広く、皮脂の乗る鼻と唇では狭い二次反射になる。
+      vec3 h = normalize(light.direction + v);
+      float angle = 1. - saturate(dot(n, h));
+      vec3 spot = vDetailPos*18. - vec3(0.,uEyeHeight,0.);
+      float noseFilm = (1.-smoothstep(4.,18.,abs(spot.x)))*smoothstep(96.,110.,spot.z);
+      float vermilion = smoothstep(.03,.96,vAnatomy.x);
+      float oily = max(noseFilm,vermilion);
+      float glint = exp(-angle*mix(26.,124.,oily));
+      float edge = 1.-saturate(dot(n,v));
+      float gloss = mix(.011,.027,oily)*glint*saturate(cosine);
+      vec2 ridgeUV = vec2((spot.x+.45-.04*spot.y)/5.7,(spot.y+15.)/17.);
+      float onBridge = exp(-dot(ridgeUV,ridgeUV))*smoothstep(93.,106.,spot.z);
+      gloss += .032*onBridge*exp(-angle*22.)*saturate(cosine);
+      reflected.directSpecular += light.color*gloss;
+      reflected.directDiffuse += light.color*surface.diffuseColor*RECIPROCAL_PI
+        *(.077*vermilion+.21*edge*(skin+1.6*vermilion))*saturate(cosine+.32);
+    `
+    );
+  }
+  return directLight(material, hair ? hairLight : skinLight);
+}

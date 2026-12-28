@@ -73,6 +73,7 @@ import { CameraOperator, type OperatorFrame } from "../../../utils/cameraOperato
 import { panBroadcast, primeBroadcast, zoomBroadcast } from "./broadcastTracking";
 import { cutAt, frameBroadcast, planBroadcast, type BroadcastCut, type RaceShot } from "../../../utils/raceCamera";
 import { liveRaceStep, MAX_POST_FINISH_SECONDS, replayStartTime } from "../../../utils/raceTiming";
+import { planNewsEnding } from "./newsEnding";
 import type { NewsStudio, StudioRoom } from "./newsStudio";
 import type { NewsScreens, NewsWallInfo } from "./newsScreens";
 import { loadPaddockModels, Paddock, PADDOCK_CENTER, type PaddockBoardLabels, type PaddockEntry } from "./paddock";
@@ -108,7 +109,7 @@ export interface RaceCallbacks {
 
 export interface NewsCallbacks {
   /** カット（segments の index）が切り替わった */
-  onSegment?: (index: number) => void;
+  onSegment?: (index: number, segment: NewsSegment) => void;
   /** ニュースが終わった（読み込めなかったときもすぐ呼ぶ） */
   onEnd?: () => void;
 }
@@ -444,6 +445,8 @@ export class RaceScene {
   private studioLoading: Promise<NewsStudio | null> | null = null;
   private news: {
     segments: NewsSegment[];
+    ending: ReturnType<typeof planNewsEnding>;
+    seconds: number;
     index: number;
     time: number;
     startedAt: number | null;
@@ -1448,7 +1451,7 @@ export class RaceScene {
    */
   startNews(segments: NewsSegment[], info: NewsWallInfo, callbacks: NewsCallbacks) {
     this.stopNews();
-    const news = { segments, index: -1, time: 0, startedAt: null, callbacks };
+    const news = { segments, ending: planNewsEnding(), seconds: 0, index: -1, time: 0, startedAt: null, callbacks };
     this.news = news;
     this.newsroom.finish();
     void this.prepareNews().then(studio => {
@@ -1468,6 +1471,7 @@ export class RaceScene {
   stopNews() {
     if (!this.news) return;
     this.news = null;
+    this.studio?.setOnAir(false);
     this.stopReplay();
     if (this.race) this.setShot(this.completed ? "pullUp" : "winner", true, true);
   }
@@ -2205,8 +2209,7 @@ export class RaceScene {
     if (!news || news.index < 0) return;
     if (news.startedAt === null) return;
     news.time = (performance.now() - news.startedAt) / 1000;
-    const segment = news.segments[news.index];
-    if (news.time < segment.seconds) return;
+    if (news.time < news.seconds) return;
     const next = news.index + 1;
     if (next >= news.segments.length) {
       this.stopNews();
@@ -2225,10 +2228,13 @@ export class RaceScene {
     const segment = news.segments[index];
     // 番組の残り時間（AD のカンペに書く）
     const remaining = news.segments.slice(index).reduce((sum, s) => sum + s.seconds, 0);
-    this.studio?.setSegment(segment, remaining);
+    // 追加演出の尺をカンペの残り秒数に混ぜない。
+    const score = segment.id === "closing" ? news.ending() : undefined;
+    const airing = this.studio?.setSegment(segment, remaining, score) ?? segment;
+    news.seconds = airing.seconds;
     if (segment.shot === "vtr") this.startReplay(segment.seconds);
     else this.stopReplay();
-    news.callbacks.onSegment?.(index);
+    news.callbacks.onSegment?.(index, airing);
   }
 
   /** ライブと同じコース・カメラ・時計で、入線前後の区間を再生する。 */

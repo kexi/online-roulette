@@ -1,59 +1,1772 @@
-import { expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import * as THREE from "three";
-import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { NewsAnchor, type AnchorRole } from "../newsAnchors";
+import { danceOrigin, frameCamera, sampleFrame, type Choreography } from "../newsDance";
+import { walkOnPose, walkOnSeconds } from "../newsWalkOn";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
+import { Octree } from "three/examples/jsm/math/Octree.js";
+import { expect, it } from "vitest";
+import { cycleSeconds, sampleAction, stride } from "../newsActions";
+import { HairContact } from "../newsHairContact";
+import { blinkWeight, NewsHead } from "../newsHead";
+import { reelSeconds, sampleExpression } from "../../../../../tools/newsExpressions";
+import { NewsAnchor } from "../newsAnchors";
+import { NewsCrew } from "../newsCrew";
+import { NewsDynamics } from "../newsDynamics";
+import { expandNormals } from "../models";
+import { turntableAngle, turntableHead, turntableTime } from "../../../../../tools/newsTurntable";
 
-vi.mock("../models", () => ({ takeNode: () => null }));
+import { modelBytes } from "./modelBytes";
 
-function onAirAnchor(role: AnchorRole) {
-  const anchor = new NewsAnchor(
-    { scene: new THREE.Group() } as GLTF,
-    role,
-    new THREE.Texture(),
-    () => new THREE.MeshBasicMaterial()
-  );
-  const portrait = anchor.group.children.find(object => object instanceof THREE.Mesh) as THREE.Mesh<
-    THREE.PlaneGeometry,
-    THREE.MeshBasicMaterial
-  >;
-  const shader = { uniforms: {}, vertexShader: "", fragmentShader: "" } as Parameters<
-    typeof portrait.material.onBeforeCompile
-  >[0];
-  portrait.material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
-  const expression = shader.uniforms.expression.value as THREE.Vector4;
-  return { anchor, expression };
+async function read(file: string) {
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const data = await modelBytes(`${file}.glb`);
+  return expandNormals(await loader.parseAsync(data, ""));
+}
+const cast = ["main", "sub", "AD"] as const;
+const models = new Map<string, ReturnType<typeof read>>();
+function asset(file: string) {
+  const pending = models.get(file) ?? read(file);
+  models.set(file, pending);
+  return pending;
+}
+async function buildActor(role: (typeof cast)[number]) {
+  const [human, wardrobe, equipment] = await Promise.all([
+    asset(role === "AD" ? "news-ad" : "news-anchors"),
+    asset("news-wardrobe"),
+    asset("news-equipment"),
+  ]);
+  const files = { human, wardrobe, equipment };
+  return role === "AD" ? new NewsCrew(files, shader) : new NewsAnchor(files, role, shader);
 }
 
-// A missing/invalid face uniform makes the alpha-tested presenter completely invisible.
-it("keeps the on-air presenter visible after a delayed frame during speech", () => {
-  const { anchor, expression } = onAirAnchor("main");
-  anchor.setSpeaking(true);
-  for (const dt of [0.04, 3.25, 0.44, 6.7, 0.04, 0.032]) {
-    anchor.update(dt);
-    expect(expression.toArray().every(Number.isFinite)).toBe(true);
-    expect(expression.x).toBeGreaterThanOrEqual(0);
-    expect(expression.x).toBeLessThanOrEqual(1);
-    expect(Math.abs(expression.z)).toBeLessThan(1);
+const shader = () => new THREE.MeshStandardMaterial();
+const mesh = (group: THREE.Group, name: string) => group.getObjectByName(name) as THREE.Mesh;
+
+it("keeps head and gaze continuous when resuming a turn or looping the reference movie", () => {
+  const loop = 477 / 24;
+  const start = turntableHead(0);
+  expect(turntableHead(476 / 24)).toEqual(start);
+  expect(turntableHead(loop)).toEqual(start);
+  expect(turntableAngle(476.5 / 24)).toBe(360);
+  expect(turntableAngle(loop)).toBe(0);
+  expect(turntableHead(216 / 24)).toMatchObject({ yaw: 0, pitch: 0, gazeX: 0, gazeDown: 0 });
+  expect(turntableHead(75 / 24).yaw).toBeGreaterThan(0.04);
+  expect(turntableHead(324 / 24)).toMatchObject({ gazeX: 0, gazeDown: 0 });
+  expect(turntableHead(324 / 24).pitch).toBeGreaterThan(0.01);
+  expect(turntableHead(36 / 24).gazeX).toBeLessThan(-0.8);
+  let previous = start;
+  for (let frame = 1; frame <= 476; frame++) {
+    const seconds = frame / 24;
+    const pose = turntableHead(seconds);
+    expect(turntableTime(turntableAngle(seconds))).toBeCloseTo(seconds, 6);
+    for (const axis of ["yaw", "pitch", "roll"] as const) {
+      expect(Math.abs(pose[axis] - previous[axis])).toBeLessThan(0.005);
+    }
+    for (const axis of ["gazeX", "gazeDown"] as const) {
+      expect(Math.abs(pose[axis] - previous[axis])).toBeLessThan(0.08);
+    }
+    previous = pose;
   }
-  anchor.dispose();
 });
 
-it.each(["main", "sub"] as const)("keeps %s upright while speaking, blinking and resting", role => {
-  const { anchor, expression } = onAirAnchor(role);
-  let opening = 0,
-    blink = 0,
-    pitch = 0;
-  anchor.setSpeaking(true);
-  for (let frame = 0; frame < 300; frame++) {
-    if (frame === 114) anchor.setSpeaking(false);
-    anchor.update(1 / 60);
-    opening = Math.max(opening, expression.x);
-    blink = Math.max(blink, expression.y);
-    pitch = Math.max(pitch, Math.abs(expression.z));
+it("preserves lip contact and separate skin and hair occlusion after compression", async () => {
+  const actor = await buildActor("sub");
+  const { position, uv1, uv2 } = mesh(actor.group, "Face").geometry.attributes;
+  expect(uv2.count).toBe(position.count);
+  const lips = Array.from({ length: uv1.count }, (_, i) => uv1.getX(i));
+  expect(lips.some(value => value > 1.2)).toBe(true);
+  expect(lips.every(value => value <= 2.001)).toBe(true);
+  const probes = Array.from({ length: uv2.count }, (_, i) => [uv2.getX(i), uv2.getY(i)]);
+  expect(probes.every(pair => pair.every(value => value >= 0 && value <= 1))).toBe(true);
+  expect(probes.every(([skin, combined]) => skin <= combined + 0.0001)).toBe(true);
+  expect(probes.some(([skin]) => skin > 0.1)).toBe(true);
+  expect(probes.some(([skin, combined]) => combined > skin + 0.1)).toBe(true);
+  actor.dispose();
+});
+
+// Two tubes touching at the waist still count as two surfaces.
+function connected(geometry: THREE.BufferGeometry) {
+  const parent = Uint32Array.from({ length: geometry.getAttribute("position").count }, (_, i) => i);
+  const root = (index: number) => {
+    while (parent[index] !== index) {
+      parent[index] = parent[parent[index]];
+      index = parent[index];
+    }
+    return index;
+  };
+  const triangles = geometry.index!.array;
+  for (let i = 0; i < triangles.length; i += 3) {
+    const a = root(triangles[i]);
+    parent[root(triangles[i + 1])] = a;
+    parent[root(triangles[i + 2])] = a;
   }
-  expect(opening).toBeGreaterThan(0.4);
-  expect(blink).toBeGreaterThan(0.9);
-  expect(pitch).toBeLessThan(THREE.MathUtils.degToRad(1.5));
-  expect(expression.x).toBeLessThan(0.001);
-  anchor.dispose();
+  const first = root(0);
+  return parent.every(id => root(id) === first);
+}
+
+function checkRig(group: THREE.Group, role: (typeof cast)[number]) {
+  const skin = mesh(group, "Skin") as THREE.SkinnedMesh;
+  const skeleton = skin.skeleton;
+  const card = group.getObjectByName("AD_Card");
+  const joint = (name: string) => skeleton.getBoneByName(name)!.getWorldPosition(new THREE.Vector3());
+  const grip = (side: string) => (card ?? group).worldToLocal(joint("Wrist" + side));
+  const limits = ["R", "L"].map(side => ({
+    side,
+    grip: grip(side),
+    humerus: joint("Shoulder" + side).distanceTo(joint("Elbow" + side)),
+    forearm: joint("Elbow" + side).distanceTo(joint("Wrist" + side)),
+  }));
+  expect(skeleton.bones).toHaveLength(role === "sub" ? 53 : 52);
+  expect(!!skeleton.getBoneByName("Waist")).toBe(role === "sub");
+  expect(mesh(group, "BaseLayer").userData.layer).toBe("body");
+  expect(connected(mesh(group, "BaseLayer").geometry)).toBe(true);
+  expect(mesh(group, "Mic").userData.layer).toBe("mic");
+  group.traverse(node => {
+    if (!(node instanceof THREE.SkinnedMesh)) return;
+    expect(node.skeleton).toBe(skeleton);
+    const { skinIndex, skinWeight } = node.geometry.attributes;
+    let error = 0;
+    for (let i = 0; i < skinWeight.count; i++) {
+      error = Math.max(error, Math.abs(1 - skinWeight.getX(i) - skinWeight.getY(i)));
+      if (skinIndex.getX(i) >= skeleton.bones.length || skinIndex.getY(i) >= skeleton.bones.length) error = Infinity;
+    }
+    expect(error).toBeLessThan(1e-6);
+  });
+  return () => {
+    for (const limit of limits) {
+      const { side } = limit;
+      expect(joint("Shoulder" + side).distanceTo(joint("Elbow" + side))).toBeCloseTo(limit.humerus, 6);
+      expect(joint("Elbow" + side).distanceTo(joint("Wrist" + side))).toBeCloseTo(limit.forearm, 6);
+      expect(grip(side).distanceTo(limit.grip)).toBeLessThan(0.00001);
+    }
+  };
+}
+
+function checkSuitPatterns(jacket: THREE.Mesh, sleeve: THREE.Mesh) {
+  const { _cloth: cut, restPosition } = jacket.geometry.attributes;
+  const arm = sleeve.geometry.getAttribute("_cloth");
+  expect(cut.itemSize).toBe(4);
+  expect(arm.itemSize).toBe(4);
+  const lapels = [0, 0];
+  let back = 0;
+  for (let i = 0; i < cut.count; i++) {
+    const isLapel = cut.getZ(i) === 1;
+    if (isLapel) {
+      const side = restPosition.getX(i) > 0 ? 1 : 0;
+      lapels[side] = Math.max(lapels[side], cut.getW(i));
+    } else back = Math.max(back, Math.abs(cut.getX(i)));
+  }
+  // 生地の座標はメートル単位。左右の襟幅、背中心からの距離、袖丈を確認する。
+  expect(Math.min(...lapels)).toBeGreaterThan(0.05);
+  expect(back).toBeGreaterThan(0.3);
+  let length = 0;
+  for (let i = 0; i < arm.count; i++) {
+    const isSleeve = arm.getZ(i) === 2;
+    if (isSleeve) length = Math.max(length, arm.getW(i));
+  }
+  expect(length).toBeGreaterThan(0.42);
+}
+
+function verifyActions(actor: NewsAnchor | NewsCrew) {
+  const crew = actor instanceof NewsCrew;
+  const { group } = actor;
+  const at = (name: string) => group.worldToLocal(group.getObjectByName(name)!.getWorldPosition(new THREE.Vector3()));
+  const directions = ["R", "L"];
+  const distance = (a: string, b: string) => at(a).distanceTo(at(b));
+  const fingers = directions.flatMap(side =>
+    ["Thumb", "Index", "Middle", "Ring", "Little"].flatMap(name =>
+      [1, 2].map(i => {
+        const first = name + i + side;
+        const next = name + (i + 1) + side;
+        return { first, next, length: distance(first, next) };
+      })
+    )
+  );
+  const card = group.getObjectByName("AD_Card");
+  const grip = () => card?.worldToLocal(group.getObjectByName("WristR")!.getWorldPosition(new THREE.Vector3()));
+  const start = grip();
+  const bend = () => distance("Index1L", "Index3L");
+  // 呼吸の位相を固定して、指の伸展と元の握りへの復帰を比較する。
+  actor.update(0);
+  const folded = bend();
+  const height = at("Pelvis").y;
+  expect(distance("ShoulderL", "ElbowL")).toBeGreaterThan(0.252);
+  expect(distance("ElbowL", "WristL")).toBeGreaterThan(0.21);
+  expect(distance("ShoulderL", "ShoulderR")).toBeGreaterThan(0.307);
+  for (const t of [0, 0.5, 0.75, 1.3, 2, 2.6, 2.95]) {
+    actor.update(0, sampleAction("raise", t, crew));
+    for (const link of fingers) expect(distance(link.first, link.next)).toBeCloseTo(link.length, 6);
+    if (start) expect(grip()!.distanceTo(start)).toBeLessThan(0.0001);
+    if (t === 1.3) {
+      expect(at("WristL").y - at("ShoulderL").y).toBeGreaterThan(0.235);
+      expect(bend()).toBeGreaterThan(folded + 0.0003);
+    }
+  }
+  expect(bend()).toBeCloseTo(folded, 5);
+  const pelvis = (time: number) => {
+    actor.update(1 / 30, sampleAction("sit", time, crew));
+    return at("Pelvis");
+  };
+  const standing = pelvis(0);
+  const seated = pelvis(3);
+  expect(standing.y - seated.y).toBeGreaterThan(0.24);
+  expect(seated.y).toBeCloseTo(crew ? 0.562 : height, 3);
+  expect(pelvis(5.62).distanceTo(standing)).toBeLessThan(0.0001);
+  for (const side of directions) {
+    const thigh = distance("Hip" + side, "Knee" + side);
+    const shank = distance("Knee" + side, "Ankle" + side);
+    const foot = (phase: number) => {
+      const cycles = 5 + (side === "L" ? 0 : 0.5) + phase;
+      actor.update(1 / 30, sampleAction("walk", cycles * cycleSeconds, crew));
+      expect(distance("Hip" + side, "Knee" + side)).toBeCloseTo(thigh, 6);
+      expect(distance("Knee" + side, "Ankle" + side)).toBeCloseTo(shank, 6);
+      const p = at("Ankle" + side);
+      p.z += stride * cycles;
+      return p;
+    };
+    const support = foot(0.02);
+    for (const t of [0.1, 0.22, 0.36, 0.47, 0.54]) expect(foot(t).distanceTo(support)).toBeLessThan(0.001);
+    expect(foot(0.73).y - support.y).toBeGreaterThan(0.05);
+    expect(foot(1.02).z - support.z).toBeCloseTo(stride, 4);
+  }
+  actor.update(1 / 30);
+}
+
+it("藤沢のTポーズでパンプスのかかとが寄り、つま先と靴底が重ならない", async () => {
+  const actor = await buildActor("sub");
+  actor.update(0, sampleAction("tpose", 0));
+  actor.group.updateMatrixWorld(true);
+  const outsole = mesh(actor.group, "Outsole") as THREE.SkinnedMesh;
+  const skeleton = outsole.skeleton;
+  const left = skeleton.getBoneByName("AnkleL")!.getWorldPosition(new THREE.Vector3());
+  const right = skeleton.getBoneByName("AnkleR")!.getWorldPosition(new THREE.Vector3());
+  const center = left.clone().lerp(right, 0.5);
+  const offset = new THREE.Vector3();
+  const positions = outsole.geometry.getAttribute("position");
+  let closest = Infinity,
+    heel = Infinity,
+    toe = Infinity;
+  for (let i = 0; i < positions.count; i++) {
+    outsole.getVertexPosition(i, offset).applyMatrix4(outsole.matrixWorld).sub(center);
+    const gap = offset.x * Math.sign(positions.getX(i)) * 2;
+    closest = Math.min(closest, gap);
+    const atHeel = offset.z < -0.02;
+    if (atHeel) heel = Math.min(heel, gap);
+    const atToe = offset.z > 0.075;
+    if (atToe) toe = Math.min(toe, gap);
+  }
+  expect(closest).toBeGreaterThan(0.001);
+  expect(heel).toBeLessThan(0.01);
+  expect(toe).toBeGreaterThan(heel);
+  expect(toe).toBeLessThan(0.016);
+  actor.dispose();
+});
+
+it("藤沢の直立姿勢で腰帯が水平に保たれ、膝は腰と踵の間でわずかに曲がる", async () => {
+  const actor = await buildActor("sub");
+  actor.update(0, sampleAction("tpose", 0));
+  actor.group.updateMatrixWorld(true);
+  const skirt = mesh(actor.group, "Skirt") as THREE.SkinnedMesh;
+  const at = (name: string) => skirt.skeleton.getBoneByName(name)!.getWorldPosition(new THREE.Vector3());
+  const { uv } = skirt.geometry.attributes;
+  const ring = new THREE.Box3();
+  for (let i = 0; i < uv.count; ++i) {
+    const top = uv.getY(i) < 0.001;
+    if (top) ring.expandByPoint(skirt.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(skirt.matrixWorld));
+  }
+  const belt = ring.getCenter(new THREE.Vector3());
+  expect(ring.max.y - ring.min.y).toBeLessThan(0.004);
+  expect(belt.z - at("Pelvis").z).toBeGreaterThan(0.001);
+  for (const side of ["L", "R"]) {
+    const knee = at("Knee" + side);
+    const ankle = at("Ankle" + side);
+    const hip = at("Hip" + side);
+    expect(hip.z - ankle.z).toBeGreaterThan(0.015);
+    const flexion = knee.z - 0.5 * (ankle.z + hip.z);
+    expect(flexion).toBeGreaterThan(0.001);
+    expect(flexion).toBeLessThan(0.016);
+  }
+  actor.dispose();
+});
+
+function minimumClearance(garment: THREE.Mesh) {
+  // 縫い合わせによる座標系の変更前に、布の接触拘束を検証する。
+  const { simulatedPosition, restPosition, _contact: contact } = garment.geometry.attributes;
+  const position = simulatedPosition ?? garment.geometry.attributes.position;
+  let min = Infinity;
+  for (let i = 0; i < position.count; i++) {
+    const gap =
+      contact.getW(i) +
+      contact.getX(i) * (position.getX(i) - restPosition.getX(i)) +
+      contact.getY(i) * (position.getY(i) - restPosition.getY(i)) +
+      contact.getZ(i) * (position.getZ(i) - restPosition.getZ(i));
+    min = Math.min(min, gap);
+  }
+  return min;
+}
+
+it.each(cast)(
+  "keeps the %s fingers articulated, planted foot stationary and hips on the seat",
+  { timeout: 15_000 },
+  async role => {
+    const actor = await buildActor(role);
+    verifyActions(actor);
+    actor.dispose();
+  }
+);
+
+it.each(cast)(
+  "keeps the %s head volumetric, upright and animatable across delayed frames",
+  { timeout: 15_000 },
+  async role => {
+    const actor = await buildActor(role);
+    const face = mesh(actor.group, "Face");
+    const verifyPose = checkRig(actor.group, role);
+    const head = face.parent!;
+    const weights = face.morphTargetInfluences!;
+    face.geometry.computeBoundingBox();
+    const size = face.geometry.boundingBox!.getSize(new THREE.Vector3());
+    expect(size.z).toBeGreaterThan(0.15);
+    expect(size.x).toBeGreaterThan(0.12);
+    expect(face.geometry.hasAttribute("uv1")).toBe(true);
+    const material = role === "AD" ? "StaffShirt" : role === "main" ? "SleeveM" : "SleeveF";
+    const garment = mesh(actor.group, material);
+    const sleeve = mesh(actor.group, role === "AD" ? "StaffSleeve" : material);
+    const trousers = mesh(actor.group, role === "AD" ? "StaffPants" : role === "main" ? "Trousers" : "Skirt");
+    expect(connected(trousers.geometry)).toBe(true);
+    if (role !== "AD") {
+      const shirt = mesh(actor.group, role === "main" ? "ShirtSleeve" : "BlouseSleeve");
+      checkSuitPatterns(mesh(actor.group, role === "main" ? "SuitM" : "JacketF"), sleeve);
+      expect(shirt.userData.underJacket).toBe(true);
+      expect(shirt.geometry).not.toBe(sleeve.geometry);
+    }
+    expect(sleeve.userData.layer).toBe("clothes");
+    expect(sleeve).toBeInstanceOf(THREE.SkinnedMesh);
+    const hair = mesh(actor.group, role === "sub" ? "HairF" : "HairM");
+    const anchor = actor instanceof NewsAnchor ? actor : null;
+    anchor?.setSpeaking(true);
+    let opening = 0,
+      blink = 0,
+      pitch = 0;
+    for (let frame = 0; frame < 120; frame++) {
+      if (frame === 57) anchor?.setSpeaking(false);
+      actor.update(1 / 30);
+      if (frame % 10 === 0) {
+        verifyPose();
+        expect(minimumClearance(sleeve)).toBeGreaterThan(-1e-6);
+      }
+      opening = Math.max(opening, weights[1]);
+      blink = Math.max(blink, weights[0]);
+      pitch = Math.max(pitch, Math.abs(head.rotation.x));
+    }
+    if (anchor) expect(opening).toBeGreaterThan(0.4);
+    expect(blink).toBeGreaterThan(0.9);
+    expect(pitch).toBeLessThan(THREE.MathUtils.degToRad(anchor ? 1.5 : 2));
+    expect(weights[1]).toBeLessThan(0.001);
+
+    anchor?.setSpeaking(true);
+    anchor?.setLook(-0.42);
+    for (const dt of [0.04, 3.25, 0.44, 6.7, 0.04, 0.032]) {
+      actor.update(dt);
+      verifyPose();
+      expect(weights.every(w => w >= 0 && w <= 1)).toBe(true);
+      expect(head.quaternion.length()).toBeCloseTo(1);
+    }
+    for (const surface of [hair, garment]) {
+      const { simulatedPosition, position: fitted, restPosition } = surface.geometry.attributes;
+      const position = simulatedPosition ?? fitted;
+      let moved = 0;
+      for (let i = 0; i < position.count; i++) {
+        const delta = new THREE.Vector3()
+          .fromBufferAttribute(position, i)
+          .distanceTo(new THREE.Vector3().fromBufferAttribute(restPosition, i));
+        moved = Math.max(moved, delta);
+      }
+      expect(moved).toBeGreaterThan(0.0001);
+      expect(moved).toBeLessThan(0.025);
+    }
+    actor.dispose();
+  }
+);
+
+it.each(["main", "sub"] as const)("%sが腕を下ろしても袖口がジャケットの裾を押し広げない", async role => {
+  const actor = await buildActor(role);
+  const { group } = actor;
+  const coat = mesh(group, role === "main" ? "SuitM" : "JacketF") as THREE.SkinnedMesh;
+  const bottoms = mesh(group, role === "main" ? "Trousers" : "Skirt");
+  const rest = coat.geometry.getAttribute("restPosition");
+  const point = new THREE.Vector3();
+  // 同じ立位で腕の高さだけを変え、左右の脇裾を骨盤基準で比較する。
+  const hem = Array.from({ length: rest.count }, (_, i) => i).filter(
+    i => rest.getY(i) < 0.59 && Math.abs(rest.getX(i)) > 0.13
+  );
+  expect(hem.length).toBeGreaterThan(100);
+  function measure(action: "tpose" | "stand") {
+    actor.update(0, sampleAction(action, 1.3));
+    group.updateMatrixWorld(true);
+    const pelvis = group.getObjectByName("Pelvis")!;
+    return hem.map(i => pelvis.worldToLocal(coat.localToWorld(coat.getVertexPosition(i, point))).x);
+  }
+  const raised = measure("tpose");
+  const lowered = measure("stand");
+  const spread = lowered.map((x, i) => Math.abs(x) - Math.abs(raised[i]));
+  expect(Math.max(...spread)).toBeLessThan(0.006);
+  const hip = group.worldToLocal(group.getObjectByName("Pelvis")!.getWorldPosition(point));
+  const ray = new THREE.Raycaster();
+  for (const m of [coat, bottoms]) (m.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  for (const side of [-1, 1]) {
+    for (const y of [-0.046, -0.026, -0.006]) {
+      const origin = group.localToWorld(hip.clone().add(new THREE.Vector3(side * 0.34, y, -0.03)));
+      ray.set(origin, new THREE.Vector3(-side, 0, 0).transformDirection(group.matrixWorld));
+      const gap = ray.intersectObject(bottoms, false)[0]?.distance - ray.intersectObject(coat, false)[0]?.distance;
+      expect(gap).toBeGreaterThan(0);
+      expect(gap).toBeLessThan(0.035);
+    }
+  }
+  actor.dispose();
+});
+
+it.each(cast)("%sのインナーは立位・Tポーズ・挙手で両脇がつながり、襟ぐりは首に沿う", async role => {
+  const actor = await buildActor(role);
+  const layer = mesh(actor.group, "BaseLayer") as THREE.SkinnedMesh;
+  const { uv1 } = layer.geometry.attributes;
+  const faces = layer.geometry.index!.array;
+  const boundary = new Map<number, [number, number]>();
+  const joints: [number, number][] = [];
+  // 上着の下で描画を省く三角形も含め、胴の開口は首だけで両腕まで一枚につながる。
+  for (let k = 0; k < faces.length; k++) {
+    const a = faces[k],
+      b = faces[k % 3 === 2 ? k - 2 : k + 1];
+    const from = uv1.getX(a),
+      to = uv1.getX(b);
+    const outside = uv1.getY(a) > 0.2 && uv1.getY(b) > 0.2;
+    if (outside) continue;
+    const paired = boundary.delete(b * uv1.count + a);
+    if (!paired) boundary.set(a * uv1.count + b, [a, b]);
+    const joinsArm = from === 0 && Math.abs(to) === 1;
+    if (joinsArm) joints.push([a, b]);
+  }
+  const collar = [...boundary.values()];
+  expect(collar.length).toBeGreaterThan(40);
+  for (const side of [-1, 1]) expect(joints.filter(([, b]) => uv1.getX(b) === side).length).toBeGreaterThan(40);
+
+  const chest = layer.skeleton.getBoneByName("Torso")!;
+  const neck = layer.skeleton.getBoneByName("Neck")!;
+  for (const action of ["stand", "tpose", "raise"] as const) {
+    actor.update(0, sampleAction(action, 1.3, role === "AD"));
+    actor.group.updateMatrixWorld(true);
+    const point = (i: number) =>
+      chest.worldToLocal(layer.localToWorld(layer.getVertexPosition(i, new THREE.Vector3())));
+    const root = chest.worldToLocal(neck.getWorldPosition(new THREE.Vector3()));
+    const gap = ([a, b]: [number, number]) => point(a).distanceTo(point(b));
+    expect(Math.max(...collar.map(([a]) => point(a).distanceTo(root))), action).toBeLessThan(0.07);
+    expect(Math.max(...collar.map(gap)), action).toBeLessThan(0.006);
+    expect(Math.max(...joints.map(gap)), action).toBeLessThan(0.036);
+    expect(Math.max(...joints.map(([a, b]) => Math.abs(point(a).y - point(b).y))), action).toBeLessThan(0.027);
+  }
+  actor.dispose();
+});
+
+it.each(cast)("%sのお辞儀でインナーの胸と背中の辺が急に伸び縮みしない", async role => {
+  const actor = await buildActor(role);
+  const layer = mesh(actor.group, "BaseLayer") as THREE.SkinnedMesh;
+  const { position, uv1 } = layer.geometry.attributes;
+  const faces = layer.geometry.index!.array;
+  const hip = layer.skeleton.getBoneByName("Pelvis")!.position.y;
+  const height = layer.skeleton.getBoneByName("Torso")!.position.y;
+  const trunk = Array.from({ length: position.count }, (_, i) => {
+    const along = (position.getY(i) - hip) / height;
+    return uv1.getX(i) === 0 && Math.abs(position.getX(i)) < 0.105 && along > 0.18 && along < 0.9;
+  });
+  const sample = (time: number) => {
+    actor.update(0, sampleAction("bow", time, role === "AD"));
+    actor.group.updateMatrixWorld(true);
+    return trunk.map((include, i) => (include ? layer.getVertexPosition(i, new THREE.Vector3()) : null));
+  };
+  const rest = sample(0);
+  const bow = sample(1.3);
+  const ratios: number[] = [];
+  for (let k = 0; k < faces.length; k++) {
+    const a = faces[k],
+      b = faces[k % 3 === 2 ? k - 2 : k + 1];
+    const inside = trunk[a] && trunk[b] && a < b;
+    if (inside) ratios.push(bow[a]!.distanceTo(bow[b]!) / rest[a]!.distanceTo(rest[b]!));
+  }
+  expect(ratios.length).toBeGreaterThan(500);
+  expect(Math.max(...ratios)).toBeLessThan(1.35);
+  expect(Math.min(...ratios)).toBeGreaterThan(0.7);
+  actor.dispose();
+});
+
+it("杉浦の上腿のインナーは着衣時のみ隠れ、膝から靴下までズボンと同じ脚の骨で曲がる", async () => {
+  const actor = await buildActor("main");
+  const layer = mesh(actor.group, "BaseLayer");
+  const { index, drawRange, attributes } = layer.geometry;
+  const { uv1, skinIndex, skinWeight } = attributes;
+  const visible = new Set(index!.array.subarray(0, drawRange.count));
+  const all = new Set(index!.array);
+  const trousers = mesh(actor.group, "Trousers").geometry.attributes;
+  expect(drawRange.count).toBe(layer.userData.dressed);
+  expect(connected(layer.geometry)).toBe(true);
+  for (const side of [-2, 2]) {
+    const leg = [...all].filter(i => uv1.getX(i) === side);
+    const thigh = leg.filter(i => uv1.getY(i) < 0.48);
+    const lower = leg.filter(i => uv1.getY(i) > 0.62);
+    expect(thigh.length).toBeGreaterThan(0);
+    expect(thigh.some(i => visible.has(i))).toBe(false);
+    expect(lower.some(i => uv1.getY(i) > 0.92)).toBe(true);
+    expect(lower.every(i => visible.has(i))).toBe(true);
+
+    // ズボンの型紙はインナーと同じ脚の頂点に、辺の中点を加えて作られる。
+    const byLength = new Map<number, number>();
+    for (let i = 0; i < trousers.uv1.count; i++) {
+      const sameLeg = trousers.uv1.getX(i) === side;
+      if (sameLeg) byLength.set(trousers.uv1.getY(i), i);
+    }
+    const shared = lower.filter(i => byLength.has(uv1.getY(i)));
+    expect(shared.length).toBeGreaterThan(100);
+    for (const i of shared) {
+      const j = byLength.get(uv1.getY(i))!;
+      expect(skinIndex.getX(i)).toBe(trousers.skinIndex.getX(j));
+      expect(skinIndex.getY(i)).toBe(trousers.skinIndex.getY(j));
+      expect(skinWeight.getY(i)).toBeCloseTo(trousers.skinWeight.getY(j), 5);
+    }
+  }
+  actor.dispose();
+});
+
+it.each(cast)("keeps both sides of the %s hem over the clothed lap", async role => {
+  const actor = await buildActor(role);
+  const { group } = actor;
+  const crew = role === "AD";
+  const jacket = mesh(group, crew ? "StaffShirt" : role === "main" ? "SuitM" : "JacketF");
+  const trousers = mesh(group, crew ? "StaffPants" : role === "main" ? "Trousers" : "Skirt");
+  const at = (name: string) => group.worldToLocal(group.getObjectByName(name)!.getWorldPosition(new THREE.Vector3()));
+  const ray = new THREE.Raycaster();
+  const below = (point: THREE.Vector3) =>
+    ray.set(group.localToWorld(point), new THREE.Vector3(0, -1, 0).transformDirection(group.matrixWorld));
+  const hit = (cloth: THREE.Mesh) => {
+    (cloth.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+    const first = ray.intersectObject(cloth, false)[0];
+    return first ? group.worldToLocal(first.point).y : NaN;
+  };
+  expect(trousers.geometry.hasAttribute("_cloth")).toBe(true);
+  const sit = sampleAction("sit", 2.8, crew);
+  const air = { speed: 10, direction: 225, gusts: true };
+  const probe = () => {
+    group.updateMatrixWorld(true);
+    const hip = at("Pelvis");
+    const gaps: number[] = [];
+    // 上から胸に当たると裾の貫通を見逃すので、始点は腰の高さに置く。
+    for (const side of [-1, 1]) {
+      for (const x of [0.068, 0.094]) {
+        for (const z of crew ? [0.178, 0.195] : [0.148, 0.174]) {
+          const point = hip.clone().add(new THREE.Vector3(side * x, 0.126, z));
+          below(point);
+          gaps.push(hit(jacket) - hit(trousers));
+        }
+      }
+    }
+    // 肘掛けは座面中心から左右251 mmより外側。横から腰を貫く
+    // レイの最初の交点はスカートやズボンよりも外にある。
+    for (const side of [-1, 1]) {
+      for (const y of [0.018, 0.05, 0.076]) {
+        const point = hip.clone().add(new THREE.Vector3(0.34 * side, y, crew ? 0.014 : -0.03));
+        ray.set(group.localToWorld(point), new THREE.Vector3(-side, 0, 0).transformDirection(group.matrixWorld));
+        const hem = ray.intersectObject(jacket, false)[0];
+        const inner = ray.intersectObject(trousers, false)[0];
+        expect(hem).toBeDefined();
+        const x = group.worldToLocal(hem.point).x;
+        expect(Math.abs(x)).toBeLessThan(0.251);
+        if (inner) expect(inner.distance - hem.distance).toBeGreaterThan(0.0001);
+      }
+    }
+    expect(Math.min(...gaps)).toBeGreaterThan(0.001);
+    expect(Math.max(...gaps)).toBeLessThan(0.023);
+    return gaps;
+  };
+  actor.update(0, sit);
+  const still = probe();
+  actor.update(0, sit);
+  expect(probe()).toEqual(still);
+  for (let i = 0; i < 15; i++) actor.update(1 / 30, sit, air);
+  probe();
+  if (!crew) {
+    // 着席中の親指と、手を膝に下ろす途中の指がボトムスを突き抜けない。
+    for (const time of [2.8, 1.51, 4.28]) {
+      actor.update(0, sampleAction("sit", time));
+      group.updateMatrixWorld(true);
+      for (const side of ["L", "R"]) {
+        for (const finger of ["Thumb3", "Middle3"]) {
+          const point = at(finger + side);
+          const from = point.clone().add(new THREE.Vector3(0, 0.32, 0));
+          below(from);
+          const surface = hit(trousers);
+          const overLeg = Number.isFinite(surface);
+          if (overLeg || time === 2.8) expect(point.y - surface).toBeGreaterThan(0.008);
+        }
+      }
+    }
+  }
+  actor.dispose();
+});
+
+const dance: Choreography = JSON.parse(
+  readFileSync(new URL("../../../../../public/models/news/dance.json", import.meta.url), "utf8")
+);
+
+it.each(["main", "sub"] as const)("%sの歩行から踊りの最初のコマへ、両手首と足首が飛ばずにつながる", async role => {
+  const actor = await buildActor(role);
+  const i = role === "main" ? 0 : 1;
+  const first = sampleFrame(dance, 0).actors[i];
+  const previous = walkOnPose(i, walkOnSeconds - 1 / dance.fps, first);
+  const { group } = actor;
+  const joints = ["WristL", "WristR", "AnkleL", "AnkleR"].map(key => group.getObjectByName(key)!);
+  group.position.copy(previous.position);
+  group.rotation.y = previous.yaw;
+  actor.update(1 / dance.fps, previous.pose);
+  const from = joints.map(joint => joint.getWorldPosition(new THREE.Vector3()));
+  group.position.copy(danceOrigin(i, first.dance!.entry));
+  group.rotation.y = 0;
+  actor.update(1 / dance.fps, first);
+  for (const [j, joint] of joints.entries()) {
+    const gap = joint.getWorldPosition(new THREE.Vector3()).distanceTo(from[j]);
+    expect(gap, joint.name).toBeLessThan(0.012);
+  }
+  actor.dispose();
+});
+
+it.each(["main", "sub"] as const)("%sの長袖は挙手時も二の腕の太さが急変せず、手首を覆う", async role => {
+  const actor = await buildActor(role);
+  const sleeve = mesh(actor.group, role === "sub" ? "SleeveF" : "SleeveM") as THREE.SkinnedMesh;
+  const { uv, restPosition } = sleeve.geometry.attributes;
+  const poseList = [
+    sampleAction("stand", 0),
+    sampleAction("raise", 1.4),
+    sampleAction("sit", 2.8),
+    sampleFrame(dance, 526).actors[role === "main" ? 0 : 1],
+  ];
+  for (const pose of poseList) {
+    actor.update(1 / 30, pose);
+    actor.group.updateMatrixWorld(true);
+    for (const side of ["L", "R"]) {
+      const sign = side === "L" ? 1 : -1;
+      const rings = Array.from({ length: 57 }, () => [] as THREE.Vector3[]);
+      for (let i = 0; i < uv.count; i++) {
+        const sameArm = sign * restPosition.getX(i) > 0;
+        if (!sameArm) continue;
+        rings[Math.round(uv.getY(i) * 56)].push(sleeve.getVertexPosition(i, new THREE.Vector3()));
+      }
+      const center = (points: THREE.Vector3[]) =>
+        points.reduce((v, p) => v.add(p), new THREE.Vector3()).divideScalar(points.length);
+      const widths = rings.slice(10, 23).map(points => {
+        const c = center(points);
+        return Math.max(...points.map(p => p.distanceTo(c)));
+      });
+      const steps = widths.slice(2).map((r, i) => Math.abs(r - widths[i]));
+      expect(Math.max(...steps)).toBeLessThan(0.0075);
+      const at = (name: string) =>
+        sleeve.worldToLocal(sleeve.skeleton.getBoneByName(name + side)!.getWorldPosition(new THREE.Vector3()));
+      const wrist = at("Wrist");
+      const axis = at("Elbow").sub(wrist).normalize();
+      const cuff = center(rings[56]).sub(wrist);
+      const depth = cuff.dot(axis);
+      expect(depth).toBeGreaterThan(0.009);
+      expect(depth).toBeLessThan(0.036);
+      expect(cuff.addScaledVector(axis, -depth).length()).toBeLessThan(0.004);
+    }
+  }
+  actor.dispose();
+});
+
+it("601コマの観測と推定を区別し、寄り引きと固定カメラを切り替えられる", () => {
+  expect(dance.tracks).toHaveLength(601);
+  expect(dance.fps).toBe(30);
+  expect(dance.name).toEqual(["AnchorM", "AnchorF", "AD"]);
+  expect(dance.details).toHaveLength(dance.tracks.length);
+  for (const [i, counts] of [
+    [601, 567, 503],
+    [506, 490, 361],
+    [159, 149, 105],
+  ].entries()) {
+    const rows = dance.details.map(frame => frame[i]);
+    expect(rows.every(row => row.length === 24 && row.every(Number.isFinite))).toBe(true);
+    expect(counts).toEqual([1, 2, 4].map(bit => rows.filter(r => (r[0] & bit) !== 0).length));
+  }
+  const observed = [0, 0, 0];
+  const camera = new THREE.PerspectiveCamera(30, 8 / 9, 0.05, 60);
+  const fovs = dance.tracks.map(([optics, ...people]) => {
+    people.forEach((person, index) => {
+      const allFinite = person.length === 30 && person.every(Number.isFinite);
+      expect(allFinite).toBe(true);
+      expect(person[0] & person[29]).toBe(0);
+      if (person[0]) observed[index]++;
+    });
+    frameCamera(camera, optics, false);
+    return camera.fov;
+  });
+  expect(observed).toEqual([601, 536, 176]);
+  expect(Math.max(...fovs) / Math.min(...fovs)).toBeGreaterThan(1.8);
+  frameCamera(camera, dance.tracks[0][0], true);
+  const fixed = camera.projectionMatrix.clone();
+  frameCamera(camera, dance.tracks[105][0], true);
+  expect(camera.projectionMatrix.equals(fixed)).toBe(true);
+  const halfway = sampleFrame(dance, 217.5);
+  expect(halfway.camera[2]).toBeCloseTo((dance.tracks[217][0][2] + dance.tracks[218][0][2]) / 2, 6);
+  expect(sampleFrame(dance, 601)).toEqual(sampleFrame(dance, 600));
+});
+
+it("藤沢の鼻筋は目の間から前にせり出し、中ほどでも両側の斜面より高い", async () => {
+  const actor = await buildActor("sub");
+  // 頂点の間隔は鼻先ほど狭い。頂点数に依存しないよう圧縮後の面に直接当てる。
+  const face = new THREE.Mesh(mesh(actor.group, "Face").geometry, mesh(actor.group, "Face").material);
+  const ray = new THREE.Raycaster();
+  const depthMm = (x: number, belowEyes: number) => {
+    ray.ray.origin.set(x / 1000, (95 - belowEyes) / 1000, 0.2);
+    ray.ray.direction.set(0, 0, -1);
+    return ray.intersectObject(face, false)[0]!.point.z * 1000;
+  };
+  const root = depthMm(-1.3, 0);
+  const start = depthMm(-1.5, 6);
+  const end = depthMm(-2.5, 22);
+  expect(end - root).toBeGreaterThan(10.5);
+  expect(end - root).toBeLessThan(13);
+  for (const height of [10, 14, 18]) {
+    const axis = -1.35 - 0.041 * height;
+    const center = depthMm(axis, height);
+    const chord = THREE.MathUtils.lerp(start, end, (height - 6) / 16);
+    expect(Math.abs(center - chord)).toBeLessThan(1.2);
+    for (const side of [-6, 6]) {
+      const relief = center - depthMm(axis + side, height);
+      expect(relief).toBeGreaterThan(1.85);
+      expect(relief).toBeLessThan(3.6);
+    }
+  }
+  actor.dispose();
+});
+
+it("藤沢の鼻先は側面の突出量を保ち、正面では鼻筋から先にかけて細く絞られる", async () => {
+  const actor = await buildActor("sub");
+  const skin = mesh(actor.group, "Face").geometry.getAttribute("position");
+  // 先端の高さだけでは、幅の広い丸い鼻と細くなった鼻を区別できない。
+  const tip = new THREE.Box3();
+  const p = new THREE.Vector3();
+  for (let i = 0; i < skin.count; i++) {
+    p.fromBufferAttribute(skin, i).multiplyScalar(1000);
+    const nearApex = p.z > 112;
+    if (nearApex) tip.expandByPoint(p);
+  }
+  expect(tip.max.z).toBeGreaterThan(114.5);
+  expect(tip.max.z).toBeLessThan(116);
+  expect(tip.max.x - tip.min.x).toBeGreaterThan(9);
+  expect(tip.max.x - tip.min.x).toBeLessThan(12.5);
+  actor.dispose();
+});
+
+it("藤沢の鼻下からあご先までの長さを保ち、あご裏が喉に向かって上がる", async () => {
+  const actor = await buildActor("sub");
+  const skin = mesh(actor.group, "Face").geometry.getAttribute("position");
+  // 圧縮時に頂点順が変わるため、頭部の正中から左右8mm以内を奥行きごとに測る。
+  const bottomMm = (near: number, far: number) => {
+    let bottom = Infinity;
+    for (let i = 0; i < skin.count; i++) {
+      const depth = skin.getZ(i) * 1000;
+      const inSection = Math.abs(skin.getX(i)) < 0.008 && depth >= near && depth <= far;
+      if (inSection) bottom = Math.min(bottom, skin.getY(i) * 1000);
+    }
+    return bottom;
+  };
+  const noseBase = bottomMm(108, 125);
+  const chin = bottomMm(76, 96);
+  const throat = bottomMm(54, 64);
+  expect(noseBase - chin).toBeGreaterThan(56);
+  expect(noseBase - chin).toBeLessThan(67);
+  expect(throat - chin).toBeGreaterThan(0.5);
+  expect(throat - chin).toBeLessThan(10);
+  actor.dispose();
+});
+
+it("藤沢が唇をすぼめたとき口角と頬の間に急な段差を作らない", async () => {
+  const actor = await buildActor("sub");
+  const face = mesh(actor.group, "Face");
+  const { index, attributes, morphAttributes } = face.geometry;
+  const rest = attributes.position;
+  const round = morphAttributes.position![face.morphTargetDictionary!.Round];
+  const triangles = index!;
+  const center = new THREE.Vector3();
+  const stepMm: number[] = [];
+  // 口角の色は照明に依存するため、黒い点を作っていた三角形内の変位差を検査する。
+  for (let i = 0; i < triangles.count; i += 3) {
+    const vertices = [triangles.getX(i), triangles.getX(i + 1), triangles.getX(i + 2)];
+    center.set(0, 0, 0);
+    for (const id of vertices) {
+      center.x += rest.getX(id);
+      center.y += rest.getY(id);
+      center.z += rest.getZ(id);
+    }
+    center.multiplyScalar(1000 / 3);
+    const atCorner = Math.abs(Math.abs(center.x) - 22) < 7 && Math.abs(center.y - 35) < 7 && center.z > 85;
+    if (!atCorner) continue;
+    const depth = vertices.map(id => round.getZ(id));
+    stepMm.push((Math.max(...depth) - Math.min(...depth)) * 1000);
+  }
+  expect(stepMm.length).toBeGreaterThan(100);
+  expect(Math.max(...stepMm)).toBeLessThan(3);
+  actor.dispose();
+});
+
+it("藤沢が笑っても下の歯茎が頬を突き抜けず、口形と眉を独立して切り替えられる", async () => {
+  const actor = await buildActor("sub");
+  actor.update(0, sampleAction("tpose", 0));
+  const { group } = actor;
+  const head = group.getObjectByName("AnchorF_Head") as NewsHead;
+  const face = mesh(group, "Face");
+  const teeth = mesh(group, "MouthInner");
+  const targets = face.morphTargetDictionary!;
+  const weights = face.morphTargetInfluences!;
+  head.setExpression(0.26, 0, 0, { lips: 0.9, brows: -0.7 });
+  expect(weights[targets.Round]).toBeCloseTo(0.9);
+  expect(weights[targets.Focus]).toBeCloseTo(0.7);
+  head.setExpression(0.31, 0.5, 0, { lips: -0.82, brows: 0.57 });
+  expect(weights[targets.Round]).toBe(0);
+  expect(weights[targets.Wide]).toBeCloseTo(0.82);
+  expect(weights[targets.Focus]).toBe(0);
+  expect(weights[targets.Brow]).toBeCloseTo(0.57);
+  head.setExpression(0.12, 0, 0.92);
+  group.updateMatrixWorld(true);
+  const direction = new THREE.Vector3(0, 0, -1).transformDirection(head.matrixWorld);
+  for (const x of [-0.025, -0.021, 0.021, 0.025]) {
+    for (const y of [0.011, 0.013, 0.015, 0.018]) {
+      const origin = head.localToWorld(new THREE.Vector3(x, y, 0.18));
+      const ray = new THREE.Raycaster(origin, direction);
+      const hits = ray.intersectObjects([face, teeth], false);
+      expect(hits[0]?.object === face).toBe(true);
+    }
+  }
+  head.setExpression(0, 0);
+  expect(weights.every(w => w === 0)).toBe(true);
+  actor.dispose();
+});
+
+it("まばたきは速く閉じてゆっくり開き、表情のループ境界で口と眉が跳ねない", () => {
+  expect(blinkWeight(0.07)).toBe(1);
+  expect(blinkWeight(0.11)).toBeGreaterThan(blinkWeight(0.03));
+  expect(blinkWeight(0.224)).toBe(0);
+  expect(sampleExpression("reel", reelSeconds)).toEqual(sampleExpression("reel", 0));
+  expect(sampleExpression("reel", 0.31).articulation.cheek).toBeGreaterThan(0);
+  expect(sampleExpression("reel", 0.31).smile).toBe(0);
+  const smile = sampleExpression("smile", 0);
+  expect(sampleExpression("smile", 0, 0.5).smile).toBeCloseTo(smile.smile / 2);
+  expect(sampleExpression("soft", 0).jaw).toBe(0);
+  expect(sampleExpression("laugh", 0).jaw).toBeGreaterThan(smile.jaw);
+});
+
+it.each(cast)("%sの笑顔は瞬きでも口角と歯列を保ち、閉口と閉眼の指定を優先する", async role => {
+  const actor = await buildActor(role);
+  const index = cast.indexOf(role);
+  const head = actor.group.getObjectByName(dance.name[index] + "_Head") as NewsHead;
+  const face = mesh(actor.group, "Face");
+  const targets = face.morphTargetDictionary!;
+  const weights = face.morphTargetInfluences!;
+  const { jaw, smile, articulation } = sampleExpression("laugh", 0);
+  head.setExpression(jaw, 0, smile, articulation);
+  const cheek = weights[targets.Cheek];
+  expect(cheek).toBeGreaterThan(0.8);
+  for (const closure of [0.25, 0.5, 0.75, 1]) {
+    head.setExpression(jaw, closure, smile, articulation);
+    head.setGaze(0, -1.4);
+    expect(weights[targets.Blink]).toBeCloseTo(closure);
+    expect(weights[targets.Alert] + weights[targets.Blink]).toBeLessThanOrEqual(1);
+    expect(weights[targets.Cheek]).toBeGreaterThan(0.9 * cheek);
+    expect(weights[targets.Smile]).toBe(smile);
+    expect(weights[targets.Speech]).toBe(jaw);
+    for (const part of ["MouthInner", "Teeth", "Cornea"]) {
+      expect(mesh(actor.group, part).morphTargetInfluences).toEqual(weights);
+    }
+  }
+  expect(weights[targets.Alert]).toBe(0);
+  expect(weights[targets.Tighten]).toBe(0);
+  head.setGaze(0, 1.4);
+  head.setExpression(0, 0, 0, { reveal: 1, alert: 1 });
+  expect(weights[targets.Reveal]).toBe(0);
+  expect(weights[targets.Blink]).toBeGreaterThan(0);
+  const down = weights.slice();
+  head.setGaze(0, 1.4);
+  expect(weights).toEqual(down);
+  head.setGaze(0, 0);
+  head.setExpression(0, 0);
+  expect(weights.every(w => w === 0)).toBe(true);
+  actor.dispose();
+});
+
+it.each(["main", "AD"] as const)("%sの水平挙上で鎖骨から袖山に向かう両肩の輪郭に谷ができない", async role => {
+  const actor = await buildActor(role);
+  const crew = role === "AD";
+  actor.update(1 / 30, sampleAction("tpose", 0, crew));
+  actor.group.updateMatrixWorld(true);
+  const sleeve = mesh(actor.group, crew ? "StaffSleeve" : "SleeveM") as THREE.SkinnedMesh;
+  const torso = sleeve.skeleton.getBoneByName("Torso")!;
+  const local = torso.matrixWorld.clone().invert().multiply(sleeve.matrixWorld);
+  const { uv, restPosition } = sleeve.geometry.attributes;
+  const point = new THREE.Vector3();
+  for (const side of [-1, 1]) {
+    const heights = new Array<number>(12).fill(-Infinity);
+    for (let i = 0; i < uv.count; i++) {
+      const ring = Math.round(uv.getY(i) * (crew ? 21 : 56));
+      const outside = side * restPosition.getX(i) < 0 || ring >= heights.length;
+      if (outside) continue;
+      sleeve.getVertexPosition(i, point).applyMatrix4(local);
+      heights[ring] = Math.max(heights[ring], point.y);
+    }
+    const exposed = heights.slice(2);
+    expect(Math.min(...exposed)).toBeGreaterThan(0.054);
+    expect(Math.max(...exposed) - Math.min(...exposed)).toBeLessThan(0.009);
+  }
+  actor.dispose();
+});
+
+it.each(["main", "sub"] as const)("%sはカンペを両側から挟み、離した後に元の手の動きへ戻る", async role => {
+  const actor = await buildActor(role);
+  const group = actor.group;
+  const card = group.getObjectByName(group.name + "_Card")!;
+  const skin = mesh(group, "Skin") as THREE.SkinnedMesh;
+  const binding = skin.geometry.attributes.uv1;
+  const hand = Array.from({ length: binding.count }, (_, i) => i).filter(i => binding.getX(i) !== 0);
+  const raised = sampleAction("raise", 1.35);
+  actor.update(0, raised);
+  group.updateMatrixWorld(true);
+  const wrist = group.getObjectByName("WristL")!;
+  const start = wrist.matrixWorld.clone();
+  expect(card.visible).toBe(false);
+  const point = new THREE.Vector3();
+  for (const t of [0, 0.54, 1.36, 2.44, 2.99]) {
+    actor.update(0, sampleAction("cue", t));
+    group.updateMatrixWorld(true);
+    expect(card.visible).toBe(true);
+    const local = card.matrixWorld.clone().invert().multiply(skin.matrixWorld);
+    const gaps = new Array<number>(10).fill(Infinity);
+    for (const i of hand) {
+      skin.getVertexPosition(i, point).applyMatrix4(local);
+      const outside = Math.abs(point.x) > 0.2 || Math.abs(point.y) > 0.15;
+      if (outside) continue;
+      const id = Math.round(binding.getX(i));
+      const finger = Math.floor((Math.abs(id) - 1) / 3);
+      const index = (id > 0 ? 5 : 0) + finger;
+      const gap = finger === 0 ? -0.0155 - point.z : point.z;
+      gaps[index] = Math.min(gaps[index], gap);
+    }
+    expect(Math.min(...gaps)).toBeGreaterThan(-0.0003);
+    expect(Math.max(...gaps)).toBeLessThan(0.001);
+  }
+  actor.update(0, raised);
+  group.updateMatrixWorld(true);
+  expect(card.visible).toBe(false);
+  expect(wrist.matrixWorld.elements).toEqual(start.elements);
+  actor.dispose();
+});
+
+it("藤沢のTポーズでは袖口を手首に合わせ、後ろ中心の裾だけを開ける", async () => {
+  const actor = await buildActor("sub");
+  const { group } = actor;
+  actor.update(1 / 30, sampleAction("tpose", 0));
+  group.updateMatrixWorld(true);
+  const joint = (name: string) =>
+    group.worldToLocal(group.getObjectByName(name)!.getWorldPosition(new THREE.Vector3()));
+  const sleeve = mesh(group, "StudioBlouse") as THREE.SkinnedMesh;
+  const top = sleeve.parent!.children.filter(m => m.userData.garment === "StudioTop");
+  expect(top).toHaveLength(1);
+  expect(top[0]).toBe(sleeve);
+  expect(sleeve).toBeInstanceOf(THREE.SkinnedMesh);
+  expect(connected(sleeve.geometry)).toBe(true);
+  expect(mesh(group, "JacketF").visible).toBe(false);
+  expect(mesh(group, "Blouse").visible).toBe(false);
+  expect(sleeve.visible).toBe(true);
+  const { uv, _cloth: cut } = sleeve.geometry.attributes;
+  for (const side of ["R", "L"]) {
+    const wrist = joint("Wrist" + side);
+    expect(Math.abs(wrist.y - joint("Shoulder" + side).y)).toBeLessThan(0.01);
+    expect(Math.abs(joint("Middle3" + side).x)).toBeGreaterThan(0.73);
+    const elbow = new THREE.Box3();
+    const forearm = new THREE.Box3();
+    let radius = 0;
+    for (let i = 0; i < uv.count; i++) {
+      const row = Math.round(uv.getY(i) * 56);
+      const sample = (row === 32 || row === 44 || row === 54) && cut.getY(i) * wrist.x > 0;
+      if (!sample) continue;
+      const point = group.worldToLocal(sleeve.localToWorld(sleeve.getVertexPosition(i, new THREE.Vector3())));
+      const atElbow = row === 32;
+      const atForearm = row === 44;
+      if (atElbow) elbow.expandByPoint(point);
+      else if (atForearm) forearm.expandByPoint(point);
+      else radius = Math.max(radius, point.distanceTo(wrist));
+    }
+    // 水平な腕では肘下に布がたわみ、袖口へ向かって下辺が上がる。
+    const span = elbow.getSize(new THREE.Vector3());
+    expect(span.y).toBeGreaterThan(1.18 * span.z);
+    expect(forearm.min.y - elbow.min.y).toBeGreaterThan(0.025);
+    expect(Math.abs(forearm.max.y - elbow.max.y)).toBeLessThan(0.012);
+    expect(radius).toBeGreaterThan(0.031);
+    expect(radius).toBeLessThan(0.068);
+  }
+  const skirt = mesh(group, "Skirt");
+  const seam = skirt.geometry.attributes.uv;
+  const back = Array.from({ length: seam.count }, (_, i) => i).filter(i => Math.abs(seam.getX(i) - 0.5) < 0.0001);
+  const hem = back.filter(i => seam.getY(i) > 0.999).map(i => skirt.geometry.attributes.position.getX(i));
+  expect(connected(skirt.geometry)).toBe(true);
+  expect(back.filter(i => seam.getY(i) < 0.001)).toHaveLength(1);
+  expect(Math.max(...hem) - Math.min(...hem)).toBeGreaterThan(0.02);
+  expect(minimumClearance(sleeve)).toBeGreaterThan(-0.00001);
+  actor.dispose();
+});
+
+it("藤沢の身頃と両袖が世界座標で下がり、腕から身頃に張力が伝わる", async () => {
+  const actor = await buildActor("sub");
+  const top = mesh(actor.group, "StudioBlouse");
+  const { uv, _cloth: cut, restPosition: rest, _contact: contact } = top.geometry.attributes;
+  // 呼吸と挙手のポーズ補正を除外し、圧縮後の同じ型紙で重力の向きだけ変える。
+  function sag(angle: number, armAngle = 0) {
+    const body = new THREE.Group();
+    body.rotation.z = angle;
+    const shoulder = new THREE.Bone();
+    shoulder.name = "ShoulderL";
+    shoulder.rotation.z = armAngle;
+    const geometry = new THREE.BufferGeometry();
+    geometry
+      .setAttribute("position", rest)
+      .setAttribute("uv", uv)
+      .setAttribute("_cloth", cut)
+      .setAttribute("_contact", contact);
+    const panel = new THREE.Mesh(geometry, shader());
+    panel.name = "StudioBlouse";
+    body.add(shoulder, panel);
+    const dynamics = new NewsDynamics("AnchorF", body, new THREE.Group());
+    for (let i = 0; i < 12; i++) dynamics.update(1 / 30, 0);
+    expect(minimumClearance(panel)).toBeGreaterThan(-0.000001);
+    const { position } = geometry.attributes;
+    const dy = Array.from({ length: cut.count }, (_, i) => (position.getY(i) - rest.getY(i)) * Math.cos(angle));
+    geometry.dispose();
+    panel.material.dispose();
+    return dy;
+  }
+  const down = sag(0),
+    up = sag(Math.PI),
+    tilted = sag(0, 1.2);
+  const ids = Array.from({ length: cut.count }, (_, i) => i);
+  for (const side of [-1, 0, 1]) {
+    const free = ids.filter(
+      i =>
+        cut.getY(i) === side &&
+        (side === 0 ? rest.getY(i) > 0.815 && rest.getY(i) < 0.96 : uv.getY(i) > 0.28 && uv.getY(i) < 0.75)
+    );
+    expect(free.length).toBeGreaterThan(500);
+    for (const samples of [down, up]) {
+      const mean = free.reduce((sum, i) => sum + samples[i], 0) / free.length;
+      expect(mean).toBeLessThan(-0.001);
+    }
+  }
+  const flank = ids.filter(i => cut.getY(i) === 0 && rest.getX(i) > 0.1 && rest.getY(i) > 0.88);
+  expect(Math.max(...flank.map(i => Math.abs(down[i] - tilted[i])))).toBeGreaterThan(0.0001);
+  actor.dispose();
+});
+
+it("藤沢の身頃は10 m/sの横風で胸・背中が浮き、突風に応じて脇と腰上のひだが動く", { timeout: 15000 }, async () => {
+  // 同じ時刻の無風時との差を測る。呼吸や肩の上げ下げによる変位を含めない。
+  const calm = await buildActor("sub");
+  const actor = await buildActor("sub");
+  const top = mesh(actor.group, "StudioBlouse") as THREE.SkinnedMesh;
+  const { position, _cloth: cut, restPosition: rest } = top.geometry.attributes;
+  const neutral = mesh(calm.group, "StudioBlouse").geometry.getAttribute("position");
+  const pose = sampleAction("tpose", 0);
+  const panel = Array.from({ length: rest.count }, (_, i) => i).filter(i => cut.getY(i) === 0);
+  const fixed = panel.filter(i => rest.getY(i) > 1.05 || rest.getY(i) < 0.75);
+  const loose = panel.filter(i => rest.getY(i) > 0.85 && rest.getY(i) < 0.98 && Math.abs(rest.getX(i)) < 0.09);
+  const regions = [
+    loose.filter(i => rest.getZ(i) > 0),
+    loose.filter(i => rest.getZ(i) < 0),
+    panel.filter(i => rest.getX(i) > 0.11 && rest.getY(i) > 0.84 && rest.getY(i) < 0.96),
+    panel.filter(i => rest.getX(i) > 0.06 && rest.getY(i) > 0.79 && rest.getY(i) < 0.83),
+  ];
+  const extent = (i: number, j: number) => {
+    const dx = position.getX(i) - neutral.getX(i);
+    const dz = position.getZ(i) - neutral.getZ(i);
+    return j === 0 ? dz : j === 1 ? -dz : dx;
+  };
+  function advance(gusts: boolean) {
+    actor.update(1 / 15, pose, { speed: 10, direction: 0, gusts });
+    calm.update(1 / 15, pose);
+    expect(minimumClearance(top)).toBeGreaterThan(-1e-6);
+    const delta = (i: number) =>
+      new THREE.Vector3()
+        .fromBufferAttribute(position, i)
+        .distanceTo(new THREE.Vector3().fromBufferAttribute(neutral, i));
+    expect(Math.max(...fixed.map(delta))).toBeLessThan(1e-6);
+    expect(Math.max(...panel.map(delta))).toBeLessThan(0.04);
+    return regions.map((ids, j) => ids.reduce((sum, i) => sum + extent(i, j), 0) / ids.length);
+  }
+  const steady = Array.from({ length: 6 }, () => advance(false)).at(-1)!;
+  const gusts = Array.from({ length: 10 }, () => advance(true));
+  const body = mesh(actor.group, "BaseLayer") as THREE.SkinnedMesh;
+  actor.group.updateMatrixWorld(true);
+  checkTorsoClearance(body, top);
+  for (const [j, mean] of steady.entries()) {
+    expect(mean).toBeGreaterThan(0.002);
+    const displacement = gusts.map(values => values[j]);
+    expect(Math.max(...displacement) - Math.min(...displacement)).toBeGreaterThan(0.001);
+  }
+  for (const direction of [90, 180, 270]) {
+    for (let i = 0; i < 6; i++) actor.update(1 / 15, pose, { speed: 10, direction, gusts: true });
+    actor.group.updateMatrixWorld(true);
+    checkTorsoClearance(body, top);
+  }
+  actor.dispose();
+  calm.dispose();
+});
+
+it("藤沢の身頃と両袖が風下へ動き、袖口と腰は固定される", { timeout: 15000 }, async () => {
+  const actor = await buildActor("sub");
+  const top = mesh(actor.group, "StudioBlouse") as THREE.SkinnedMesh;
+  const { uv, _cloth: cut, position, restPosition: rest, simulatedPosition: cloth } = top.geometry.attributes;
+  const pose = sampleAction("tpose", 0);
+  const regions = [0, -1, 1].map(side => {
+    const ids = Array.from({ length: cut.count }, (_, i) => i).filter(i => cut.getY(i) === side);
+    const loose = ids.filter(i =>
+      side === 0 ? rest.getY(i) > 0.815 && rest.getY(i) < 0.96 : uv.getY(i) > 0.28 && uv.getY(i) < 0.75
+    );
+    const pinned = ids.filter(i => (side === 0 ? rest.getY(i) < 0.74 : uv.getY(i) > 0.999));
+    expect(pinned.length).toBeGreaterThan(50);
+    return { loose, pinned };
+  });
+  function sample(speed: number, direction: number) {
+    for (let i = 0; i < 10; i++) actor.update(1 / 30, pose, { speed, direction, gusts: false });
+    actor.group.updateMatrixWorld(true);
+    expect(minimumClearance(top)).toBeGreaterThan(-0.000001);
+    return regions.map(({ loose, pinned }) => {
+      const delta = (i: number) =>
+        new THREE.Vector3().fromBufferAttribute(cloth, i).distanceTo(new THREE.Vector3().fromBufferAttribute(rest, i));
+      expect(Math.max(...pinned.map(delta))).toBeLessThan(1e-6);
+      const center = new THREE.Vector3();
+      for (const i of loose) center.add(new THREE.Vector3().fromBufferAttribute(position, i));
+      return top.localToWorld(center.divideScalar(loose.length)).z;
+    });
+  }
+  const calm = sample(0, 0);
+  const windy = sample(9, 270);
+  const reverse = sample(9, 90);
+  for (const [j, z] of calm.entries()) {
+    expect(windy[j] - z).toBeGreaterThan(0.002);
+    expect(reverse[j] - z).toBeLessThan(-0.002);
+  }
+  actor.dispose();
+});
+
+it("藤沢の袖付けは挙手や着席で隙間が生じず腕と手首を包む", async () => {
+  const actor = await buildActor("sub");
+  const top = mesh(actor.group, "StudioBlouse") as THREE.SkinnedMesh;
+  const skin = mesh(actor.group, "Skin");
+  (skin.material as THREE.Material).side = THREE.DoubleSide;
+  // 同じ姿勢で手首を一周するレイを通すので、変形済みの肌を一度だけ評価する。
+  const surface = new THREE.Mesh(skin.geometry.clone(), skin.material);
+  const pointsOnSkin = surface.geometry.attributes.position;
+  const sample = new THREE.Vector3();
+  const ray = new THREE.Raycaster();
+  const { uv, _cloth: cut } = top.geometry.attributes;
+  for (const pose of [
+    sampleAction("tpose", 0),
+    sampleAction("raise", 1.4),
+    sampleAction("sit", 2.8),
+    sampleFrame(dance, 526).actors[1],
+    sampleFrame(dance, 600).actors[1],
+  ]) {
+    actor.update(1 / 30, pose);
+    actor.group.updateMatrixWorld(true);
+    for (let i = 0; i < pointsOnSkin.count; i++) {
+      skin.localToWorld(skin.getVertexPosition(i, sample));
+      pointsOnSkin.setXYZ(i, sample.x, sample.y, sample.z);
+    }
+    surface.geometry.computeBoundingSphere();
+    surface.geometry.computeBoundingBox();
+    for (const side of ["L", "R"]) {
+      const sign = side === "L" ? 1 : -1;
+      const points = Array.from({ length: 57 }, () => [] as THREE.Vector3[]);
+      for (let i = 0; i < cut.count; i++) {
+        const other = cut.getY(i) !== sign;
+        if (other) continue;
+        points[Math.round(uv.getY(i) * 56)][Math.round(uv.getX(i) * 72)] = top.getVertexPosition(
+          i,
+          new THREE.Vector3()
+        );
+      }
+      const joint = (name: string) =>
+        top.worldToLocal(top.skeleton.getBoneByName(name + side)!.getWorldPosition(new THREE.Vector3()));
+      const wrist = joint("Wrist"),
+        elbow = joint("Elbow"),
+        shoulder = joint("Shoulder");
+      const axis = elbow.clone().sub(wrist).normalize();
+      const center = (i: number) => points[i].reduce((v, p) => v.add(p), new THREE.Vector3()).divideScalar(72);
+      const cuff = center(54).sub(wrist);
+      const depth = cuff.dot(axis);
+      expect(points.every(ring => ring.length === 72)).toBe(true);
+      expect(depth).toBeGreaterThan(0.042);
+      expect(depth).toBeLessThan(0.066);
+      expect(cuff.addScaledVector(axis, -depth).length()).toBeLessThan(0.004);
+      // 袖口をのぞき込んでも首の切れ端が見えないよう、返しの奥は前腕に接する。
+      const facing = top.localToWorld(center(56));
+      for (let j = 0; j < 72; j += 6) {
+        const edge = top.localToWorld(points[56][j].clone());
+        ray.set(facing, edge.clone().sub(facing).normalize());
+        const skinRadius = ray.intersectObject(surface, false)[0]?.distance ?? NaN;
+        const overlap = skinRadius - edge.distanceTo(facing);
+        expect(overlap).toBeGreaterThanOrEqual(0);
+        expect(overlap).toBeLessThan(0.005);
+      }
+      let longest = 0;
+      for (let i = 0; i < 14; i++)
+        for (const [j, p] of points[i].entries()) longest = Math.max(longest, p.distanceTo(points[i + 1][j]));
+      expect(longest).toBeLessThan(0.022);
+      for (const i of [18, 24, 32, 40, 46]) {
+        const line = i < 32 ? new THREE.Line3(shoulder, elbow) : new THREE.Line3(elbow, wrist);
+        const distances = points[i].map(p => line.closestPointToPoint(p, true, new THREE.Vector3()).distanceTo(p));
+        expect(Math.min(...distances), side + " ring " + i).toBeGreaterThan(0.034);
+      }
+    }
+  }
+  surface.geometry.dispose();
+  actor.dispose();
+});
+
+function checkTorsoClearance(body: THREE.SkinnedMesh, top: THREE.SkinnedMesh) {
+  const { uv1 } = body.geometry.attributes;
+  const { _cloth: cut } = top.geometry.attributes;
+  const chest = body.skeleton.getBoneByName("Torso")!;
+  const ray = new THREE.Raycaster();
+  for (const m of [body, top]) (m.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  const depth = (m: THREE.Mesh) => {
+    const hit = ray.intersectObject(m, false).find(h => {
+      const f = h.face!;
+      return [f.a, f.b, f.c].every(i =>
+        m === body ? uv1.getX(i) === 0 : top.name !== "StudioBlouse" || cut.getY(i) === 0
+      );
+    });
+    return hit?.distance ?? NaN;
+  };
+  // 着衣時に描画しない三角形も、この検査だけは実際のレイで計測する。
+  body.geometry.setDrawRange(0, Infinity);
+  for (const x of [-0.067, 0.054])
+    for (const y of [-0.113, -0.176, -0.217])
+      for (const side of [1, -1]) {
+        const start = chest.localToWorld(new THREE.Vector3(x, y, side * 0.39));
+        ray.set(start, new THREE.Vector3(0, 0, -side).transformDirection(chest.matrixWorld));
+        expect(depth(body) - depth(top), `x=${x} y=${y} side=${side}`).toBeGreaterThan(0);
+      }
+  body.geometry.setDrawRange(0, body.userData.dressed);
+}
+
+it.each(cast)("%sの衣装は非表示のインナーの胸と腹に接触し、腕を胴に含めない", { timeout: 15000 }, async role => {
+  const actor = await buildActor(role);
+  const body = mesh(actor.group, "BaseLayer") as THREE.SkinnedMesh;
+  const top = mesh(
+    actor.group,
+    role === "sub" ? "StudioBlouse" : role === "main" ? "Shirt" : "StaffShirt"
+  ) as THREE.SkinnedMesh;
+  const { position, uv1 } = body.geometry.attributes;
+  const { position: out } = top.geometry.attributes;
+  const pose = sampleAction("tpose", 0, role === "AD");
+  body.visible = false;
+  for (const action of [
+    pose,
+    sampleAction("bow", 1.3, role === "AD"),
+    sampleAction("sit", 2.8, role === "AD"),
+    sampleAction("raise", 1.4, role === "AD"),
+    sampleFrame(dance, 526).actors[cast.indexOf(role)],
+  ]) {
+    actor.update(0, action);
+    actor.group.updateMatrixWorld(true);
+    checkTorsoClearance(body, top);
+  }
+  actor.update(0, pose);
+  const original = out.array.slice();
+  const saved = position.array.slice();
+  // 腕を胸の前に動かした場合と、胴そのものが布に食い込む場合を区別する。
+  for (let i = 0; i < position.count; i++) {
+    const arm = Math.abs(uv1.getX(i)) === 1;
+    if (arm) position.setXYZ(i, position.getX(i) * 0.4, position.getY(i), position.getZ(i) + 0.15);
+  }
+  actor.update(0, pose);
+  expect(out.array.every((x, i) => Math.abs(x - original[i]) < 1e-6)).toBe(true);
+  position.array.set(saved);
+  for (let i = 0; i < position.count; i++) {
+    const chestFront =
+      uv1.getX(i) === 0 && position.getZ(i) > (role === "AD" ? 0.12 : 0.03) && Math.abs(position.getX(i)) < 0.109;
+    if (chestFront) position.setZ(i, position.getZ(i) + 0.031);
+  }
+  actor.update(0, pose);
+  let peak = 0;
+  for (let i = 0; i < out.count; i++) peak = Math.max(peak, out.getZ(i) - original[3 * i + 2]);
+  expect(peak).toBeGreaterThan(0.001);
+  expect(peak).toBeLessThan(0.019);
+  position.array.set(saved);
+  actor.dispose();
+});
+
+it("着座と起立の途中でもスカートが両膝を覆う", { timeout: 15000 }, async () => {
+  const actor = await buildActor("sub");
+  const skirt = mesh(actor.group, "Skirt"),
+    legs = mesh(actor.group, "BaseLayer");
+  for (const part of [skirt, legs]) (part.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  const ray = new THREE.Raycaster();
+  const forward = new THREE.Vector3(0, 0, -1);
+  const hit = (part: THREE.Mesh) => ray.intersectObject(part, false)[0]?.distance;
+  for (const frame of [34, 37, 39, 41, 43, 45, 48, 55, 71, 123, 127, 131, 134, 137, 140]) {
+    actor.update(1 / 30, sampleAction("sit", frame / 30));
+    actor.group.updateMatrixWorld(true);
+    for (const joint of ["KneeL", "KneeR"]) {
+      const knee = actor.group.getObjectByName(joint)!.getWorldPosition(new THREE.Vector3());
+
+      for (const x of [-0.023, 0, 0.023]) {
+        for (const y of [0.022, 0.006, -0.01, -0.026]) {
+          ray.set(knee.clone().add(new THREE.Vector3(x, y, 0.28)), forward);
+          const cloth = hit(skirt),
+            skin = hit(legs);
+          const sample = `${joint} frame ${frame} (${x}, ${y})`;
+          expect(skin, sample).toBeDefined();
+          expect(cloth, sample).toBeDefined();
+          expect(skin! - cloth!, sample).toBeGreaterThan(0.002);
+        }
+      }
+    }
+  }
+  actor.dispose();
+});
+
+it("腰を固定した一枚のスカートが両膝の前を覆い、裾だけが風を受けて動く", async () => {
+  const actor = await buildActor("sub");
+  const garment = mesh(actor.group, "Skirt") as THREE.SkinnedMesh;
+  const { uv, restPosition: rest, position } = garment.geometry.attributes;
+  const check = (t: number) =>
+    Array.from({ length: uv.count }, (_, i) => i).filter(i => Math.abs(uv.getY(i) - t) < 0.0001);
+  const hem = check(1),
+    seam = check(0);
+  const pose = sampleFrame(dance, 426).actors[1];
+  actor.update(0, pose);
+  const at = (i: number) => new THREE.Vector3().fromBufferAttribute(position, i);
+  const calm = hem.map(at);
+  for (let i = 0; i < 18; i++) actor.update(1 / 30, pose, { speed: 7, direction: 270, gusts: true });
+  expect(hem.length).toBeGreaterThan(90);
+  expect(Math.max(...hem.map((i, j) => at(i).distanceTo(calm[j])))).toBeGreaterThan(0.002);
+  expect(Math.max(...seam.map(i => at(i).distanceTo(new THREE.Vector3().fromBufferAttribute(rest, i))))).toBeLessThan(
+    0.0001
+  );
+  const under = mesh(actor.group, "BaseLayer") as THREE.SkinnedMesh;
+  (garment.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  (under.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  const ray = new THREE.Raycaster();
+  const hit = (m: THREE.Mesh) => ray.intersectObject(m, false)[0]?.distance;
+  for (const frame of [188, 235, 426, 440, 461, 493, 526, 600]) {
+    actor.update(1 / 30, sampleFrame(dance, frame).actors[1]);
+    actor.group.updateMatrixWorld(true);
+    for (const id of ["KneeL", "KneeR"]) {
+      const knee = actor.group.getObjectByName(id)!.getWorldPosition(new THREE.Vector3());
+      for (const x of [-0.018, 0.018]) {
+        ray.set(knee.clone().add(new THREE.Vector3(x, -0.023, 0.28)), new THREE.Vector3(0, 0, -1));
+        const fabric = hit(garment),
+          skin = hit(under);
+        expect(fabric).toBeGreaterThan(0.02);
+        if (skin) expect(skin - fabric).toBeGreaterThan(0.002);
+      }
+    }
+  }
+  actor.dispose();
+});
+
+it.each(["main", "sub"] as const)("上着の左右の裾がボタンから下で開く %s", async role => {
+  const actor = await buildActor(role);
+  const coat = mesh(actor.group, role === "sub" ? "JacketF" : "SuitM");
+  const { restPosition: rest, _cloth: cut } = coat.geometry.attributes;
+  const opening: number[] = [];
+  let buttons = 0;
+  for (let i = 0; i < rest.count; i++) {
+    const front = rest.getZ(i) > 0.037 && rest.getY(i) < 0.538;
+    if (front) opening.push(Math.abs(rest.getX(i)));
+    if (cut.getZ(i) < -0.5) buttons++;
+  }
+  expect(opening.length).toBeGreaterThan(10);
+  expect(Math.min(...opening)).toBeGreaterThan(0.016);
+  expect(buttons).toBeGreaterThan(80);
+  actor.dispose();
+});
+
+it.each(cast)("ダンス中に%sの足が滑らず、腰と両手が独立して動く", async role => {
+  const actor = await buildActor(role);
+  const index = cast.indexOf(role);
+  const at = (name: string) => actor.group.getObjectByName(name)!.getWorldPosition(new THREE.Vector3());
+  const positions: THREE.Vector3[][] = [];
+  for (const f of [410, 426, 441, 468, 498, 532, 587, 600]) {
+    const pose = sampleFrame(dance, f).actors[index];
+    actor.update(1 / 30, pose);
+    const [yaw, pitch, roll] = pose.dance!.face;
+    const face = mesh(actor.group, "Face");
+    const smile = face.morphTargetInfluences![face.morphTargetDictionary!.Smile];
+    expect(smile).toBeGreaterThanOrEqual(0);
+    expect(smile).toBeLessThanOrEqual(1);
+    const [, , lift] = pose.dance!.expression;
+    expect(smile).toBeCloseTo(lift, 5);
+    const expected = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, roll, "ZXY"));
+    const head = actor.group.getObjectByName(dance.name[index] + "_Head")!;
+    expect(head.getWorldQuaternion(new THREE.Quaternion()).angleTo(expected)).toBeLessThan(0.00001);
+    const points = ["AnkleL", "AnkleR", "Pelvis", "WristL", "WristR"].map(at);
+    positions.push(points);
+    for (const p of points) expect(p.toArray().every(Number.isFinite)).toBe(true);
+    if (role === "AD") expect(actor.group.getObjectByName("AD_Card")!.visible).toBe(false);
+  }
+  for (const foot of [0, 1]) {
+    for (const p of positions) expect(p[foot].distanceTo(positions[0][foot])).toBeLessThan(1e-5);
+  }
+  for (const part of [2, 3, 4]) {
+    const bounds = new THREE.Box3().setFromPoints(positions.map(p => p[part]));
+    expect(bounds.getSize(new THREE.Vector3()).length()).toBeGreaterThan(0.1);
+  }
+  const pose = sampleFrame(dance, 426).actors[index];
+  const hand = pose.dance!.hands[0];
+  const angle = (name: string) => actor.group.getObjectByName(name)!.quaternion.clone();
+  actor.update(0, pose);
+  const wrist = angle("WristR"),
+    other = angle("Index2L");
+  hand[0] += 0.4;
+  hand[4] = 0;
+  actor.update(0, pose);
+  const opened = angle("Index2R");
+  expect(wrist.angleTo(angle("WristR"))).toBeGreaterThan(0.1);
+  hand[4] = 1;
+  actor.update(0, pose);
+  expect(opened.angleTo(angle("Index2R"))).toBeGreaterThan(0.5);
+  expect(other.angleTo(angle("Index2L"))).toBeLessThan(0.00001);
+  actor.update(0);
+  if (role === "AD") expect(actor.group.getObjectByName("AD_Card")!.visible).toBe(true);
+  actor.dispose();
+});
+
+function headSurface(group: THREE.Group) {
+  const face = mesh(group, "Face").geometry;
+  const skin = face.getAttribute("position");
+  const indices = face.index!.array;
+  const scalp = new Octree();
+  scalp.maxLevel = 6;
+  for (let i = 0; i < indices.length; i += 3) {
+    scalp.addTriangle(
+      new THREE.Triangle().setFromAttributeAndIndices(skin, indices[i], indices[i + 1], indices[i + 2])
+    );
+  }
+  scalp.build();
+  return scalp;
+}
+
+it.each(cast)("%sの髪の全レイヤーで毛根が頭皮の三角形から0.10mm以内にある", async role => {
+  const actor = await buildActor(role);
+  const scalp = headSurface(actor.group);
+  // 頂点間に生える毛も、圧縮済みGLBの実際の面からの距離で検査する。
+  const root = new THREE.Sphere(new THREE.Vector3(), 0.0001);
+  const closest = new THREE.Vector3();
+  const nearby: THREE.Triangle[] = [];
+  for (const name of [role === "sub" ? "HairF" : "HairM", "HairLocks", "Fibers"]) {
+    const { uv, restPosition } = mesh(actor.group, name).geometry.attributes;
+    let roots = 0;
+    let detached = 0;
+    for (let i = 0; i < uv.count; i++) {
+      const isRoot = uv.getY(i) === 0;
+      if (!isRoot) continue;
+      roots++;
+      root.center.fromBufferAttribute(restPosition, i);
+      nearby.length = 0;
+      scalp.getSphereTriangles(root, nearby);
+      const touchesSkin = nearby.some(triangle =>
+        root.containsPoint(triangle.closestPointToPoint(root.center, closest))
+      );
+      if (!touchesSkin) detached++;
+    }
+    expect(roots, name).toBeGreaterThan(0);
+    expect.soft(detached, `${name} の毛根 ${roots} 頂点中の浮き・埋まり`).toBe(0);
+  }
+  actor.dispose();
+});
+
+it.each(["main", "AD"] as const)("%sの左右のもみあげが強風でも肌から2.5mm以内に留まる", async role => {
+  const actor = await buildActor(role);
+  const eyeHeight = role === "AD" ? 0.123 : 0.092;
+  const scalp = headSurface(actor.group);
+  const probe = new THREE.Sphere(new THREE.Vector3(), 0.0025);
+  const closest = new THREE.Vector3();
+  const nearby: THREE.Triangle[] = [];
+  const layers = ["HairM", "HairLocks", "Fibers"].map(name => {
+    const { position, restPosition } = mesh(actor.group, name).geometry.attributes;
+    const indices: number[] = [];
+    const sides = new Set<number>();
+    for (let i = 0; i < restPosition.count; i++) {
+      const { x, y, z } = probe.center.fromBufferAttribute(restPosition, i);
+      const belowTemple = Math.abs(x) > 0.059 && y < eyeHeight && z > 0.016 && z < 0.054;
+      if (!belowTemple) continue;
+      indices.push(i);
+      sides.add(Math.sign(x));
+    }
+    expect(sides.size, name).toBe(2);
+    return { name, position, indices };
+  });
+  for (const direction of [0, 90, 270]) {
+    for (let frame = 0; direction && frame < 8; frame++) {
+      actor.update(1 / 30, sampleAction("turn", frame * 0.26, role === "AD"), { speed: 12, direction, gusts: true });
+    }
+    for (const { name, position, indices } of layers) {
+      let detached = 0;
+      for (const i of indices) {
+        probe.center.fromBufferAttribute(position, i);
+        nearby.length = 0;
+        scalp.getSphereTriangles(probe, nearby);
+        const onTemple = nearby.some(triangle =>
+          probe.containsPoint(triangle.closestPointToPoint(probe.center, closest))
+        );
+        if (!onTemple) detached++;
+      }
+      expect(detached, `${name} 風向${direction}°`).toBe(0);
+    }
+  }
+  actor.dispose();
+});
+
+it.each(cast)("%sの髪は強風と首振りでも根元を固定し、耳と顔の接触面を越えない", { timeout: 15000 }, async role => {
+  const actor = await buildActor(role);
+  const group = actor.group;
+  const meshNames = [role === "sub" ? "HairF" : "HairM", "HairLocks", "Fibers"];
+  const layers = meshNames.map(name => mesh(group, name));
+  const roots = layers.map(layer => {
+    const { uv } = layer.geometry.attributes;
+    return Array.from({ length: uv.count }, (_, i) => i).filter(i => uv.getY(i) === 0);
+  });
+  expect(roots[1].length).toBe((role === "sub" ? 168 : 108) * 5);
+  const crownHeight = (role === "AD" ? 0.123 : role === "sub" ? 0.095 : 0.092) + 0.088;
+  const guideRest = layers[2].geometry.attributes.restPosition;
+  const shortTips = Array.from({ length: guideRest.count }, (_, i) => i).filter(
+    i => guideRest.getY(i) >= crownHeight && layers[2].geometry.attributes.uv.getY(i) === 1
+  );
+  expect(shortTips.length).toBeGreaterThan(0);
+  const now = new THREE.Vector3();
+  const start = new THREE.Vector3();
+  let crownMotion = 0;
+  let drift = 0;
+  for (let frame = 0; frame < 18; frame++) {
+    const action = frame < 9 ? "turn" : "bow";
+    actor.update(1 / 30, sampleAction(action, (frame % 9) * 0.26, role === "AD"), {
+      speed: 12,
+      direction: frame < 9 ? 90 : 270,
+      gusts: true,
+    });
+    for (const i of shortTips) {
+      now.fromBufferAttribute(layers[2].geometry.attributes.position, i);
+      start.fromBufferAttribute(guideRest, i);
+      crownMotion = Math.max(crownMotion, now.distanceTo(start));
+    }
+    for (const [index, layer] of layers.entries()) {
+      expect(layer.geometry.hasAttribute("_contact")).toBe(true);
+      const gap = minimumClearance(layer);
+      expect(gap, layer.name).toBeGreaterThan(-0.000001);
+      const { position, restPosition } = layer.geometry.attributes;
+      for (const i of roots[index]) {
+        now.fromBufferAttribute(position, i);
+        start.fromBufferAttribute(restPosition, i);
+        drift = Math.max(drift, now.distanceTo(start));
+      }
+    }
+  }
+  expect(drift).toBeLessThan(0.000001);
+  expect(crownMotion).toBeLessThan(0.001);
+  actor.dispose();
+});
+
+it("毛先が肩と襟の外に戻り、首を振っても接触面は胴に留まる", () => {
+  const body = new THREE.Group(),
+    torso = new THREE.Bone(),
+    head = new THREE.Bone(),
+    collar = new THREE.Mesh();
+  torso.name = "Torso";
+  collar.name = "StudioBlouse";
+  collar.userData.layer = "clothes";
+  body.add(torso, collar);
+  torso.add(head);
+  head.position.set(0, 0.101, 0.007);
+  head.rotation.set(0.33, -0.27, 0.05);
+  const contact = new HairContact("AnchorF", head, body);
+  const project = (p: THREE.Vector3) => {
+    contact.update();
+    head.worldToLocal(p);
+    contact.project(p, 0.0014);
+    return head.localToWorld(p);
+  };
+  expect(project(new THREE.Vector3(0.12, 0.021, 0)).y).toBeGreaterThan(0.058);
+  expect(project(new THREE.Vector3(0.048, 0.074, -0.008)).x).toBeGreaterThan(0.063);
+  collar.visible = false;
+  expect(project(new THREE.Vector3(0.048, 0.074, -0.008)).x).toBeCloseTo(0.0514, 4);
+});
+
+it("ADの頭頂はバンドの内側まで届き、額の中央に独立した毛先がある", async () => {
+  const actor = await buildActor("AD");
+  const strands = mesh(actor.group, "Fibers");
+  // スタッフパスの印字にも同名の素材があるため、頭部のメッシュだけを調べる。
+  const band = (strands.parent!.getObjectByName("Headset") as THREE.Mesh).geometry.attributes.position;
+  const { restPosition, uv } = strands.geometry.attributes;
+  let inner = Infinity;
+  for (let i = 0; i < band.count; i++) {
+    const abovePart = Math.abs(band.getX(i)) < 0.006 && band.getY(i) > 0.2;
+    if (abovePart) inner = Math.min(inner, band.getY(i));
+  }
+  let crown = 0;
+  let tips = 0;
+  for (let i = 0; i < restPosition.count; i += 2) {
+    const x = Math.abs(restPosition.getX(i));
+    const y = restPosition.getY(i);
+    const z = restPosition.getZ(i);
+    const underBand = x < 0.006 && Math.abs(z - 0.008) < 0.004;
+    if (underBand) crown = Math.max(crown, y);
+    const betweenBrows = x < 0.018 && y > 0.121 && y < 0.149 && z > 0.104;
+    if (betweenBrows && uv.getY(i) === 1) tips++;
+  }
+  expect(Math.abs(inner - crown)).toBeLessThan(0.002);
+  expect(tips).toBeGreaterThan(0);
+  actor.dispose();
+});
+
+it("ADのヘッドセット装着中だけ耳当てとバンドの内側で髪を止める", () => {
+  const head = new THREE.Bone(),
+    phones = new THREE.Mesh();
+  phones.name = "Headset";
+  head.add(phones);
+  const contact = new HairContact("AD", head, new THREE.Group());
+  const point = new THREE.Vector3(0.098, 0.103, 0.013);
+  contact.update();
+  contact.project(point, 0);
+  expect(point.x).toBeCloseTo(0.088, 4);
+  point.set(0, 0.253, 0.008);
+  contact.project(point, 0);
+  expect(point.y).toBeCloseTo(0.247, 4);
+  phones.visible = false;
+  contact.update();
+  point.set(0.098, 0.103, 0.013);
+  contact.project(point, 0);
+  expect(point.x).toBe(0.098);
+});
+
+function simulate(fps: number) {
+  const head = new THREE.Group(),
+    body = new THREE.Group();
+  const surface = (name: string, parent: THREE.Group, positions: number[]) => {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute("uv", new THREE.Float32BufferAttribute([0, 0, 0, 1], 2));
+    const object = new THREE.Mesh(geometry);
+    object.name = name;
+    parent.add(object);
+    return geometry;
+  };
+  const hair = surface("HairF", head, [0, 0.21, 0.03, 0, 0.09, 0.091]);
+  const cloth = surface("JacketF", body, [0, 1.049, 0.08, 0, 0.9, 0.1]);
+  const physics = new NewsDynamics("AnchorF", body, head);
+  const sample = (geometry: THREE.BufferGeometry, i: number) =>
+    new THREE.Vector3().fromBufferAttribute(geometry.getAttribute("position"), i);
+  const points = () => [sample(hair, 1), sample(cloth, 1)];
+  const advance = (seconds: number, turn = false) => {
+    for (let i = 0; i < fps * seconds; i++) {
+      if (turn) head.rotation.y = ((i + 1) / (fps * seconds)) * 0.4;
+      physics.update(1 / fps, head.rotation.y * 2);
+    }
+    return points();
+  };
+  const rest = advance(1);
+  const turn = advance(0.2, true);
+  const drift = advance(0.1);
+  const stopped = advance(2);
+  const settled = advance(1);
+  expect(sample(hair, 0).distanceTo(new THREE.Vector3(0, 0.21, 0.03))).toBeLessThan(1e-6);
+  return { rest, turn, drift, stopped, settled };
+}
+
+it("keeps the roots attached while tips and fabric carry momentum, settle and agree at 30 and 120 fps", () => {
+  const slow = simulate(30);
+  const fast = simulate(120);
+  for (const i of [0, 1]) {
+    expect(slow.turn[i].distanceTo(slow.rest[i])).toBeGreaterThan(0.0005);
+    expect(slow.turn[i].distanceTo(slow.drift[i])).toBeGreaterThan(0.0001);
+    expect(slow.stopped[i].distanceTo(slow.settled[i])).toBeLessThan(0.00005);
+    expect(slow.turn[i].distanceTo(fast.turn[i])).toBeLessThan(0.0001);
+  }
+});
+
+it("ADの顎は立位で襟から約3cm離れ、首振りと深い俯きでも喉の面が裏返らない", async () => {
+  const actor = await buildActor("AD");
+  const face = mesh(actor.group, "Face") as THREE.SkinnedMesh;
+  const shirt = mesh(actor.group, "StaffShirt");
+  const torso = face.skeleton.getBoneByName("Torso")!;
+  const chestSpace = (part: THREE.Mesh) => {
+    const matrix = torso.matrixWorld.clone().invert().multiply(part.matrixWorld);
+    return Array.from({ length: part.geometry.attributes.position.count }, (_, i) =>
+      part.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(matrix)
+    );
+  };
+  actor.update(0, sampleAction("stand", 0, true));
+  actor.group.updateMatrixWorld(true);
+  const { position } = face.geometry.attributes;
+  const rest = Array.from({ length: position.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(position, i));
+  const jaw = chestSpace(face).filter((_, i) => Math.abs(rest[i].x) < 0.014 && rest[i].z > 0.085);
+  const collar = chestSpace(shirt).filter(p => Math.abs(p.x) < 0.01 && p.z > 0.04 && p.z < 0.085);
+  const gap = Math.min(...jaw.map(p => p.y)) - Math.max(...collar.map(p => p.y));
+  expect(gap).toBeGreaterThan(0.025);
+  expect(gap).toBeLessThan(0.04);
+
+  const index = face.geometry.index!.array;
+  for (const [action, t] of [
+    ["turn", 0.7],
+    ["bow", 1.3],
+    ["read", 1.3],
+  ] as const) {
+    actor.update(0, sampleAction(action, t, true));
+    actor.group.updateMatrixWorld(true);
+    const posed = chestSpace(face);
+    const normal = new THREE.Vector3(),
+      moved = new THREE.Vector3();
+    let alignment = 1;
+    for (let i = 0; i < index.length; i += 3) {
+      const a = index[i],
+        b = index[i + 1],
+        c = index[i + 2];
+      const throat = rest[a].y < 0.01 && rest[a].z > 0.025;
+      if (!throat) continue;
+      THREE.Triangle.getNormal(rest[a], rest[b], rest[c], normal);
+      THREE.Triangle.getNormal(posed[a], posed[b], posed[c], moved);
+      alignment = Math.min(alignment, normal.dot(moved));
+    }
+    expect(alignment, action).toBeGreaterThan(0);
+  }
+  actor.dispose();
+});
+
+it.each(cast)("%s の掌の模様は両手の指腹に届き、爪と前腕には及ばない", async role => {
+  const actor = await buildActor(role);
+  const { palmMap, uv, uv1 } = mesh(actor.group, "Skin").geometry.attributes;
+  const pads = new Set<number>();
+  let nailFacing = -1;
+  let armFacing = 0;
+  for (let i = 0; i < palmMap.count; i++) {
+    const part = uv1.getX(i);
+    const facing = palmMap.getZ(i);
+    const nail = uv.getX(i) > 0.5;
+    const arm = part === 0;
+    const pad = facing > 0.5 && palmMap.getW(i) > 2.15;
+    if (nail) nailFacing = Math.max(nailFacing, facing);
+    if (arm) armFacing = Math.max(armFacing, facing);
+    if (pad) pads.add(Math.sign(part) * Math.ceil(Math.abs(part) / 3));
+  }
+  expect(nailFacing).toBeLessThan(0);
+  expect(armFacing).toBe(0);
+  expect(pads).toEqual(new Set([-5, -4, -3, -2, -1, 1, 2, 3, 4, 5]));
+  const rest = palmMap.array.slice();
+  actor.update(0, sampleAction("raise", 1.3, role === "AD"));
+  expect(palmMap.array.every((value, i) => value === rest[i])).toBe(true);
+  actor.dispose();
 });

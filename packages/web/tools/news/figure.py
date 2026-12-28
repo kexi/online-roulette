@@ -1,0 +1,656 @@
+"""Pose the GNM topology once, then split the draw calls at material boundaries.
+
+The opaque fitting garment and the visible hands share edge loops. Replacing
+each limb with a separate extrusion would leave open ends at the hip and wrist.
+"""
+
+from functools import lru_cache
+
+import numpy as np
+from geometry import normals, unit
+from head import checked
+from scipy.interpolate import PchipInterpolator
+from scipy.sparse import coo_matrix, diags
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+
+
+@lru_cache(maxsize=2)
+def template(collar=1.42):
+    with np.load(checked("body.npz"), allow_pickle=False) as data:
+        vertices = data["template_vertex_positions"].astype(float)
+        groups = dict(zip(data["vertex_group_names"], data["vertex_groups"]))
+        valid = (groups["skin"] > 0) & (vertices[:, 1] < collar)
+        triangles = data["triangles"]
+        faces = triangles[valid[triangles].all(1)]
+        a, b = faces.ravel(), np.roll(faces, 1, axis=1).ravel()
+        graph = coo_matrix((np.ones(len(a)), (a, b)), shape=(len(vertices), len(vertices))).tocsr()
+        graph = graph + graph.T
+        _, labels = connected_components(graph, directed=False)
+        if len(np.unique(labels[faces])) != 1:
+            raise ValueError("GNM fitting form is not connected")
+        smooth = diags(1 / np.maximum(1, graph.sum(1).A1)) @ graph
+        return (
+            vertices,
+            faces,
+            smooth,
+            list(data["joint_names"]),
+            data["template_joint_positions"],
+            data["skinning_weights"],
+        )
+
+
+def align(points, source, target, radius_scale):
+    start, end = source
+    joint, tip = target
+    direction = unit(end - start)
+    aim = unit(tip - joint)
+    axis = np.cross(direction, aim)
+    angle = np.arctan2(np.linalg.norm(axis), direction @ aim)
+    rotation = Rotation.from_rotvec(unit(axis) * angle)
+    local = points - start
+    length = local @ direction
+    along = length / np.linalg.norm(end - start)
+    radial = local - length[:, None] * direction
+    return joint + along[:, None] * (tip - joint) + rotation.apply(radial) * radius_scale, along
+
+
+def roll_forearm(placed, along, axis, hand):
+    """Distribute pronation along the radius instead of twisting at the wrist."""
+    elbow, wrist = axis
+    indices, target, _, _, _, blend, _, _ = hand
+    direction = unit(wrist - elbow)
+    near = (blend > 0.19) & (blend < 0.97)
+
+    def radial(vertices):
+        offset = vertices - wrist
+        return offset - (offset @ direction)[:, None] * direction
+
+    start = unit(radial(placed[indices[near]]))
+    end = unit(radial(target[near]))
+    roll = np.arctan2(np.cross(start, end).dot(direction).mean(), (start * end).sum(1).mean())
+    phase = np.clip((along - 0.07) / 0.78, 0, 1)
+    angle = roll * (phase * phase * (3 - 2 * phase))[:, None]
+    r = radial(placed)
+    return placed + (np.cos(angle) - 1) * r + np.sin(angle) * np.cross(direction, r)
+
+
+def relax_seated_hips(body, base, rest, hips, average, faces):
+    """Relax the seated fold in an upright frame and return it to the bind pose."""
+    # A second hip rotation at runtime compounds the volume loss of the seated
+    # scan. Smoothing only in bind space leaves a notch when the leg straightens.
+    y = rest[:, 1]
+    region = (y > 0.718) & (y < 0.986) & (np.abs(rest[:, 0]) < 0.22)
+    blend = np.clip(np.minimum((y - 0.718) / 0.069, (0.986 - y) / 0.082), 0, 1) * region
+    blend *= blend * (3 - 2 * blend)
+    weight = hips.max(1)
+    primary = hips.argmax(1)
+    upright = base.copy()
+    inverse = []
+    for column, side in enumerate((-1, 1)):
+        ids = np.flatnonzero((primary == column) & (weight > 0))
+        pivot, knee = body.legs[side][[0, 22], :3]
+        axis = unit(knee - pivot)
+        down = unit(np.array([-0.06 * side, -1.0, 0.08]))
+        rotation = Rotation.from_rotvec(unit(np.cross(axis, down)) * np.arccos(axis @ down)).as_matrix()
+        linear = np.eye(3) + (rotation - np.eye(3)) * weight[ids, None, None]
+        upright[ids] = pivot + np.einsum("nij,nj->ni", linear, base[ids] - pivot)
+        inverse.append((ids, np.linalg.inv(linear)))
+
+    neutral = upright.copy()
+    _, hip, depth = body.legs[1][0, :3]
+    axis_z = np.interp(y, [0.8, 0.88, 0.95, 1], [0, 0.01, 0.024, 0.036])
+    front = blend * np.clip((rest[:, 2] - 0.01) / 0.095, 0, 1)
+    neutral[:, 1] += 0.78 * front * (hip + 0.83 * (y - 0.875) - 0.019 - upright[:, 1])
+    neutral[:, 2] += 0.84 * front * (depth - 0.012 + 0.65 * (rest[:, 2] - axis_z) - upright[:, 2])
+    for _ in range(9):
+        neutral += (average @ neutral - neutral) * (0.52 * blend)[:, None]
+    correction = neutral - upright
+    shading = normals(neutral, faces)
+    # Three.js skins vertex normals with the same linear transform as positions.
+    # Recomputing all normals after bending would bake the crease back in.
+    for ids, matrix in inverse:
+        correction[ids] = np.einsum("nij,nj->ni", matrix, correction[ids])
+        shading[ids] = unit(np.einsum("nij,nj->ni", matrix, shading[ids]))
+    base += correction
+    n = normals(base, faces)
+    n[region] = unit(n[region] + 0.92 * blend[region, None] * (shading[region] - n[region]))
+    return n
+
+
+def fit_neckline(body, base, rest, average):
+    """Carry the fitted shirt over the trapezius to the base of the throat."""
+    x, y, z = rest.T
+    # The scan's neck opening is centred at z = 22 mm. Keeping the arm
+    # transform here leaves an open crescent below the chin.
+    across, depth = unit(np.column_stack((x, z - 0.022))).T
+    front = np.maximum(0, depth) ** 2
+    back = np.maximum(0, -depth) ** 2
+    drop = np.maximum(0, 1.466 - y)
+    # A level opening would hide the hollow above the sternum.
+    rise = 0.026 if body.female else 0.032
+    opening = body.neck - 0.007 - 0.006 * front
+    opening -= (0.007 if body.female else 0) * across**2
+    spread = 1 - np.exp(-drop / 0.021)
+    radius = opening + spread * (0.038 - 0.017 * back - 0.018 * front)
+    # The neck tilts independently of the seam, which follows the chest.
+    # Tuck the edge farther in on the narrower, more mobile female neck.
+    inset = 0.006 if body.crew else 0.013
+    radius -= (inset + (0.006 if body.female else 0) * across**2) * np.exp(-drop / 0.009)
+    radius += 0.005 * back * np.exp(-(((drop - 0.049) / 0.021) ** 2))
+    height = rise + 0.003 * back - (rise + 0.001) * front
+    height -= drop * (0.62 + 0.41 * back - 0.13 * front)
+    target = np.column_stack((radius * across, body.shoulder + height, body.center + radius * depth))
+    # Blend along the original loops, keeping the chest and armhole fixed.
+    slope = np.clip((0.113 - abs(x)) / 0.049, 0, 1)
+    amount = np.clip((y - 1.387) / 0.061, 0, 1) * (y < 1.468)
+    weight = slope**2 * (3 - 2 * slope) * amount**2 * (3 - 2 * amount)
+    base += (target - base) * weight[:, None]
+    # The shoulder fit recedes behind the throat. Ease the collar into the
+    # upper chest so its front edge does not stand proud in profile.
+    bridge = np.exp(-(((drop - 0.068) / 0.025) ** 2))
+    base[:, 2] += 0.008 * front * bridge * slope * (y < 1.468)
+    for _ in range(8):
+        base += (average @ base - base) * (0.52 * weight)[:, None]
+
+
+def relax_armholes(body, base, rest, turn, region, average, faces):
+    """Fair the armhole in a T pose, then carry only the correction back."""
+    # The underarm folds in the bind pose. Only smoothing that fold would
+    # leave a ledge when the three shoulder bones rotate apart.
+    work = base.copy()
+    inverse = []
+    active = (region > 0) | (average @ region > 0)
+    for side in (-1, 1):
+        ids = np.flatnonzero((side * rest[:, 0] > 0) & active)
+        start, end = body.arms[side][[8, 32], :3]
+        axis = unit(end - start)
+        lateral = unit(np.array([side, -0.03, -0.04]))
+        arc = unit(np.cross(axis, lateral)) * np.arccos(axis @ lateral)
+        upper = Rotation.from_rotvec(arc).as_matrix()
+        mid = Rotation.from_rotvec(0.43 * arc).as_matrix()
+        t = turn[ids, None, None] - 1
+        matrix = np.eye(3) + (mid - np.eye(3)) * np.clip(t / 0.43, 0, 1)
+        matrix += (upper - mid) * np.clip((t - 0.43) / 0.57, 0, 1)
+        work[ids] = start + np.einsum("nij,nj->ni", matrix, base[ids] - start)
+        inverse.append((ids, np.linalg.inv(matrix)))
+    reference = work.copy()
+    for _ in range(10):
+        work += (average @ work - work) * (0.42 * region)[:, None]
+    shading = normals(work, faces)
+    for ids, matrix in inverse:
+        base[ids] += np.einsum("nij,nj->ni", matrix, work[ids] - reference[ids])
+        shading[ids] = unit(np.einsum("nij,nj->ni", matrix, shading[ids]))
+    return shading
+
+
+def fit_shoulders(body, base, binding, blend, skin):
+    # The jacket cutting plane passes through the deltoid. Keep the original
+    # shoulder caps up to the base of the neck on the undershirt alone.
+    rest, faces, average, names, joints, weights = template(1.468)
+    x, y, _ = rest.T
+    part, along = binding.T
+    sleeve = np.abs(part) == 1
+    wristward = np.clip(((0.285 if body.crew else 0.375) - along) / 0.136, 0, 1)
+    high = np.clip((base[:, 1] - body.shoulder + 0.196) / 0.182, 0, 1)
+    region = np.where(sleeve, wristward, high) * (y > 1.16)
+    region[y >= 1.42] = 1
+    seam = skin | (average @ skin > 0)
+    region[seam] = 0
+    region *= region * (3 - 2 * region)
+    strength = weights[[names.index("left_arm"), names.index("right_arm")]].sum(0).astype(float)
+    support = weights[[names.index("left_shoulder"), names.index("right_shoulder")]].sum(0) + strength
+    for _ in range(7):
+        strength += 0.48 * (average @ strength - strength)
+        support += 0.48 * (average @ support - support)
+        region += 0.42 * (average @ region - region)
+        region[seam] = 0
+    chest = np.clip((base[:, 1] - body.shoulder + 0.192) / 0.099, 0, 1)
+    region *= chest * chest * (3 - 2 * chest)
+    region[y >= 1.42] = 1
+    region[region < 0.001] = 0
+    for side, name in [(-1, "right"), (1, "left")]:
+        ids = np.flatnonzero((side * x >= 0) & (region > 0))
+        shoulder, elbow = joints[[names.index(name + "_arm"), names.index(name + "_elbow")]]
+        start, end = body.arms[side][[8, 32], :3]
+        source, target = unit(elbow - shoulder), unit(end - start)
+        turn = unit(np.cross(source, target)) * np.arccos(source @ target)
+        offset = rest[ids] - shoulder
+        offset[:, 0] *= start[0] / shoulder[0] - 0.1 * strength[ids]
+        offset[:, 1] *= 0.69
+        offset[:, 2] *= 0.71 if body.female else 0.77
+        offset[:, 2] -= (0.026 if body.crew else 0.031) * (1 - strength[ids])
+        cap = start + Rotation.from_rotvec(turn * strength[ids, None]).apply(offset)
+        high_arm = np.exp(-(((y[ids] - 1.408) / 0.052) ** 2 + ((abs(x[ids]) - 0.21) / 0.036) ** 2))
+        cap[:, 1] += 0.006 * high_arm
+        base[ids] += (cap - base[ids]) * region[ids, None]
+    for _ in range(8):
+        base += (average @ base - base) * (0.45 * region)[:, None]
+    fit_neckline(body, base, rest, average)
+    # UV1 remains categorical for collisions. The negative half of UV0.x
+    # carries arm rotation independently of the seated leg weights.
+    arc = np.clip((along - 0.14) / 0.175, 0, 1)
+    previous = np.where(sleeve, 0.43 + 0.57 * arc * arc * (3 - 2 * arc), 0)
+    lift = np.clip((support - 0.02) / 0.95, 0, 1)
+    turn = lift * lift * (3 - 2 * lift) + strength
+    reach = np.clip((0.4 - along) / 0.11, 0, 1)
+    turn = np.where(sleeve, (1 + previous) * (1 - reach) + turn * reach, turn)
+    turn[seam] = np.where(sleeve[seam], 1 + previous[seam], 0)
+    for _ in range(9):
+        turn += (average @ turn - turn) * 0.47 * (~seam)
+    arm = (region > 0.001) & (turn > 0.001)
+    blend[arm, 0] = -turn[arm].clip(0, 2)
+    outer = np.clip((abs(x) - 0.085) / 0.052, 0, 1)
+    transition = np.clip((y - 1.23) / 0.05, 0, 1) * outer
+    motion = np.where(arm, turn, np.where(sleeve, 1 + previous, 0))
+    amount = region**0.6 * transition
+    shading = relax_armholes(body, base, rest, motion, amount, average, faces)
+    return faces, shading, amount
+
+
+def fit_presenter_trunk(body, base, trunk, blend, shading, faces):
+    """Balance the fitting layer between the blouse panels and inside the waistband."""
+    # The drafting stations, unlike the inset limb pivots, span the full
+    # torso. The front of the blouse peaks below the armhole in the film.
+    # These offsets fit the covered surface, not measurements of bare skin.
+    # Columns: height fraction, half-width at the waist, front and back
+    # displacement in mm. Both depth offsets point towards the front.
+    stations = np.array(
+        [
+            [0.10, 0, 0, 0],
+            [0.13, 0, 0, 0],
+            [0.225, 3, 6, 2],
+            [0.34, -2.5, 11, 10],
+            [0.445, 0, 13, 11],
+            [0.56, 3, 14, 10],
+            [0.67, 4, 13, 7],
+            [0.72, 2, 12, 5],
+            [0.80, 0, 3, 1],
+            [0.88, 0, 0, 0],
+            [0.90, 0, 0, 0],
+        ]
+    )
+    height = (base[:, 1] - body.hip) / (body.shoulder - body.hip)
+    # The armhole carries a negative shoulder weight on both sides of the
+    # seam. A hard cut at the sleeve label leaves a ledge when the arm lifts.
+    ids = trunk & (height > 0.13) & (height < 0.88) & (blend[:, 0] > -0.8)
+    profile = PchipInterpolator(stations[:, 0], stations[:, 1:])
+    width, front, back = profile(height[ids]).T
+    x, y, z = base[ids].T
+    center = body.form(y)[:, 1]
+    t = np.clip((z - center + 0.060) / 0.120, 0, 1)
+    shift = back + (front - back) * t * t * (3 - 2 * t)
+    # Bring the chest forward more than the side seam so that the
+    # armpit can unfold without stretching the last few triangles.
+    side = np.clip((np.abs(x) - 0.065) / 0.075, 0, 1)
+    upper = np.clip((height[ids] - 0.55) / 0.17, 0, 1)
+    shift *= 1 - 0.7 * side**2 * (3 - 2 * side) * upper**2 * (3 - 2 * upper)
+    weight = np.clip((0.8 + blend[ids, 0]) / 0.69, 0, 1)
+    amount = 0.001 * weight * weight * (3 - 2 * weight)
+    # Replacing all normals would undo the upright hip and raised-arm
+    # corrections. Carry only the local change in the surface slope.
+    before = normals(base, faces)
+    base[ids, 0] += amount * width * (x / 0.116)
+    base[ids, 2] += amount * shift
+    delta = normals(base, faces) - before
+    shading[ids] = unit(shading[ids] + delta[ids])
+
+
+def fit_base_layer(body, posed, rest, weights, names, average, binding, skin):
+    """Keep the shared hand edges and the tailoring form at their original positions."""
+    base = posed.copy()
+    y = rest[:, 1]
+    trunk = binding[:, 0] == 0
+    # Fit front and back independently inside the measured clothing envelope.
+    # Applying a single scale to the scan would give all three people the same profile.
+    levels = [0.10, 0.23, 0.36, 0.52, 0.69, 0.80, 0.92]
+    profiles = {
+        "AnchorM": ([0, 6, 13, 11, 7, 4, 0], [0, 4, 5, 5, 7, 4, 0]),
+        "AnchorF": ([0, 1, -3, -2, 5, 3, 0], [0, 2, -1, -1, 1, 0, 0]),
+        "AD": ([0, 2, 2, 1, 3, 0, 0], [0, 1, 1, 2, 1, 0, 0]),
+    }
+    hip = body.legs[1][0, 1]
+    height = (posed[:, 1] - hip) / (body.arms[1][8, 1] - hip)
+    x, z, rx, _ = body.form(np.clip(posed[:, 1], body.hip, body.shoulder)).T
+    curve = PchipInterpolator(levels, np.array(profiles[body.role]).T)
+    profiles_mm = curve(np.clip(height, levels[0], levels[-1]))
+    depth = posed[:, 2] - z
+    profile = np.where(depth > 0, profiles_mm[:, 0], profiles_mm[:, 1])
+    side = np.minimum(1, np.abs((posed[:, 0] - x) / rx))
+    shift = profile * np.clip(depth / 0.075, -1, 1) * (1 - side**2)
+    base[trunk, 2] += 0.001 * shift[trunk]
+
+    # Preserve the original hip influence over the pelvis. The leg classification
+    # in UV1 is shared with the collision solver and must remain discrete.
+    hips = weights[[names.index("right_leg"), names.index("left_leg")]].T.copy()
+    for _ in range(3):
+        hips += 0.45 * (average @ hips - hips)
+    pelvic = (y > 0.68) & (y < 1.01) & (np.abs(rest[:, 0]) < 0.22)
+    hips[~pelvic] = 0
+    # Smooth both sides of the hip crease without changing the trouser cutting surface.
+    amount = np.clip(np.minimum((y - 0.68) / 0.085, (1.01 - y) / 0.09), 0, 1) * pelvic
+    for _ in range(6):
+        base += (average @ base - base) * (0.46 * amount)[:, None]
+    faces, shoulder_normals, amount = fit_shoulders(body, base, binding, hips, skin)
+    shading = normals(base, faces) if body.crew else relax_seated_hips(body, base, rest, hips, average, faces)
+    # Normals on both sides of the armpit point into the fold at rest. They
+    # cannot open with the arm unless they also follow the extended surface.
+    mask = amount > 0
+    weight = np.minimum(0.95, 2.65 * amount[mask, None])
+    shading[mask] = unit(shading[mask] + weight * (shoulder_normals[mask] - shading[mask]))
+    if body.female:
+        fit_presenter_trunk(body, base, trunk, hips, shading, faces)
+    return base, hips, shading, faces[~skin[faces].any(1)]
+
+
+def fit_pump_leg(body, posed, binding, side, foot):
+    """Follow the measured lateral and sagittal calf profiles into the instep."""
+    mask = (binding[:, 0] == 2 * side) & (posed[:, 1] < body.origin[1] + 0.429)
+    origin = np.array([foot[0], body.origin[1], foot[2]])
+    local = 1000 * (posed[mask] - origin)
+    x, y, z = local.T
+    x *= side
+    # GNM starts with a bare foot on the floor. Tilt the sole inside
+    # the last, allowing the instep to rise through the pump opening.
+    # At each longitudinal station in mm, fit the insole height, height scale,
+    # depth in the shoe, scan centre line and width scale.
+    last = PchipInterpolator(
+        [-45, -20, 0, 30, 50, 70, 90, 110, 140, 165],
+        [
+            [67, 0.65, -53, -1, 1],
+            [66, 0.68, -25, 0, 1.13],
+            [58, 0.71, 0, 1, 1.04],
+            [45, 0.76, 29, 7, 0.93],
+            [29, 0.81, 49, 11, 0.91],
+            [19, 0.788, 70, 14, 0.915],
+            [11, 0.74, 88, 15, 0.94],
+            [10, 0.68, 102, 19, 0.90],
+            [10, 0.64, 120, 22, 0.78],
+            [10, 0.55, 130, 23, 0.65],
+        ],
+    )
+    floor, scale, length, center, width = last(np.clip(z, -45, 165)).T
+    # Keep the ball, instep and heel in a single surface.
+    lifted = floor + scale * (y - 8)
+    delta = lifted - y
+    sole = np.clip((y - 52) / 36, 0, 1)
+    # Ease the heel lift into the Achilles tendon without a horizontal crease.
+    rounding = np.maximum(0, 9 - abs(delta)) ** 2 / 36
+    y += delta + sole * (np.maximum(0, -delta) + rounding)
+    # Height, width gain, outward offset, depth gain, depth axis and
+    # posterior offset in mm. The Achilles and the knee remain fixed.
+    calf = PchipInterpolator(
+        [100, 124, 146, 177, 221, 275, 330, 370, 405, 429],
+        [
+            [1.19, 4, 1.12, -4, 0],
+            [1.20, 4, 1.13, -7, 0],
+            [1.17, 5, 1.13, -10, 0],
+            [1.14, 7.5, 1.18, -16, 0],
+            [1.09, 9, 1.22, -19, 4],
+            [1.11, 8, 1.2, -25, 10],
+            [1.17, 11, 1.29, -31, 14],
+            [1.19, 13, 1.3, -32, 14],
+            [1.14, 9, 1.17, -32, 10],
+            [1, 0, 1, -32, 0],
+        ],
+    )
+    wide, shift, deep, axis, offset = calf(np.maximum(100, y)).T
+    ankle = np.clip((y - 75) / 85, 0, 1)
+    ankle = ankle**2 * (3 - 2 * ankle)
+    x[:] = (1 - ankle) * (x - center) * width + ankle * (x * wide + shift)
+    z[:] = (1 - ankle) * length + ankle * ((z - axis) * deep + axis - offset)
+    instep = np.clip((y + 0.57 * z - 64) / 20, 0, 1) * np.exp(-(((z - 56) / 32) ** 2))
+    x += (1 - ankle) * instep * (5.5 + 0.04 * x)
+    # The lateral malleolus sits lower and farther back than the medial.
+    outer = np.clip(x / 24, -1, 1)
+    x += 2.4 * outer * np.exp(-(((y - 133 + 6 * outer) / 16) ** 2 + ((z + 12 + 6 * outer) / 17) ** 2))
+    x *= side
+    posed[mask] = local * 0.001 + origin
+
+
+def fit_figure(body):
+    rest, faces, average, names, joints, weights = template()
+    y = rest[:, 1]
+    h = np.interp(
+        y,
+        [0, 0.897, 1.38, 1.42],
+        [body.hip - 0.88, body.hip + 0.012, body.shoulder - 0.008, body.shoulder + 0.002],
+    )
+    x, z, rx, rz = body.form(np.clip(h, body.hip, body.shoulder + 0.023)).T
+    # Smooth the GNM measurements under a fitted undershirt.
+    axis = np.interp(
+        y,
+        [0.8, 0.88, 0.95, 1, 1.07, 1.14, 1.21, 1.28, 1.34, 1.39],
+        [0, 0.01, 0.024, 0.036, 0.054, 0.048, 0.039, 0.029, 0.01, 0],
+    )
+    px = rest[:, 0] * (0.711 if body.female else 0.751)
+    pz = (rest[:, 2] - axis) * 0.645
+    distance = np.hypot(px / (rx - 0.007), pz / (rz - 0.007))
+    scale = 1 / np.maximum(1, distance)
+    trunk = np.stack([x + px * scale, h, z + pz * scale], axis=1)
+    posed = trunk.copy()
+    binding = np.zeros((len(y), 2))
+    skin = np.zeros(len(y), dtype=bool)
+    fingers = np.zeros_like(binding)
+    shading = np.zeros_like(binding)
+    lower = np.zeros(len(y), dtype=bool)
+    relax = np.zeros_like(y)
+    for side, prefix in [(-1, "right"), (1, "left")]:
+        arm = names.index(prefix + "_arm")
+        elbow = names.index(prefix + "_elbow")
+        wrist = names.index(prefix + "_hand")
+        leg = names.index(prefix + "_leg")
+        knee = names.index(prefix + "_knee")
+        ankle = names.index(prefix + "_foot")
+        toe = names.index(prefix + "_toe_base")
+        # Rotating both segments about the same positioned joint keeps the
+        # original vertex neighbours and joint weights across a bent limb.
+        sections = body.arms[side]
+        pivots = sections[[8, 32, 56], :3]
+        upper, s = align(rest, joints[[arm, elbow]], pivots[:2], 0.78)
+        lower_arm, t = align(rest, joints[[elbow, wrist]], pivots[1:], 0.84 if body.crew else 0.72)
+        lower_arm = roll_forearm(lower_arm, t, pivots[1:], body.hands[side])
+        w1 = weights[arm]
+        w2 = weights[elbow] + weights[wrist : wrist + 21].sum(0)
+        weight = w1 + w2
+        placed = (upper * w1[:, None] + lower_arm * w2[:, None]) / np.maximum(weight[:, None], 1e-8)
+        progress = ((8 + 24 * s) * w1 + (32 + 24 * t) * w2) / (56 * np.maximum(weight, 1e-8))
+        progress = progress.clip(0, 1)
+        # Preserve volume where the two bone rotations oppose each other.
+        # Plain linear blending collapses the inner elbow holding the board.
+        radius = (
+            np.linalg.norm(upper - pivots[1], axis=1) * w1 + np.linalg.norm(lower_arm - pivots[1], axis=1) * w2
+        )
+        radius /= np.maximum(weight, 1e-8)
+        offset = placed - pivots[1]
+        shrink = np.maximum(0, radius - np.linalg.norm(offset, axis=1))
+        placed += unit(offset) * np.minimum(shrink, 0.012)[:, None]
+        # Constrain the covered part of the arm to the same sections used
+        # when cutting the sleeves. Preserve the elbow and wrist outside.
+        _, index = cKDTree(sections[:, :3]).query(placed)
+        axis_points = sections[index, :3]
+        radial = placed - axis_points
+        limit = sections[index, 3] - 0.006
+        limit -= 0.011 * np.clip((0.29 - progress) / 0.17, 0, 1)
+        compression = np.minimum(1, limit / np.maximum(np.linalg.norm(radial, axis=1), 1e-8))
+        covered = progress < (0.392 if body.crew else 0.98)
+        inside = axis_points + radial * compression[:, None]
+        placed[covered] = inside[covered]
+        over = np.maximum(0, placed[:, 1] - body.shoulder + 0.027)
+        placed[:, 1] -= over * np.clip((0.25 - progress) / 0.1, 0, 1)
+        posed += (placed - trunk) * weight[:, None]
+        attached = weight > 0.3
+        binding[attached, 0] = side
+        binding[attached, 1] = progress[attached]
+        relax[attached] = 0.63 if body.crew else 0.32
+        if body.crew:
+            skin |= attached & (progress > 0.28)
+        else:
+            # The gathered cuff slides up to 63 mm from the wrist on a raised arm.
+            # Cutting at the jacket cuff would expose the hidden sleeve lining.
+            skin |= attached & (progress > (0.84 if body.female else 0.92))
+        fingers[attached, 1] = progress[attached]
+        ids, target, mask, phalanges, _, blend, _, _ = body.hands[side]
+        posed[ids] += (target - posed[ids]) * (blend * blend * (3 - 2 * blend))[:, None]
+        shading[ids] = mask
+        anchored = blend > 0.78
+        fingers[ids[anchored]] = phalanges[anchored]
+        relax[ids] *= 1 - blend
+        skin[ids[blend > 0.39]] = True
+
+        path = body.legs[side]
+        bend = 18 if body.crew else 22
+        hip, hinge, foot = path[[0, bend, 36], :3]
+        thigh, s = align(rest, joints[[leg, knee]], (hip, hinge), 0.78 if body.female else 0.82)
+        calf, t = align(rest, joints[[knee, ankle]], (hinge, foot), 0.737 if body.female else 0.81)
+        shoe = (rest - joints[ankle]) * [0.75, 0.94, 0.8] + foot
+        foot_weights = weights[ankle] + weights[toe]
+        for target, w in ((thigh, weights[leg]), (calf, weights[knee]), (shoe, foot_weights)):
+            posed += (target - trunk) * w[:, None]
+        is_leg = weights[leg] + weights[knee] + foot_weights > 0.22
+        along = np.where(s < 0.94, s * bend, (bend + (36 - bend) * t)) / 36
+        binding[is_leg, 0] = 2 * side
+        binding[is_leg, 1] = along[is_leg].clip(0, 1)
+        relax[is_leg] = 0.32
+        lower |= is_leg
+    for _ in range(5):
+        posed += (average @ posed - posed) * relax[:, None]
+    # The bare scan spreads at the ball of the foot. Fit that part to the
+    # actual last and account for the height of the heel under the calcaneus.
+    for side in [-1, 1]:
+        foot = body.legs[side][-1, :3]
+        if body.female:
+            fit_pump_leg(body, posed, binding, side, foot)
+            continue
+        mask = (binding[:, 0] == 2 * side) & (y < 0.166)
+        local = posed[mask] - foot
+        x, z = local[:, 0], local[:, 2]
+        alpha = np.clip((0.153 - y[mask]) / 0.065, 0, 1)
+        toe = np.clip((z + 0.024) / 0.115, 0, 1)
+        x -= alpha * side * (0.004 + 0.019 * toe)
+        x *= 1 - 0.14 * alpha
+        limit = 0.032
+        x[:] = x * (1 - alpha) + alpha * np.clip(x, -limit, limit)
+        if not body.crew:
+            base = 0.027
+            floor = body.origin[1] + base * (1 - toe) + 0.014 * toe
+            top = body.origin[1] + 0.10 - 0.056 * toe
+            fit = np.clip((z - 0.018) / 0.063, 0, 1)
+            surface = local[:, 1] + foot[1]
+            height = floor + 0.55 * np.maximum(0, surface - body.origin[1] - 0.008)
+            height = np.minimum(height, top + 0.064 * (1 - fit))
+            local[:, 1] += (height - surface) * alpha
+        posed[mask] = local + foot
+    # The neutral shoulder is raised for the A pose. Lower the deltoid when
+    # the upper arm hangs down, before fitting the set-in sleeve.
+    shoulder = np.exp(-(((np.abs(posed[:, 0]) - 0.126) / 0.035) ** 2))
+    top = np.clip((posed[:, 1] - body.shoulder + 0.08) / 0.055, 0, 1)
+    posed[:, 1] -= 0.022 * shoulder * top
+    exposed = skin[faces].any(1)
+    # Material seams share the exact same rest position and bone weights.
+    boundary = np.intersect1d(faces[exposed], faces[~exposed])
+    fingers[boundary, 0] = 0
+    fingers[boundary, 1] = binding[boundary, 1]
+    n = normals(posed, faces)
+    base, blend, layer_normals, inner = fit_base_layer(
+        body, posed, rest, weights, names, average, binding, skin
+    )
+    body.mesh.add(base, inner, "BaseLayer", uv=blend, extra=binding, normal=layer_normals)
+    body.mesh.add(posed, faces[exposed], "Skin", shading, fingers, normal=n)
+
+    if body.female:
+        return None
+
+    # Start from the connected hip and leg topology, including the crotch.
+    # Cut only the waistband and two hems, in the neutral pose.
+    outside = ((y < 0.969) & (y > 0.118)) & (lower | (np.abs(rest[:, 0]) < 0.22))
+    panel = faces[outside[faces].all(1)]
+    smooth = posed.copy()
+    for _ in range(7):
+        smooth += 0.5 * (average @ smooth - smooth)
+    normal = normals(smooth, faces)
+    allowance = np.interp(y, [0.118, 0.24, 0.44, 0.65, 0.9], [0.028, 0.021, 0.016, 0.016, 0.011])
+    # Diagonal compression folds above the shoe, behind the knee, and at the
+    # lap. Vary their pitch around the circumference of each trouser leg.
+    x, z = rest[:, 0], rest[:, 2]
+    knee = np.exp(-(((y - 0.46) / 0.089) ** 2))
+    cuff = np.exp(-(((y - 0.179) / 0.054) ** 2))
+    lap = np.exp(-(((y - 0.787) / 0.068) ** 2))
+    folds = (
+        0.0035 * np.sin(103 * y + 34 * x + 1.4 * np.sin(39 * z)) + 0.0022 * np.sin(157 * y - 38 * x)
+    ) * knee
+    folds += 0.0014 * np.cos(135 * y + 31 * z + 0.9 * np.sin(39 * x)) * cuff
+    folds += 0.0037 * np.sin(122 * y - 68 * np.abs(x) + 19 * z) * lap
+    # The pressed crease is cut after refining the fabric below.
+    garment = smooth + (allowance + folds)[:, None] * normal
+    # Never flute an inward fold through the fitting form.
+    gap = np.sum((garment - posed) * n, axis=1)
+    garment += np.maximum(0.004 - gap, 0)[:, None] * n
+    # Trim the two open loops of the trousers on the same cutting plane.
+    edges = np.stack([panel, np.roll(panel, -1, axis=1)], axis=2).reshape(-1, 2)
+    edges, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+    boundary = np.unique(edges[counts == 1])
+    for side in [-1, 1]:
+        hem = boundary[(y[boundary] < 0.2) & (binding[boundary, 0] == 2 * side)]
+        ankle = body.legs[side][-1, :3]
+        near = (binding[:, 0] == side * 2) & (y < 0.22) & (y >= 0.118)
+        bias = np.clip((0.21 - y[near]) / 0.07, 0, 1)
+        radius = garment[near][:, [0, 2]] - ankle[[0, 2]]
+        offset = unit(radius) * [0.053 if body.female else 0.059, 0.063]
+        garment[near, 0] += bias * (offset[:, 0] - radius[:, 0])
+        garment[near, 2] += bias * (offset[:, 1] - radius[:, 1])
+        cut = body.origin[1] + (0.13 if body.female else 0.102)
+        garment[near, 1] = np.maximum(garment[near, 1], cut + 0.005 + 0.054 * (garment[near, 2] - ankle[2]))
+        garment[hem, 1] = cut + 0.054 * (garment[hem, 2] - ankle[2])
+    return trouser_pattern(body, rest, garment, panel, binding)
+
+
+def trouser_pattern(body, rest, garment, panel, binding):
+    # A single midpoint for both edges of every neighbouring pair preserves
+    # the connected crotch and leg loops. Bone ownership is categorical.
+    ids, faces = np.unique(panel, return_inverse=True)
+    f = faces.reshape(-1, 3)
+    pairs = np.stack((f, np.roll(f, -1, axis=1)), axis=-1)
+    edges, inverse = np.unique(np.sort(pairs.reshape(-1, 2), axis=1), axis=0, return_inverse=True)
+    a, b, c = f.T
+    p, q, r = inverse.reshape(-1, 3).T + len(ids)
+    panel = np.stack([[a, p, r], [b, q, p], [c, r, q], [p, q, r]], axis=0).transpose(0, 2, 1).reshape(-1, 3)
+
+    def refine(values):
+        source = values[ids]
+        return np.concatenate([source, source[edges].mean(axis=1)])
+
+    tags = refine(binding)
+    ownership = binding[ids[edges], 0]
+    tags[len(ids) :, 0] = np.where(ownership[:, 0] == ownership[:, 1], ownership[:, 0], 0)
+    base = refine(garment)
+    sewn = np.stack([panel, np.roll(panel, 1, axis=1)], axis=2).reshape(-1, 2)
+    graph = coo_matrix((np.ones(len(sewn)), sewn.T), shape=(len(base), len(base))).tocsr()
+    graph = graph + graph.T
+    average = diags(1 / graph.sum(1).A1) @ graph
+    x, y, z = refine(rest).T
+    # GNM's A-pose places the ankles farther apart than the fitted pose.
+    # Measure grain and press lines before bending the knee, in that same frame.
+    h = [0.118, 0.22, 0.33, 0.465, 0.58, 0.71, 0.8, 0.94]
+    mid_x = np.interp(y, h, [0.17, 0.162, 0.153, 0.131, 0.117, 0.108, 0.099, 0.094])
+    mid_z = np.interp(y, h, [-0.049, -0.049, -0.044, -0.009, 0.009, 0.017, 0.012, 0.014])
+    grain = unit(np.stack([x - np.sign(x) * mid_x, z - mid_z], axis=1))
+    angle = np.arctan2(grain[:, 0], grain[:, 1])
+    length = np.maximum(0, y - 0.118) * (0.90 if body.female else 0.99)
+    cloth = np.column_stack([grain, np.full(len(y), 3), length])
+    air = np.column_stack([np.mod(angle / (2 * np.pi), 1), np.clip(1 - length / 0.34, 0, 1)])
+    strength = np.clip((y - 0.123) / 0.029, 0, 1) * np.clip((0.836 - y) / 0.09, 0, 1)
+    for _ in range(4):
+        base += 0.42 * strength[:, None] * (average @ base - base)
+    direction = normals(base, panel)
+    crease = np.exp(-np.abs(grain[:, 0]) * 6.8)
+    # Light pressure across the kneecap flattens the crease locally.
+    bend = np.exp(-(((y - 0.467) / 0.063) ** 2))
+    pressed = (0.0012 if body.crew else 0.0051) * crease * (1 - 0.71 * bend)
+    hem = np.exp(-(((y - 0.195) / 0.052) ** 2))
+    buckle = 0.0018 * hem * np.sin(y * 129 + 1.9 * grain[:, 0] + 2.5 * grain[:, 1] + 0.68 * np.sign(x))
+    buckle += 0.0016 * np.exp(-(((y - 0.396) / 0.053) ** 2)) * np.sin(141 * y + 2.6 * grain[:, 0])
+    easing = 0.004 * np.exp(-(((y - 0.25) / 0.12) ** 2))
+    base += direction * ((easing + pressed + buckle) * strength)[:, None]
+    return base, panel, tags, cloth, air

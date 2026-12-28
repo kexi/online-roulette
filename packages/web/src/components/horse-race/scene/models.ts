@@ -41,6 +41,7 @@ export const loadModel = (file: string): Promise<GLTF> => {
 
 export interface ModelPart {
   geometry: THREE.BufferGeometry;
+  morphTargetDictionary?: Record<string, number>;
   /** Blender 側で付けたマテリアル名（シーン側でこの名前を見て独自のマテリアルに差し替える） */
   materialName: string;
   /** Blender 側で付けたベースカラー（差し替えたマテリアルの色に使う） */
@@ -73,6 +74,7 @@ export const takeNode = (gltf: GLTF, nodeName: string): ModelNode | null => {
       | undefined;
     parts.push({
       geometry,
+      morphTargetDictionary: object.morphTargetDictionary,
       materialName: material?.name ?? "",
       color: material?.color?.clone() ?? new THREE.Color("#ffffff"),
     });

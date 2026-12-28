@@ -1,0 +1,138 @@
+import * as THREE from "three";
+import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { takeNode } from "./models";
+import type { Person, PersonMaterial } from "./newsHead";
+
+export interface CastAssets {
+  human: GLTF;
+  wardrobe: GLTF;
+  equipment: GLTF;
+}
+
+const garments = {
+  AnchorM: ["Shirt", "Jacket", "Tie", "Bottoms"],
+  AnchorF: ["StudioTop", "Blouse", "Jacket", "Bottoms"],
+  AD: ["Polo", "Bottoms"],
+};
+
+export function dressBody(files: CastAssets, person: Person, body: THREE.Group, material: PersonMaterial) {
+  const add = (file: GLTF, name: string, layer: string) => {
+    const node = takeNode(file, `${person}_${name}`);
+    if (!node) throw new Error(`Missing ${person}_${name}`);
+    for (const part of node.parts) {
+      const cable = name === "Radio" && part.materialName === "Headset";
+      const articulated =
+        cable ||
+        [
+          "BaseLayer",
+          "Shirt",
+          "Blouse",
+          "StudioBlouse",
+          "Tie",
+          "JacketF",
+          "SuitM",
+          "StaffShirt",
+          "Skin",
+          "SleeveM",
+          "SleeveF",
+          "ShirtSleeve",
+          "BlouseSleeve",
+          "StaffSleeve",
+          "Trousers",
+          "Skirt",
+          "StaffPants",
+          "Shoes",
+          "Welt",
+          "Lace",
+          "Outsole",
+          "Hosiery",
+          "Sneakers",
+          "Rubber",
+        ].includes(part.materialName);
+      const MeshType = articulated ? THREE.SkinnedMesh : THREE.Mesh;
+      const mesh = new MeshType(part.geometry, material(part));
+      mesh.name = part.materialName;
+      mesh.userData = { layer, garment: name, person };
+      // 上着の裏に隠れる長袖は試着画面で上着を外したときだけ描画する。
+      mesh.userData.underJacket = mesh.name === "ShirtSleeve" || mesh.name === "BlouseSleeve";
+      const alternate = person === "AnchorF" && ["Jacket", "Blouse"].includes(name);
+      mesh.visible = !mesh.userData.underJacket && !alternate;
+      if (mesh.name === "BaseLayer") {
+        // 両キャスターの腰から上腿は着衣時に常に隠れる。骨盤の曲げで布を
+        // 突き抜けるため、脇と同様に描画だけ省き、衝突判定と試着用に全て残す。
+        const geometry = mesh.geometry;
+        const part = geometry.getAttribute("uv1");
+        const rest = geometry.getAttribute("position");
+        const waist = person === "AD" ? 0.88 : 0.55;
+        const indices = geometry.index!.array;
+        const covered: number[] = [],
+          exposed: number[] = [];
+        for (let i = 0; i < indices.length; i += 3) {
+          const triangle = [indices[i], indices[i + 1], indices[i + 2]];
+          const underarm = triangle.some(j => Math.abs(part.getX(j)) < 2 && rest.getY(j) > waist);
+          const underBottoms =
+            person !== "AD" && triangle.every(j => Math.abs(part.getX(j)) !== 2 || part.getY(j) < 0.602);
+          (underarm || underBottoms ? covered : exposed).push(...triangle);
+        }
+        geometry.setIndex(exposed.concat(covered));
+        mesh.userData.dressed = exposed.length;
+        geometry.setDrawRange(0, exposed.length);
+      }
+      mesh.castShadow = mesh.receiveShadow = true;
+      body.add(mesh);
+    }
+    return node.origin;
+  };
+  const origin = add(files.human, "Body", "body");
+  for (const garment of garments[person]) add(files.wardrobe, garment, "clothes");
+  if (person === "AD") {
+    add(files.equipment, "Pass", "equipment");
+    add(files.equipment, "Radio", "equipment");
+  } else {
+    add(files.equipment, "Microphone", "mic");
+  }
+  return origin;
+}
+
+// クリップとカプセルを別々に布と変形させると、金具が曲がる。
+// 留め具の最寄りの布の頂点に機材一式を固定する。
+export function pinToLapel(body: THREE.Group) {
+  const mic = body.children.filter(object => object.userData.layer === "mic") as THREE.Mesh[];
+  const lapel = body.children.find(object => object.name === "SuitM" || object.name === "JacketF") as THREE.Mesh;
+  const { restPosition, position } = lapel.geometry.attributes;
+  const point = new THREE.Vector3();
+  const clip = new THREE.Box3()
+    .setFromBufferAttribute(mic[0].geometry.getAttribute("position") as THREE.BufferAttribute)
+    .getCenter(new THREE.Vector3());
+  let index = 0,
+    nearest = Infinity;
+  for (let i = 0; i < restPosition.count; i++) {
+    const distance = point.fromBufferAttribute(restPosition, i).distanceToSquared(clip);
+    if (distance >= nearest) continue;
+    nearest = distance;
+    index = i;
+  }
+  const initial = point.fromBufferAttribute(restPosition, index).clone();
+  const blouse = body.children.find(object => object.name === "StudioBlouse") as THREE.Mesh | undefined;
+  let fabricIndex = 0;
+  if (blouse) {
+    const cloth = blouse.geometry.attributes.restPosition;
+    const panel = blouse.geometry.attributes._cloth;
+    let closest = Infinity;
+    for (let i = 0; i < cloth.count; i++) {
+      const sleeve = panel.getY(i) !== 0;
+      if (sleeve) continue;
+      point.fromBufferAttribute(cloth, i);
+      const d = (point.x - initial.x) ** 2 + (point.y - initial.y) ** 2;
+      const front = point.z > 0 && d < closest;
+      if (!front) continue;
+      closest = d;
+      fabricIndex = i;
+    }
+  }
+  return () => {
+    if (blouse?.visible) point.fromBufferAttribute(blouse.geometry.attributes.position, fabricIndex).sub(initial);
+    else point.fromBufferAttribute(position, index).sub(initial);
+    for (const mesh of mic) mesh.position.copy(point);
+  };
+}

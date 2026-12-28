@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { NewsWall } from "../../../utils/raceNews";
-import type { CueCardText } from "./newsCrew";
+import type { CueCardText } from "./newsCueCard";
 
 // ニューススタジオの画面に映すもの。背後の大型 LED ビジョンは番組のロゴ・ゴールの瞬間の写真・レース結果の表を切り替え、
 // 左右の縦長モニターと床の返しモニターは番組の画面を映す。背景の絵柄（newsGraphicsTextures.ts）の上に文字と写真を重ねて描く。
@@ -31,14 +31,15 @@ export interface NewsWallInfo {
   resultTitle: string;
   corner: string;
   rows: NewsResultRow[];
-  /** 番組の残り時間（秒）から、AD のカンペに書くこと（翻訳済み）を決める */
+  /** 通常放送でカンペを掲げる出演者。省略時は従来どおり AD。 */
+  cueCardHolder?: "main" | "sub" | "AD";
+  /** 番組の残り時間（秒）からカンペの内容（翻訳済み）を決める。 */
   cueCard: (remainingSeconds: number) => CueCardText;
 }
 
 /** 背景の絵柄（agy が描いたテクスチャの画像） */
 export interface NewsScreenArt {
   wall: CanvasImageSource;
-  director: CanvasImageSource;
   logo: CanvasImageSource;
   side: CanvasImageSource;
   floor: CanvasImageSource;
@@ -93,8 +94,7 @@ export class NewsScreens {
   readonly logo: THREE.CanvasTexture;
   private readonly wallCtx: CanvasRenderingContext2D;
   private info: NewsWallInfo | null = null;
-  private lastCue = "";
-  private mode: NewsWall | "backdrop" | "cue" = "logo";
+  private mode: NewsWall | "backdrop" = "logo";
 
   constructor(private readonly art: NewsScreenArt) {
     const wall = createCanvas(WALL_WIDTH, WALL_HEIGHT);
@@ -121,30 +121,10 @@ export class NewsScreens {
     this.draw();
   }
 
-  setMode(mode: NewsWall | "backdrop" | "cue") {
+  setMode(mode: NewsWall | "backdrop") {
     if (mode === this.mode) return;
     this.mode = mode;
-    this.lastCue = "";
     this.draw();
-  }
-
-  setCueCard(card: CueCardText) {
-    if (this.mode !== "cue") return;
-    const key = card.lines.join("\n") + "|" + card.accent.join(",");
-    if (key === this.lastCue) return;
-    this.lastCue = key;
-    const ctx = this.wallCtx;
-    ctx.drawImage(this.art.director, 0, 0, WALL_WIDTH, WALL_HEIGHT);
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const midY = WALL_HEIGHT * 0.65;
-    const lineHeight = card.lines.length > 1 ? 95 : 125;
-    card.lines.forEach((line, index) => {
-      ctx.fillStyle = card.accent.includes(index) ? "#ad3027" : "#232321";
-      fitText(ctx, line, lineHeight * 0.82, WALL_WIDTH * 0.305);
-      ctx.fillText(line, WALL_WIDTH * 0.5, midY + (index - (card.lines.length - 1) / 2) * lineHeight);
-    });
-    this.wall.needsUpdate = true;
   }
 
   dispose() {

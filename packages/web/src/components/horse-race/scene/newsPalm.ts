@@ -1,0 +1,132 @@
+import * as THREE from "three";
+
+interface Hand {
+  arm: { end: THREE.Vector3 };
+  sign: number;
+  fingers: THREE.Bone[];
+  palm: THREE.Quaternion;
+  open: THREE.Quaternion[];
+}
+
+// 握ったまま平面に投影すると、爪と指腹に同じ線が付く。バインド時にだけ
+// 関節を伸ばし、手首からの位置・掌向きの法線・指節の位置を頂点に固定する。
+export function bindPalms(geometry: THREE.BufferGeometry, hands: Hand[]) {
+  const { position, normal, uv1 } = geometry.attributes;
+  const map = new THREE.BufferAttribute(new Float32Array(position.count * 4), 4);
+  const point = new THREE.Vector3();
+  const next = new THREE.Vector3();
+  for (const { arm, sign, fingers, palm, open } of hands) {
+    const wrist = new THREE.Matrix4()
+      .makeRotationFromQuaternion(palm)
+      .multiply(new THREE.Matrix4().makeTranslation(arm.end.clone().negate()))
+      .premultiply(new THREE.Matrix4().makeScale(-sign, 1, 1));
+    const frames: THREE.Matrix4[] = [];
+    const joints: number[] = [];
+    for (const [id, bone] of fingers.entries()) {
+      const root = id % 3 === 0;
+      const parent = root ? wrist : frames[id - 1];
+      if (root) point.copy(arm.end);
+      point.add(bone.position);
+      joints.push(next.copy(point).applyMatrix4(parent).y);
+      const local = new THREE.Matrix4().makeRotationFromQuaternion(open[id]).setPosition(point);
+      frames.push(
+        parent
+          .clone()
+          .multiply(local)
+          .multiply(new THREE.Matrix4().makeTranslation(next.copy(point).negate()))
+      );
+    }
+    const scale = 85.5 / joints[6]; // 中指の付け根までを基準にした mm
+    for (let i = 0; i < position.count; i++) {
+      const id = Math.round(sign * uv1.getX(i)) - 1;
+      const outside = id < 0;
+      if (outside) continue;
+      const previous = id % 3 === 0 ? wrist : frames[id - 1];
+      const t = uv1.getY(i);
+      point.fromBufferAttribute(position, i).applyMatrix4(previous);
+      const { x, y } = point.lerp(next.fromBufferAttribute(position, i).applyMatrix4(frames[id]), t);
+      const finger = id - (id % 3);
+      const middle = joints[finger + 1];
+      const length = y < middle ? middle - joints[finger] : joints[finger + 2] - middle;
+      // 拇指は開いた状態でも他の指から斜めに外れる。
+      const thumb = finger === 0;
+      const phase = thumb ? 1 + ((y - middle) * scale + 0.56 * (x * scale - 43)) / 26 : 1 + (y - middle) / length;
+      point.fromBufferAttribute(normal, i).transformDirection(previous);
+      point.lerp(next.fromBufferAttribute(normal, i).transformDirection(frames[id]), t).normalize();
+      map.setXYZW(i, x * scale, y * scale, point.z, Math.max(0, phase));
+    }
+  }
+  geometry.setAttribute("palmMap", map);
+}
+
+export function palmMaterial(material: THREE.MeshPhysicalMaterial) {
+  const compile = material.onBeforeCompile;
+  material.onBeforeCompile = (shader, renderer) => {
+    compile.call(material, shader, renderer);
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nattribute vec4 palmMap; varying vec4 vPalm; varying float vHandHeight;"
+      )
+      .replace(
+        "#include <skinning_vertex>",
+        "#include <skinning_vertex>\nvPalm = palmMap; vHandHeight = transformed.y;"
+      );
+  };
+  return material;
+}
+
+export const palmPattern = /* glsl */ `
+  varying vec4 vPalm;
+  varying float vHandHeight;
+  uniform float uPalmVariation;
+  float groove(float d, float width) {
+    float w = length(vec2(width, .46*fwidth(d)));
+    return (width/w)*exp(-d*d/(w*w));
+  }
+  float pad(vec2 p, vec2 size) {
+    vec2 q = p/size;
+    return exp(-dot(q,q));
+  }
+  float span(float position, float low, float high) {
+    return smoothstep(low,low+10.,position)*(1.-smoothstep(high-10.,high,position));
+  }
+  float digitBase(vec2 p) {
+    return groove(p.y-.018*p.x*p.x,.59)*(1.-smoothstep(5.,9.,abs(p.x)));
+  }
+  void palmSkin(inout vec3 hand, inout vec4 detail, float palm) {
+    float x = vPalm.x;
+    float y = vPalm.y;
+    float grain = detail.g-.5;
+    float bend = .18*sin(.86*x+.27*y)+.31*grain;
+    float shift = uPalmVariation;
+    float life = x-4.-(.021-.003*shift)*(y-30.)*(y-30.)+bend+.1*shift*(y-50.);
+    float head = y-47.-.49*x-1.7*sin(.123*x+shift)+bend+.067*shift*(x-28.);
+    float heart = y-56.-.29*(x+14.)-(.009+.003*shift)*(x+16.)*(x+16.)+bend+2.4*shift;
+    float lines = groove(life,.78-.07*shift)*span(y,3.-3.*shift,67.)
+                + groove(head,.65+.07*shift)*span(x,-29.-5.*shift,34.)
+                + groove(heart,.68)*span(x,-42.,17.+6.*shift);
+    float fine = groove(life-3.+.09*(y-28.),.46)*span(y,8.+7.*shift,49.)
+               + groove(head+.22*(x+12.),.45)*span(x,-33.,-1.)*(1.-.6*shift)
+               + groove(heart-.31*(x+8.),.49)*span(x,-14.,15.)*(1.+.6*shift)
+               + groove(y-32.+(1.4+.32*shift)*x+.6*sin(.32*y)+bend+shift,.64)*span(y,6.,68.);
+    float wrist = y-3.-.11*x-.004*x*x+1.4*sin(.19*x)+bend;
+    float flex = vPalm.w+.014*sin(.37*x)+.009*grain;
+    vec2 root = vec2(x,y+bend);
+    float base = digitBase(root-vec2(28.,92.))+digitBase(root-vec2(9.,94.))
+               + digitBase(root-vec2(-12.,89.))+digitBase(root-vec2(-29.,79.));
+    float folds = groove(flex-1.,.027)+.84*groove(flex-2.,.026)
+                +.46*groove(flex-1.065,.014)+.37*groove(flex-1.94,.015);
+    // 親指と手の平が同じ関節の重みを持つため、関節の溝は指にだけ乗せる。
+    float digit = max(smoothstep(34.,44.,x),smoothstep(79.,91.,y));
+    float crease = lines+.48*fine+.94*base+digit*folds+.6*groove(wrist,.61)+.31*groove(wrist+4.,.48);
+    float thenar = pad(vec2(x-24.,y-32.),vec2(17.,23.));
+    float heel = pad(vec2(x+22.,y-33.),vec2(14.,26.));
+    float pulp = smoothstep(2.09,2.38,flex)+.4*groove(flex-.62,.28)+.43*groove(flex-1.53,.31);
+    float blush = thenar+.84*heel+digit*pulp+.55*groove(y-75.+.008*x*x,10.)*span(x,-44.,43.);
+    float depth = min(1.3,crease)*(.86+.44*grain+.17*sin(.4*x+.36*y+shift));
+    hand *= 1.+palm*(vec3(.13,.12,.13)+vec3(.112,-.142,-.12)*blush-depth*vec3(.135,.194,.174));
+    detail.a += palm*(.12*blush-.48*depth);
+    detail.b += palm*(.48*depth-.11*blush);
+  }
+`;

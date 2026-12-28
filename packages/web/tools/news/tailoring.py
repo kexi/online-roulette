@@ -1,0 +1,441 @@
+"""Separate shell patterns. Distances in metres, with a collision form inside each layer."""
+
+import numpy as np
+from drape import COTTON, KNIT, SUITING, drape
+from geometry import rings, unit
+from footwear import shoe
+from presenter import blouse, skirt
+from scipy.interpolate import LinearNDInterpolator, PchipInterpolator, make_interp_spline
+
+# Finished widths at folded edges, independent of the ease around the body.
+JACKET_EDGE = 0.0016
+SHIRT_EDGE = 0.00075
+
+
+def hem_return(panel, phi, thickness):
+    # The fold turns in twice. A solid cap would seal the inside of the garment.
+    edge = panel[0]
+    inset = edge - thickness * np.stack((np.sin(phi), np.zeros_like(phi), np.cos(phi)), axis=1)
+    return np.stack((edge, inset, inset + [0, 0.006, 0]))
+
+
+def bodice(body, mesh, material, placed, y, phi, cloth):
+    # Front halves and back share both underarm seams.
+    pin = np.zeros(placed.shape[:2], dtype=bool)
+    pin[-3:] = True
+    obstacle = body.torso(np.clip(placed[:, :, 1], body.hip, body.shoulder + 0.023), phi, -0.003)
+    normal = body.torso(y, phi, 0.01) - body.torso(y, phi)
+    n = len(phi)
+    panel, contact = drape(placed, obstacle, normal, pin, cloth, [0, n // 4, 3 * n // 4, n])
+    mesh.surface(panel, material, True, contact=contact)
+    if body.crew:
+        rim = hem_return(panel, phi, 0.00115)
+        cloth = np.zeros((*rim.shape[:2], 4))
+        cloth[1:, :, 3] = 0.29
+        mesh.surface(rim, material, True, flip=True, cloth=cloth)
+    return panel
+
+
+def horn_button(coat, mat, center):
+    angle = np.arange(32) * 2 * np.pi / 32
+    radius = np.array([0.004, 0.0086, 0.0094, 0.0091, 0.0078, 0.0067, 0.0054, 0.0001])[:, None]
+    depth = np.array([-0.003, -0.0003, 0.0005, 0.0032, 0.0039, 0.0034, 0.0024, 0.0022])[:, None]
+    ring = np.stack(np.broadcast_arrays(radius * np.cos(angle), radius * np.sin(angle), depth), axis=2)
+    cut = np.zeros((*ring.shape[:2], 4))
+    cut[:, :, :2] = ring[:, :, :2]
+    cut[:, :, 2] = -1
+    coat.surface(ring + center, mat, True, cloth=cut)
+
+
+def tailored_front(body, coat, mat):
+    top = body.shoulder
+    button = 0.875 if body.female else 0.91
+    # The two front edges meet at the button. A single strip wraps the back
+    # between them, so the shirt remains visible inside the V at every yaw.
+    y = np.linspace(body.hip - 0.017, top + 0.018, 72)[:, None]
+    width = np.interp(
+        y,
+        [0.59, button - 0.02, button, top - 0.087, top - 0.04, top + 0.018],
+        [0.0004, 0.0004, 0.0001, 0.045, 0.049, body.neck - 0.003],
+    )
+    lower = np.clip((button - 0.011 - y) / (button - 0.011 - body.hip + 0.017), 0, 1)
+    width += (0.023 if body.female else 0.018) * lower**1.5 + 0.037 * lower**7
+    radius = body.form(np.clip(y, body.hip, top + 0.023))[..., 2]
+    opening = np.arcsin(np.clip(width / (radius + 0.012), 0, 0.98))
+    phi = opening + np.linspace(0, 1, 129) * (2 * np.pi - 2 * opening)
+    gap = 0.0115 + 0.002 * np.exp(-(((y - top + 0.09) / 0.086) ** 2))
+    base = body.torso(y, phi, 0.005)
+    shell = body.torso(y, phi, gap)
+    # Add a curved shoulder pad over the armhole and shape the roll at the neck.
+    pad = np.exp(-(((y - top + 0.038) / 0.035) ** 2)) * np.abs(np.sin(phi)) ** 4
+    shell[:, :, 1] += 0.005 * pad
+    shell[:, :, 0] += 0.005 * pad * np.sin(phi)
+    shell[:, :, 1] -= 0.012 * np.maximum(0, np.cos(phi)) ** 2 * np.clip(1 - (top + 0.018 - y) / 0.041, 0, 1)
+    x = shell[:, :, 0]
+    front = np.cos(phi)
+    # Shorter centre fronts shape the lower quarters when they roll over the lap.
+    hem = np.maximum(0, 1 - (y - body.hip + 0.017) / 0.104) ** 2
+    edge = np.maximum(0, np.abs(x) - width)
+    roll = np.exp(-((edge / 0.012) ** 2)) * np.maximum(0, front)
+    shell[:, :, 1] += hem * (0.011 * np.maximum(0, front) ** 9 + 0.009 * roll)
+    shell[:, :, 2] += roll * (0.0017 + lower**2 * (0.006 + 0.002 * np.sign(x)))
+    dart = np.exp(-(((np.abs(x) - (0.087 + 0.023 * (y - 0.92))) / 0.0026) ** 2))
+    waist = np.exp(-(((y - 0.864) / 0.127) ** 2))
+    shape = 0.0032 * waist * np.sin(64 * y + 26 * x + 1.8 * np.sin(41 * x)) + 0.0011 * np.sin(99 * x + 7 * y)
+    shell[:, :, 2] += front * (shape - 0.0018 * dart)
+    pin = np.zeros(phi.shape, dtype=bool)
+    pin[-4:] = True
+    pin[:, [0, -1]] = True
+    # Fit over the inner shirt. Its opening, pleats and placket add depth
+    # only on the front. Stop the gathers above the closure.
+    normal = body.torso(y, phi, 0.01) - body.torso(y, phi)
+    base[:, :, 2] += 0.0037 * np.maximum(0, front) ** 4
+    shell, contact = drape(shell, base, normal, pin, SUITING, [0, 31, 97, 128], closed=False)
+    # Soften the shoulder transition across several courses of the wool.
+    for _ in range(3):
+        current = shell[-10:-1, 2:-2]
+        current += 0.19 * (shell[-11:-2, 2:-2] + shell[-9:, 2:-2] - 2 * current)
+    # Arc length in metres keeps the yarn spacing constant across the side seams.
+    arcs = np.linalg.norm(np.diff(shell, axis=1), axis=2).cumsum(axis=1)
+    across = np.pad(arcs, ((0, 0), (1, 0)))
+    across -= across[:, 64:65]
+    tailoring = np.zeros((*phi.shape, 4))
+    # A tapered front is cut across the grain. Measuring only along each
+    # shrinking ring would smear the weave over the entire shoulder.
+    blend = np.clip((y - top + 0.16) / 0.085, 0, 1)
+    tailoring[:, :, 0] = across * (1 - blend) + across[-19:-18] * blend
+    tailoring[:, :, 1] = y
+    tailoring[:, :, 3] = 0.46 * roll * np.exp(-edge / 0.004)
+    coat.surface(shell, mat, contact=contact, cloth=tailoring)
+    rim = hem_return(shell, phi[0], JACKET_EDGE)
+    turn = np.repeat(tailoring[:1], 3, axis=0)
+    turn[1:, :, 3] = 0.4
+    turn[1:, :, 1] -= JACKET_EDGE
+    turn[2, :, 1] -= 0.006
+    coat.surface(rim, mat, flip=True, cloth=turn)
+    collar(body, coat, mat, shell[-1], outer=True)
+    for col in [0, -1]:
+        edge = shell[:, col]
+        coat.surface(np.stack((edge, edge - [0, 0, JACKET_EDGE]), axis=1), mat)
+
+    # Pick the actual front panel at each height. The lapel is sewn into the
+    # first column and folds back over the wool, including the gorge notch.
+    for height in [button] if body.female else [button, button - 0.089]:
+        index = np.argmin(np.abs(y[:, 0] - height))
+        lip = shell[index, :6]
+        cx = 0.0 if height == button else lip[0, 0] + 0.012
+        z = np.interp(cx, lip[:, 0], lip[:, 2])
+        horn_button(coat, mat, [cx, height, z + 0.0034])
+    start = np.searchsorted(y[:, 0], button)
+    # Insert extra rows only around the notch so smoothing the roll cannot
+    # round off the two points where the upper and lower collars meet.
+    rows = y[start:, 0]
+    depth_from_neck = np.array([0.095, 0.078, 0.070, 0.060, 0.039])
+    cuts = np.r_[button, button + 0.057, top - depth_from_neck, top + 0.018]
+    widths = [0.002, 0.026, 0.060, 0.069, 0.046, 0.062, 0.048, 0.001]
+    height = np.unique(np.r_[rows, top - depth_from_neck])
+    breadth = np.interp(height, cuts, widths)
+    u = np.linspace(0, 1, 24)
+    for side in (-1, 1):
+        panel = shell[start:, ::side][:, :31]
+        panel = make_interp_spline(rows, panel, k=1)(height)
+        depth = np.linalg.norm(np.diff(panel, axis=1), axis=2).cumsum(axis=1)
+        along = np.pad(depth, ((0, 0), (1, 0)))
+        # Determine the roll on the uncut panel. Taking its normal across
+        # the two tips of a notch introduces a false twist at the gorge.
+        tangents = np.cross(np.gradient(panel, axis=1), np.gradient(panel, height, axis=0))
+        field = np.concatenate([panel, unit(tangents) * side], axis=-1)
+        cut = np.array(
+            [
+                np.stack([np.interp(u * w, d, axis) for axis in row.T], axis=-1)
+                for row, d, w in zip(field, along, breadth)
+            ]
+        )
+        lapel, direction = cut[:, :, :3], unit(cut[:, :, 3:])
+        lift = 0.0013 * np.minimum(1, 12 * u) + 0.0011 * u + 0.0041 * np.sin(np.pi * u)
+        lapel += direction * lift[None, :, None] * np.clip(breadth[:, None, None] / 0.023, 0, 1)
+        depth_to_edge = breadth[:, None] * (1 - u)
+        grain = np.zeros((*lapel.shape[:2], 4))
+        grain[:, :, 0] = lapel[:, :, 0]
+        grain[:, :, 1] = height[:, None]
+        grain[:, :, 2] = 1
+        grain[:, :, 3] = depth_to_edge
+        coat.surface(lapel, mat, flip=side > 0, cloth=grain)
+        edge = lapel[:, -1]
+        coat.surface(np.stack([edge, edge - direction[:, -1] * JACKET_EDGE], axis=1), mat)
+        # Occlusion on the body belongs under the folded lapel, not on the sleeve.
+        shadow = np.exp(-np.abs(along - breadth[:, None]) / 0.009)
+        tailoring[start:, ::side][:, :31, 3] = shadow[np.searchsorted(height, rows)]
+    # A thin flap is cut from the same rows as each quarter, so that the
+    # pocket follows both the tailored curve and the seated drape.
+    row = np.searchsorted(y[:, 0], button - 0.078)
+    for side in (1, -1):
+        pocket = shell[row - 4 : row + 1, ::side][:, 7:22].copy()
+        depth = np.linspace(0.0037, 0.0011, 5)[:, None]
+        pocket[:, :, 2] += depth
+        pocket[:, :, 0] += side * depth * 0.46
+        pocket[:, :, 1] += np.linspace(0, 0.004, 15)
+        details = tailoring[row - 4 : row + 1, ::side][:, 7:22].copy()
+        details[0, :, 3] = 0.36
+        coat.surface(pocket, mat, flip=side < 0, cloth=details)
+        welt = np.stack([pocket[0], pocket[0] - [side * 0.0015, 0, 0.0037]])
+        coat.surface(welt, mat, flip=side > 0)
+    if not body.female:
+        # The breast welt follows the same triangular surface as the left lapel.
+        front = shell[:, :28].reshape(-1, 3)
+        support = LinearNDInterpolator(front[:, :2], front[:, 2])
+        px = np.linspace(0.082, 0.149, 24)
+        py = top - 0.142 + 0.108 * (px - 0.08) + np.linspace(0, 0.013, 6)[:, None]
+        pz = support(px, py)
+        if np.isfinite(pz).all():
+            pz += 0.0012 + 0.0017 * np.sin(np.linspace(0, np.pi, 6))[:, None]
+            coat.surface(np.stack(np.broadcast_arrays(px, py, pz), axis=2), mat, flip=True)
+
+
+def collar(body, mesh, mat, edge, outer=False):
+    # Sew the stand directly to the neckline, carrying each lower vertex with
+    # its panel. An independently placed cylinder leaves a gap at the shoulder.
+    t = np.linspace(0, 1, 13)[:, None]
+    a = np.arctan2(edge[:, 0], edge[:, 2] - body.center)
+    front = np.maximum(0, np.cos(a))
+    rise = 0.026 if outer else 0.029 if body.female or body.crew else 0.034
+    top = body.shoulder + rise - front**2 * (0.038 if outer else 0.021)
+    if body.female and not outer:
+        top -= 0.014 * front**2
+    top = np.maximum(edge[:, 1] + 0.001, top)
+    thickness = JACKET_EDGE if outer else SHIRT_EDGE
+    radius = body.neck + (0.004 if outer else 0.0012)
+    r = radius + 0.0011 * np.sin(t * np.pi)
+    h = edge[None, :, 1] + (top - edge[:, 1]) * t
+    lip = np.stack(np.broadcast_arrays(r * np.sin(a), h, body.center + r * np.cos(a)), axis=2)
+    weight = (1 - t) ** 2
+    lip[:, :, [0, 2]] = (1 - weight[:, :, None]) * lip[:, :, [0, 2]] + weight[:, :, None] * edge[:, [0, 2]]
+    if outer:
+        ease = np.minimum(1, np.minimum(np.arange(len(a)), np.arange(len(a))[::-1]) / 7)
+        lip[:] = edge[None] + (lip - edge[None]) * ease[None, :, None]
+    hem = lip[-1] - thickness * np.stack((np.sin(a), np.zeros_like(a), np.cos(a)), axis=1)
+    mesh.surface(np.concatenate([lip, hem[None]]), mat, not outer)
+
+
+def shirt(body, inner, mat):
+    top = body.shoulder
+    y = np.linspace(body.hip + (0.134 if body.female else 0.049), top + 0.009, 58)[:, None]
+    phi = np.linspace(0, 2 * np.pi, 92, endpoint=False)
+    points = body.torso(y, phi, 0.004)
+    around = np.abs(np.sin(phi)) ** 4
+    trim = np.clip((y - top + 0.13) / 0.055, 0, 1) * around
+    points[:, :, 0] *= 1.0 - 0.03 * trim
+    points[:, :, 1] -= 0.009 * trim
+    points[:, :, 1] -= (
+        0.005
+        * np.clip((np.abs(points[:, :, 0]) - 0.043) / 0.012, 0, 1)
+        * np.clip(1 - (top + 0.009 - y) / 0.04, 0, 1)
+    )
+    points[:, :, 2] += 0.004 * np.maximum(0, np.cos(phi)) ** 3
+    points[:, :, 1] -= 0.002 * np.maximum(0, np.cos(phi)) ** 2 * np.clip(1 - (top - y) / 0.033, 0, 1)
+    # The ivory blouse is gathered under the neckband. Fade the pleats out
+    # below the bust so the placket never pokes through the jacket.
+    if body.female:
+        x = points[:, :, 0]
+        weight = (
+            np.exp(-((x / 0.058) ** 4)) * np.maximum(0, np.cos(phi)) ** 4 * np.clip((y - 0.86) / 0.10, 0, 1)
+        )
+        points[:, :, 2] += 0.00145 * weight * np.sin(361 * x + np.sin(32 * y + x * 29))
+        points[:, :, 1] -= 0.003 * weight * np.clip(1 - (top - y) / 0.053, 0, 1)
+    if body.female:
+        points[:, :, 1] -= (
+            0.016 * np.clip((y - top + 0.054) / 0.063, 0, 1) ** 2 * np.maximum(0, np.cos(phi)) ** 3
+        )
+    points = bodice(body, inner, mat, points, y, phi, COTTON)
+    if body.female:
+        # The blouse finishes beneath the waistband rather than over the lap.
+        v = inner.parts[mat][-1][0]["POSITION"]
+        v[:, 2] -= 0.014 * np.clip((0.702 - v[:, 1]) / 0.038, 0, 1) * np.clip(v[:, 2] / 0.04, 0, 1)
+    collar(body, inner, mat, points[-1])
+    if body.female:
+        return None
+    front = points[:, np.cos(phi) > 0.63].reshape(-1, 3)
+    support = LinearNDInterpolator(front[:, :2], front[:, 2])
+    for side in [-1, 1]:
+        uv = np.linspace(0, 1, 19)
+        t = uv[:, None]
+        x = side * ((1 - t) * (0.041 + 0.006 * uv) + t * (0.004 + 0.047 * uv))
+        h = top - 0.055 + t * 0.059 + 0.019 * uv
+        sample = support(x, np.minimum(h, top + 0.001))
+        z = body.torso(h, 0, 0.007)[:, :, 2] - 0.008 * (x / 0.052) ** 2
+        z = np.where(np.isnan(sample), z, sample + 0.0019 + 0.0046 * np.sin(uv * np.pi))
+        z -= 0.008 * np.maximum(0, (h - top) / 0.023) ** 2
+        inner.surface(np.stack(np.broadcast_arrays(x, h, z), axis=-1), mat, flip=side < 0)
+    return support
+
+
+def necktie(body, support):
+    tie = body.layer("Tie")
+    for knot, shape in enumerate(
+        [
+            [(0.91, 0.002), (0.943, 0.018), (1.064, 0.025), (1.142, 0.009)],
+            [(1.138, 0.009), (1.146, 0.012), (1.179, 0.022), (1.185, 0.021), (1.189, 0.018)],
+        ]
+    ):
+        y = np.linspace(shape[0][0], shape[-1][0], 26)[:, None]
+        u = np.linspace(-1, 1, 20)
+        x = PchipInterpolator(*zip(*shape))(y) * u
+        back = support(x, np.minimum(body.shoulder + 0.004, y)) - 0.0004
+        lift = 0.012 if knot else 0.0055
+        z = back + 0.0013 + lift * (1 - u * u) + 0.0007 * np.sin(7 * u + y * 55)
+        if knot:
+            # The knot sits over the points of the shirt collar.
+            z += 0.0045 * np.minimum(1, (1.189 - y) / 0.007)
+            y = y - 0.0025 * u**2
+        else:
+            # Tension in the narrow end draws a dimple just beneath the knot.
+            z -= 0.0042 * np.exp(-((u / 0.29) ** 2) - ((y - 1.129) / 0.022) ** 2)
+        front = np.stack(np.broadcast_arrays(x, y, z), axis=-1)
+        under = np.stack(np.broadcast_arrays(x, y, back), axis=-1)
+        tie.surface(np.concatenate((front, under[:, ::-1]), axis=1), "Tie", True)
+        for row in [0, -1]:
+            tie.surface(np.stack([front[row], under[row]]), "Tie")
+    return tie
+
+
+def sleeves(body, jacket, shirt_mesh):
+    for side, arm in body.arms.items():
+        crew = body.crew
+        sleeve = arm[:22].copy() if crew else arm.copy()
+        if crew:
+            sleeve[:, 3] += 0.002 * np.sin(np.linspace(0, np.pi, len(sleeve))) ** 2
+            sleeve[:, 3] -= 0.003 * np.linspace(0, 1, len(sleeve)) ** 4
+        if not crew:
+            sleeve[-1, :3] = arm[-1, :3] * 0.06 + arm[-2, :3] * 0.94
+        path = sleeve[:, :3]
+        count = 32 if crew else 36
+        t = np.linspace(0, 1, len(path))[:, None]
+        phi = np.linspace(0, 2 * np.pi, count, endpoint=False)
+        uv = np.stack(np.broadcast_arrays(phi / (2 * np.pi), t), axis=-1)
+        inner = rings(path, sleeve[:, 3] + 0.0012, count)
+        ease = np.interp(t[:, 0], [0, 0.13, 0.35, 0.56, 0.72, 1], [0.004, 0.008, 0.006, 0.008, 0.006, 0.006])
+        outer = rings(path, sleeve[:, 3] + ease, count)
+        normal = unit(outer - inner)
+        # The sleeve head lies under the shoulder seam. Match its crown to
+        # the actual shoulder slope instead of adding a second rounded pad.
+        for layer in (inner, outer):
+            x = np.abs(layer[:, :, 0])
+            slope = body.shoulder - 0.007 - 0.275 * (x - (0.107 if body.female else 0.12))
+            slope -= 0.01 * (1 - np.exp(-(((layer[:, :, 2] - body.center) / 0.045) ** 2)))
+            layer[:, :, 1] -= 0.006 * np.logaddexp(0, (layer[:, :, 1] - slope) / 0.006)
+        elbow = np.exp(-(((t - 0.55) / 0.20) ** 2))
+        # Elbow flexion crowds cloth on the inner crease and stretches the outside.
+        crease = np.clip(normal[:, :, 1] + normal[:, :, 2], 0, 1)
+        folds = np.sin(76 * t + 3.1 * np.cos(phi) + side * 0.86) + 0.47 * np.cos(118 * t + 2 * np.sin(phi))
+        slack = (0.00055 + 0.0029 * elbow * (0.25 + 0.75 * crease)) * folds * np.sin(t * np.pi) ** 0.37
+        outer += normal * slack[:, :, None]
+        pin = np.zeros(outer.shape[:2], dtype=bool)
+        pin[:2] = True
+        pin[-3:] = True
+        if not crew:
+            liner = inner - 0.003 * normal
+            inner, contact = drape(
+                inner + 0.23 * normal * slack[:, :, None], liner, normal, pin, COTTON, [0, count // 2, count]
+            )
+            shirt_mesh.surface(
+                inner, "BlouseSleeve" if body.female else "ShirtSleeve", True, uv=uv, contact=contact
+            )
+        # The inner and outer sleeve have separate flat cuts at the elbow.
+        rolled, contact = drape(outer, inner, normal, pin, KNIT if crew else SUITING, [0, count // 2, count])
+        # Limit short wavelength buckling on the compressed half of the sleeve.
+        # Ease at the bent elbow must still clear the inside arm.
+        for _ in range(3):
+            mean = 0.25 * (
+                np.roll(rolled, 1, axis=1)
+                + np.roll(rolled, -1, axis=1)
+                + np.roll(rolled, 1, axis=0)
+                + np.roll(rolled, -1, axis=0)
+            )
+            rolled[2:-3] += 0.46 * (mean[2:-3] - rolled[2:-3])
+        cloth = KNIT if crew else SUITING
+        if not crew:
+            fold = np.exp(-(((t - 0.565) / 0.123) ** 2))
+            roll = 0.0026 * np.sin(86 * t + 3 * np.sin(phi + 2)) + 0.0016 * np.sin(
+                113 * t - 0.9 * np.sin(3 * phi)
+            )
+            # Ease is taken up in diagonal folds along the inside of a bent elbow.
+            bias = t + side * 0.036 * normal[:, :, 0] + 0.022 * np.sin(phi * 2 + side)
+            ridge = 0.0047 * np.exp(-(((bias - 0.415) / 0.033) ** 2))
+            ridge += 0.0032 * np.exp(-(((bias - 0.326) / 0.049) ** 2))
+            ridge += 0.0040 * np.exp(-(((bias - 0.706) / 0.039) ** 2))
+            ridge += 0.0024 * np.exp(-(((bias - 0.805) / 0.045) ** 2))
+            rolled += normal * (fold * roll + ridge * (0.48 + 0.52 * crease))[:, :, None]
+        gap = np.sum((rolled - inner) * normal, axis=2) - cloth.clearance
+        rolled += np.maximum(0, -gap)[:, :, None] * normal
+        contact[:, :, 3] = np.maximum(gap, 0)
+        mat = "StaffSleeve" if crew else "SleeveF" if body.female else "SleeveM"
+        # The return of a hem goes up inside the sleeve. A radial cap would
+        # look like a solid block and intersect the skin at the wrist.
+        edge = SHIRT_EDGE if crew else JACKET_EDGE
+        lining = rolled[-1] - edge * normal[-1]
+        folded = rolled[-2] - edge * normal[-2]
+        length = np.r_[0, np.linalg.norm(np.diff(path, axis=0), axis=1).cumsum()]
+        weave = np.zeros((*rolled.shape[:2], 4))
+        weave[:, :, 0] = phi * 0.29 / (2 * np.pi)
+        weave[:, :, 1] = length[:, None]
+        weave[:, :, 2] = 2
+        weave[:, :, 3] = length[-1] - length[:, None]
+
+        def slit(array):
+            return np.concatenate([array, array[:, :1]], axis=1)
+
+        cut = slit(np.concatenate([weave, weave[[-1, -2]]]))
+        cut[:, -1, 0] = 0.29
+        jacket.surface(
+            slit(np.concatenate([rolled, lining[None], folded[None]])),
+            mat,
+            uv=slit(np.concatenate([uv, uv[[-1, -2]]])),
+            contact=slit(np.concatenate([contact, contact[[-1, -2]]])),
+            cloth=cut,
+        )
+        # The first eight continuous rings extend under the armscye. A second
+        # patch between the sleeve and chest would pop out during abduction.
+        if not crew:
+            cuff = rings(arm[-3:, :3], arm[-3:, 3] + 0.0021, 36)
+            cuff[:, :, 1] = arm[-3:, None, 1] + 0.905 * (cuff[:, :, 1] - arm[-3:, None, 1])
+            hem = cuff[-1] - SHIRT_EDGE * unit(cuff[-1] - arm[-1, :3])
+            shirt_mesh.surface(np.concatenate([cuff, hem[None]]), "Blouse" if body.female else "Shirt", True)
+
+
+def outfit(body):
+    jacket = body.layer("Jacket" if not body.crew else "Polo")
+    lower = body.layer("Bottoms")
+    pieces = [jacket, lower]
+    if body.crew:
+        inner = jacket
+        y = np.linspace(body.hip + 0.005, body.shoulder + 0.015, 54)[:, None]
+        phi = np.linspace(0, 2 * np.pi, 80, endpoint=False)
+        flare = np.clip((body.hip + 0.13 - y) / 0.145, 0, 1)
+        shell = body.torso(y, phi, 0.011 + 0.004 * flare)
+        shell[:, :, 0] -= 0.009 * flare * np.sin(phi) ** 3
+        shell[:, :, 1] += 0.004 * flare * np.sin(5 * phi + 0.6)
+        shell[:, :, 2] += (
+            0.003 * np.cos(phi) * np.sin(61 * y + 1.6 * np.sin(4 * phi)) * np.exp(-(((y - 1.04) / 0.21) ** 2))
+        )
+        polo = bodice(body, jacket, "StaffShirt", shell, y, phi, KNIT)
+        collar(body, jacket, "StaffShirt", polo[-1])
+    else:
+        mat = "JacketF" if body.female else "SuitM"
+        inner = body.layer("Blouse" if body.female else "Shirt")
+        pieces.append(inner)
+        support = shirt(body, inner, "Blouse" if body.female else "Shirt")
+        tailored_front(body, jacket, mat)
+        if not body.female:
+            pieces.append(necktie(body, support))
+    sleeves(body, jacket, inner)
+    if body.female:
+        pieces.append(blouse(body, inner))
+        skirt(body, lower)
+    else:
+        mat = "StaffPants" if body.crew else "Trousers"
+        garment, panel, binding, weave, air = body.trousers
+        lower.add(garment, panel, mat, uv=air, extra=binding)
+        lower.parts[mat][-1][0]["_CLOTH"] = weave
+    for leg in body.legs.values():
+        shoe(body, lower, leg[-1, :3])
+    return pieces, jacket

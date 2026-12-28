@@ -1,0 +1,141 @@
+import { readFileSync } from "node:fs";
+import * as THREE from "three";
+import { afterEach, expect, it, vi } from "vitest";
+import type { NewsSegment } from "../../../../utils/raceNews";
+import { RaceScene } from "../RaceScene";
+import { NewsStudio } from "../newsStudio";
+import { loadChoreography, planNewsEnding } from "../newsEnding";
+import { lastPoseSeconds, walkOnPose, walkOnSeconds } from "../newsWalkOn";
+import type { Choreography } from "../newsDance";
+
+const score: Choreography = JSON.parse(
+  readFileSync(new URL("../../../../../public/models/news/dance.json", import.meta.url), "utf8")
+);
+const closing: NewsSegment = {
+  id: "closing",
+  shot: "closing",
+  seconds: 5,
+  speaker: "sub",
+  telop: null,
+  script: { key: "race.news.closing" },
+  wall: "logo",
+};
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("抽選区間の先頭1/3だけが振付を読み込み、再描画しても再抽選しない", async () => {
+  const load = vi.fn(async () => score);
+  const programs = [0, 1 / 3 - Number.EPSILON, 1 / 3, 0.99].map(draw => planNewsEnding(draw, load));
+  expect(programs[0]()).toBeUndefined();
+  await Promise.resolve();
+  for (let i = 0; i < 4; i++) expect(programs.map(read => !!read())).toEqual([true, true, false, false]);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("一人分の手の追跡が欠落していれば本番開始前に弾く", async () => {
+  const bad = { ...score, details: [[[1]], ...score.details.slice(1)] };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(score)).mockResolvedValueOnce(Response.json(bad)));
+  expect((await loadChoreography()).tracks.length).toBe(601);
+  await expect(loadChoreography()).rejects.toThrow("Incomplete news choreography");
+});
+
+function program(withAD = true) {
+  const presenter = (x: number) => {
+    const group = new THREE.Group();
+    group.position.set(x, 0.08, -0.55);
+    return { group, setSpeaking: vi.fn(), setLook: vi.fn(), update: vi.fn() };
+  };
+  const anchors = { main: presenter(-0.85), sub: presenter(0.85) };
+  const crew = withAD ? presenter(-0.75) : null;
+  const scene = new THREE.Scene();
+  const monitor = new THREE.Group();
+  monitor.name = "FloorMonitorR";
+  const chair = new THREE.Group();
+  chair.name = "ChairR";
+  chair.position.z = -0.55;
+  scene.add(monitor, chair);
+  const studio: NewsStudio = Object.assign(Object.create(NewsStudio.prototype), {
+    scene,
+    anchors,
+    crew,
+    keys: [],
+    contacts: [],
+    screens: { setMode: vi.fn() },
+    onAir: true,
+    sizeTargets: vi.fn(),
+    camera: new THREE.PerspectiveCamera(30, 16 / 9),
+    pose: { position: new THREE.Vector3(), target: new THREE.Vector3(), fov: 30 },
+  });
+  return { studio, anchors, crew, monitor, chair };
+}
+
+it("ダンスを含む実尺で録画を終え、カンペは通常の締めまでを数える", () => {
+  const { studio } = program();
+  const onSegment = vi.fn(),
+    onEnd = vi.fn(),
+    ending = vi.fn(() => score);
+  const cue: NewsSegment = { ...closing, id: "cue", shot: "blooper", seconds: 2.1, speaker: null };
+  const comment: NewsSegment = { ...cue, id: "comment", shot: "twoShot", seconds: 3.2 };
+  const news = {
+    segments: [cue, comment, closing],
+    ending,
+    index: -1,
+    startedAt: null,
+    callbacks: { onSegment, onEnd },
+  };
+  const race = Object.assign(Object.create(RaceScene.prototype), { studio, news });
+  const segment = vi.spyOn(studio, "setSegment");
+  race.enterNewsSegment(0);
+  expect(segment.mock.calls[0][1]).toBeCloseTo(10.3);
+  expect(ending).not.toHaveBeenCalled();
+  race.enterNewsSegment(2);
+  const seconds = closing.seconds + walkOnSeconds + score.tracks.length / score.fps + lastPoseSeconds;
+  expect(onSegment).toHaveBeenLastCalledWith(2, { ...closing, seconds });
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000 + 1000 * (seconds - 0.1));
+  race.news.startedAt = 1000;
+  race.updateNews();
+  expect(onEnd).not.toHaveBeenCalled();
+  now.mockReturnValue(1000 + 1000 * (seconds + 0.1));
+  race.updateNews();
+  expect(onEnd).toHaveBeenCalledOnce();
+  expect(race.news).toBeNull();
+  expect(ending).toHaveBeenCalledOnce();
+});
+
+it("AD不在・間に合わなかった放送は5秒の締めのまま", () => {
+  expect(program(false).studio.setSegment(closing, 5, score)).toBe(closing);
+  expect(program().studio.setSegment(closing, 5)).toBe(closing);
+});
+
+it.each([6, 10, 18, 32])("開始後 %i 秒でスキップしても椅子と機材と3人は次の放送の位置に戻る", time => {
+  const { studio, anchors, monitor, chair, crew } = program();
+  studio.setSegment(closing, 5, score);
+  studio.update(time);
+  expect(monitor.visible).toBe(false);
+  studio.setOnAir(false);
+  expect(monitor.visible).toBe(true);
+  expect(chair.position.z).toBe(-0.55);
+  expect(anchors.main.group.position.toArray()).toEqual([-0.85, 0.08, -0.55]);
+  expect(anchors.sub.group.position.toArray()).toEqual([0.85, 0.08, -0.55]);
+  expect(crew?.group.visible).toBe(true);
+  expect(studio.setSegment(closing, 5)).toEqual(closing);
+});
+
+it.each([0, 1])("キャスター %i はデスクの角を回ってから前に出る", index => {
+  let farthest = 0;
+  for (let f = 0; f <= walkOnSeconds * 30; f++) {
+    const { position, yaw, pose } = walkOnPose(index, f / 30);
+    const x = Math.abs(position.x + 0.38 * Math.sin(yaw));
+    const z = position.z + 0.38 * Math.cos(yaw);
+    farthest = Math.max(x, farthest);
+    const besideDesk = z > -0.78 && z < 0.36 && pose.walking;
+    if (besideDesk) expect(x).toBeGreaterThan(2.32);
+  }
+  expect(farthest).toBeGreaterThan(2.5);
+  const end = walkOnPose(index, walkOnSeconds);
+  expect(end.position.z).toBeGreaterThan(0.8);
+  expect(end.pose.walkOn?.ready).toBe(1);
+});
