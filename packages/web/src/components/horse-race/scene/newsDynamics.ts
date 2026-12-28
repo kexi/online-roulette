@@ -10,6 +10,39 @@ const { smoothstep, clamp } = THREE.MathUtils;
 
 const garments = new Set(["JacketF", "SuitM", "Tie", "Blouse", "Shirt", "StaffShirt", "Lanyard", "PassCard"]);
 
+// 圧縮配信・試着用の未圧縮GLBのどちらでも、物理演算には単位を復元した成分を使う。
+function packed(attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) {
+  const { array } = attribute;
+  const direct = attribute instanceof THREE.BufferAttribute && array instanceof Float32Array && !attribute.normalized;
+  if (direct) return array;
+  const size = attribute.itemSize;
+  const values = new Float32Array(attribute.count * size);
+  for (let i = 0; i < attribute.count; i++)
+    for (let j = 0; j < size; j++) values[i * size + j] = attribute.getComponent(i, j);
+  return values;
+}
+
+// 毛の太さは投影時に与えるので、ガイドの左右は同じ位置と拘束を共有する。
+// 独立した毛先や縫い合わせ前の布までまとめないよう読込時に両端を確認する。
+function pairedGuides(rest: Float32Array, uv: Float32Array, contact?: Float32Array) {
+  const unpaired = rest.length % 6 !== 0;
+  if (unpaired) return false;
+  for (let i = 0; i < rest.length / 3; i += 2) {
+    const differentLength = uv[2 * i + 1] !== uv[2 * i + 3];
+    if (differentLength) return false;
+    for (let k = 3 * i; k < 3 * i + 3; k++) {
+      const separate = rest[k] !== rest[k + 3];
+      if (separate) return false;
+    }
+    if (!contact) continue;
+    for (let k = 4 * i; k < 4 * i + 4; k++) {
+      const differentSurface = contact[k] !== contact[k + 4];
+      if (differentSurface) return false;
+    }
+  }
+  return true;
+}
+
 class Particle {
   readonly position: THREE.Vector3;
   readonly previous: THREE.Vector3;
@@ -222,14 +255,20 @@ class Lattice {
     if (simulated) geometry.setAttribute("simulatedPosition", position);
     geometry.setAttribute("restPosition", rest);
     const stride = tucked ? 8 : 4;
-    const indices = new Uint16Array(rest.count * stride);
-    const weights = new Float32Array(rest.count * stride);
+    const source = packed(rest),
+      coords = hair && packed(uv),
+      surface = contact && packed(contact);
+    const paired = coords && geometry instanceof THREE.InstancedBufferGeometry && pairedGuides(source, coords, surface);
+    const step = paired ? 2 : 1;
+    const output = position.array;
+    output.set(source);
+    const indices = new Uint16Array((rest.count / step) * stride);
+    const weights = new Float32Array(indices.length);
     const cut = geometry.getAttribute("_cloth");
-    for (let i = 0; i < rest.count; i++) {
-      const x = rest.getX(i),
-        y = rest.getY(i),
-        z = rest.getZ(i);
-      position.setXYZ(i, x, y, z);
+    for (let i = 0, index = 0; i < rest.count; i += step, index += stride) {
+      const x = source[i * 3],
+        y = source[i * 3 + 1],
+        z = source[i * 3 + 2];
       const angle = this.kind === "hair" ? Math.atan2(x, z) : Math.atan2(x * 0.53, z - center);
       const u = right || this.kind === "skirt" ? uv.getX(i) * this.columns : ((angle / TAU + 1) % 1) * this.columns;
       const t = tucked ? (shoulder - y) / 0.32 : this.kind === "torso" ? (shoulder - y) / 0.49 : uv.getY(i);
@@ -270,8 +309,8 @@ class Lattice {
             : this.kind === "hair"
               ? smoothstep(t, 0, 0.68) * (1 - hairline) * (1 - 0.96 * crown) * (1 - 0.976 * sideburn)
               : (1 - 0.72 * smoothstep(t, 0.78, 1)) * (1 - smoothstep(z, 0.19, 0.32));
-      indices.set([a, b, a + this.columns, b + this.columns], stride * i);
-      weights.set([gain * (1 - s) * (1 - f), gain * s * (1 - f), gain * (1 - s) * f, gain * s * f], stride * i);
+      indices.set([a, b, a + this.columns, b + this.columns], index);
+      weights.set([gain * (1 - s) * (1 - f), gain * s * (1 - f), gain * (1 - s) * f, gain * s * f], index);
       const onSleeve = sleeveWeight > 0;
       if (onSleeve) {
         const side = cut.getY(i) > 0 ? 1 : 0;
@@ -284,7 +323,7 @@ class Lattice {
           b = base + ((Math.floor(x) + 1) % arm.columns);
         const s = x - Math.floor(x),
           f = y - row;
-        indices.set([a, b, a + arm.columns, b + arm.columns], stride * i + 4);
+        indices.set([a, b, a + arm.columns, b + arm.columns], index + 4);
         weights.set(
           [
             sleeveWeight * (1 - s) * (1 - f),
@@ -292,7 +331,7 @@ class Lattice {
             sleeveWeight * (1 - s) * f,
             sleeveWeight * s * f,
           ],
-          stride * i + 4
+          index + 4
         );
       }
     }
@@ -300,11 +339,12 @@ class Lattice {
     geometry.computeBoundingSphere();
     if (geometry.boundingSphere) geometry.boundingSphere.radius += tucked ? 0.04 : 0.025;
     this.deform.push(() => {
-      for (let i = 0; i < rest.count; i++) {
-        let x = rest.getX(i),
-          y = rest.getY(i),
-          z = rest.getZ(i);
-        for (let k = i * stride; k < (i + 1) * stride; k++) {
+      for (let i = 0, index = 0; i < rest.count; i += step, index += stride) {
+        const p = i * 3;
+        let x = source[p],
+          y = source[p + 1],
+          z = source[p + 2];
+        for (let k = index; k < index + stride; k++) {
           const d = particles[indices[k]].offset,
             w = weights[k];
           x += d.x * w;
@@ -312,7 +352,7 @@ class Lattice {
           z += d.z * w;
         }
         // 襟と耳当てで圧縮されたときも、最後に個人の肌の境界を優先する。
-        const looseHair = obstacle && uv.getY(i) > 0;
+        const looseHair = obstacle && coords && coords[i * 2 + 1] > 0;
         if (looseHair) {
           obstacle.project(tip.set(x, y, z), margin);
           x = tip.x;
@@ -321,17 +361,25 @@ class Lattice {
         }
         // 型紙を着せたときの接触面をスキニング前の座標で解く。
         // 関節を曲げても、肘の内側が反対側の腕の表面に飛ばない。
-        if (contact) {
-          const nx = contact.getX(i),
-            ny = contact.getY(i),
-            nz = contact.getZ(i);
-          const gap = contact.getW(i) + nx * (x - rest.getX(i)) + ny * (y - rest.getY(i)) + nz * (z - rest.getZ(i));
+        if (surface) {
+          const k = i * 4;
+          const nx = surface[k],
+            ny = surface[k + 1],
+            nz = surface[k + 2];
+          const gap = surface[k + 3] + nx * (x - source[p]) + ny * (y - source[p + 1]) + nz * (z - source[p + 2]);
           const correction = Math.max(0, -gap);
           x += nx * correction;
           y += ny * correction;
           z += nz * correction;
         }
-        position.setXYZ(i, x, y, z);
+        output[p] = x;
+        output[p + 1] = y;
+        output[p + 2] = z;
+        if (paired) {
+          output[p + 3] = x;
+          output[p + 4] = y;
+          output[p + 5] = z;
+        }
       }
       position.needsUpdate = true;
       // 接触検査に使う型紙座標は残し、腕の曲げ補正には全体を一度だけ渡す。

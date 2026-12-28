@@ -1,4 +1,5 @@
 import { Bone, Group, MathUtils, Matrix4, SkinnedMesh, Vector3 } from "three";
+import { clothNormals } from "./newsClothNormals";
 import type { Person } from "./newsHead";
 
 // 衣装の重なり順は固定。腰の周囲を円筒座標で調べ、内側の層を突き抜けた
@@ -117,7 +118,6 @@ class Layer {
     }
     if (inner.length) {
       position.needsUpdate = true;
-      this.mesh.geometry.computeVertexNormals();
     }
   }
 }
@@ -253,7 +253,6 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
       }
       if (moved) {
         position.needsUpdate = true;
-        mesh.geometry.computeVertexNormals();
       }
     }
   };
@@ -279,6 +278,12 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
   }
   const inputs = layers.map((_, i) => layers.slice(0, i).map(layer => layer.bounds));
   const resolveTorso = torsoContact(nodes, hip);
+  const finish = nodes
+    .filter(
+      mesh =>
+        shirts.has(mesh.name) || mesh.name.includes("Sleeve") || ["Skirt", "Trousers", "StaffPants"].includes(mesh.name)
+    )
+    .map(mesh => clothNormals(mesh.geometry));
   const torso = skeleton.getBoneByName("Torso")!;
   return () => {
     pelvis.updateWorldMatrix(true, true);
@@ -292,5 +297,6 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
       palette[i].multiplyMatrices(root, bone.matrixWorld).multiply(skeleton.boneInverses[i])
     );
     resolveTorso(palette);
+    for (const update of finish) update();
   };
 }

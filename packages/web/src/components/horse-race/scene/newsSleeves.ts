@@ -949,7 +949,6 @@ export class SleeveFit {
         for (const head of heads) head.shape();
         settle?.();
         for (const head of heads) head.finish?.();
-        if (sleeve || joined || tailoredBody) mesh.geometry.computeVertexNormals();
       });
     }
   }
