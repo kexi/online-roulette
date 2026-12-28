@@ -302,6 +302,11 @@ for (const id of ["crop", "azimuth", "elevation", "expression", "strength", "hai
   const value = params.get(id);
   if (value) field(id).value = value;
 }
+const elevation = field("elevation");
+let explicitElevation = params.has("elevation");
+elevation.addEventListener("input", () => {
+  explicitElevation = true;
+});
 let previous = 0,
   frame = 0,
   elapsed = 0;
@@ -474,6 +479,10 @@ function draw(now: number) {
   const referenceTurn = tpose && subject === "AnchorF";
   document.getElementById("trackingControl")!.hidden = !referenceTurn;
   const track = referenceTurn && field("tracking").checked;
+  // 元動画は全身を収める高さから顔を見上げる。水平の接写では
+  // 正面の目・口が3〜4画素下がり、横顔だけが合う。角度は全周で固定する。
+  const matchHead = track && crop === "head";
+  if (!explicitElevation) elevation.value = matchHead ? "-6" : "0";
   const headPose = track
     ? turntableHead(referenceOrbit ? orbitTime : turntableTime(Number(azimuthControl.value)))
     : undefined;
@@ -491,7 +500,7 @@ function draw(now: number) {
   field("talk").disabled = !!head && expression !== "auto";
   field("blink").disabled = !head || (expression === "auto" ? moving : expression === "reel");
   field("az").value = Math.round(Number(field("azimuth").value)) + "°";
-  field("el").value = field("elevation").value + "°";
+  field("el").value = elevation.value + "°";
   if (head) {
     if (!moving && !preview) {
       head.rotation.set(0, 0, 0);
@@ -609,7 +618,7 @@ function draw(now: number) {
               ((detail ? 0.265 : 0.87) * height) / width
             );
     const azimuth = tpose ? 0 : angle;
-    const polar = THREE.MathUtils.degToRad(90 - Number(field("elevation").value));
+    const polar = THREE.MathUtils.degToRad(90 - Number(elevation.value));
     const distance = tpose && whole ? 6.8 : 2.5;
     studio.camera.position.setFromSphericalCoords(distance, polar, (crew ? Math.PI : 0) + azimuth).add(target);
     studio.camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(viewHeight / (distance * 2)));
@@ -631,7 +640,9 @@ canvas.addEventListener("pointermove", e => {
   if (!canvas.hasPointerCapture(e.pointerId)) return;
   field("orbit").checked = false;
   field("azimuth").value = String((360 + Number(field("azimuth").value) - 0.45 * e.movementX) % 360);
-  field("elevation").value = String(Number(field("elevation").value) + 0.3 * e.movementY);
+  const tilt = e.movementY !== 0;
+  if (tilt) explicitElevation = true;
+  elevation.value = String(Number(elevation.value) + 0.3 * e.movementY);
   redraw();
 });
 document.querySelector("form")!.addEventListener("input", redraw);
