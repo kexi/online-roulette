@@ -4,6 +4,7 @@ import type { Person } from "./newsHead";
 export interface HairLights {
   key: THREE.Vector3;
   rim: THREE.Vector3;
+  fill: THREE.Vector3;
 }
 
 // 毛根から先端まで物理演算で動く中心線。毛径は 0.05〜0.10 mm。

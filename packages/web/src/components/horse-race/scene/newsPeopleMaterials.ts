@@ -1,6 +1,7 @@
 import { fibers, type HairLights } from "./newsFibers";
 import { palmMaterial, palmPattern } from "./newsPalm";
 import * as THREE from "three";
+import { cornea } from "./newsEyes";
 import { lashMaterial } from "./newsLashes";
 import presenterPoints from "../../../../tools/news/presenter_points.json";
 import { addDetail } from "./newsMaterials";
@@ -138,6 +139,7 @@ const faceColor = /* glsl */ `
   vec3 p = vDetailPos * 18.0 - vec3(0., uEyeHeight, 0.);
   vec3 profileColor = sideSample(p);
   float sub = 1.-step(.05,uClose.w);
+  float ad = step(110.,uEyeHeight);
   // 開眼時の上まつ毛をそのまま伸ばすと、閉眼時に黒目が瞼に残る。
   // 下がった皮膚に限り、同じ目の二重の線と眉の間から色を採る。
   vec2 film = (vUv*vec2(864.,1152.)-vec2(uClose.x,1152.-uClose.y))/uClose.z;
@@ -153,9 +155,11 @@ const faceColor = /* glsl */ `
   float canthus = mix(abs(abs(p.x)-31.),abs(dxLid)*.5*(outer.x-inner.x),sub);
   float eyelid = smoothstep(.15,1.8,vLid.x)*smoothstep(.02,.38,vLid.y)
     * (1.-smoothstep(10.,16.,canthus))*(1.-smoothstep(7.,12.,abs(p.y)))*smoothstep(74.,89.,p.z);
-  float lidRow = uClose.y-uClose.z*mix(8.8,13.2,sub)-.74*lidY;
+  float lidRow = uClose.y-uClose.z*mix(8.8,10.65,sub)-.64*clamp(lidY,-6.,4.);
   vec2 lidUV = vec2(vUv.x,1.-lidRow/1152.);
   vec3 lidSkin = texture2D(uSkinMap,lidUV).rgb;
+  // AD の眉と上まぶたの間隔は狭い。開眼画像の眉と前髪を閉じたまぶたへ引き伸ばさない。
+  lidSkin = mix(lidSkin,texture2D(uSkinMap, vec2(.48,.69)+.00084*vec2(p.x,lidY)).rgb*vec3(.85,.72,.70),ad);
   float mainAnchor = step(.9,uClose.w);
   // 眉毛の細部を描き直すと元の眉と二重になる。映像の眉自身を
   // 実測した稜線に沿って少し下げ、幅を狭める。瞼まで動かさない。
@@ -172,7 +176,9 @@ const faceColor = /* glsl */ `
   float opening = smoothstep(lower-1.,lower+1.,film.y)*(1.-smoothstep(upper+.3,upper+3.,film.y));
   float sealed = smoothstep(.36,.83,vLid.y)*smoothstep(.04,.73,vLid.x)
     *(1.-smoothstep(.81,1.09,abs(dxLid)))*smoothstep(74.,89.,p.z);
-  float stretch = sub*max(eyelid,opening*sealed)+eyelid*mainAnchor*(1.-smoothstep(.05,.36,photo.r));
+  float lowerFold = smoothstep(.10,.45,vLid.y)*smoothstep(.02,.83,vLid.x)*(1.-smoothstep(.76,1.16,abs(dxLid)))*smoothstep(74.,89.,p.z);
+  float stretch = sub*max(eyelid,opening*max(sealed,lowerFold))+eyelid*mainAnchor*(1.-smoothstep(.05,.36,photo.r))
+    +ad*eyelid*mix(.48,1.,1.-smoothstep(.21,.39,photo.r));
   photo = mix(photo,lidSkin,stretch);
   vec3 low = mix(texture2D(uSkinMap,faceUV,1.8).rgb,lidSkin,stretch);
   // UV の下瞼と閉眼モーフの縁は一致しない。閉じるほど実際の上瞼の
@@ -207,7 +213,6 @@ const faceColor = /* glsl */ `
   float sidelock = smoothstep(51.,62.,x)*smoothstep(-20.,7.,film.y);
   // ADの生え際は前髪より上にある。左右で違う写真の境界を避け、
   // 眉尻は残したまま浮いた毛先の下を額の肌でつなぐ。
-  float ad = step(110.,uEyeHeight);
   float limitX = mix(57.,45.,side) - .72*max(0.,film.y-15.);
   float crewEdge = smoothstep(limitX-11.,limitX,x)*smoothstep(20.-.61*max(0.,x-32.),25.-.61*max(0.,x-32.),film.y);
   float crewTemple = smoothstep(47.,54.,x)*smoothstep(-23.,8.,film.y);
@@ -404,6 +409,9 @@ const faceColor = /* glsl */ `
   diffuseColor.rgb *= 1.-lowerLid*vec3(.21,.33,.31)-tearFold*vec3(.078,.132,.12);
   localSheen += lowerLid*.094;
   localSheen += bridgeSkin*(.025*crest-.076*flank-.047*apex);
+  float ductRim = eyeSkin*exp(-pow(abs(t+.94)/.206,2.)-pow(abs(lidEdge-.88)/1.18,2.));
+  diffuseColor.rgb *= 1.-ductRim*vec3(.084,.39,.36);
+  localSheen+=.19*ductRim;
   float orbitY = p.y-(4.6-5.2*t*t+.4*t);
   float upperLid = eyeSkin*exp(-pow(abs(orbitY-2.1)/3.7,2.))*(1.-smoothstep(.05,.5,vLid.y));
   diffuseColor.rgb += upperLid*max(vec3(0.),neckPixel-diffuseColor.rgb)*vec3(.057,.071,.066);
@@ -514,139 +522,6 @@ const lockTips = /* glsl */ `
   diffuseColor.rgb *= (.96+.07*sin(vUv.x*3.42)) * (1.-.18*taper);
   diffuseColor.a *= 1.-.44*taper*(1.-bob*lowerFringe);
 `;
-
-function cornea(role: Person, portrait: Portrait) {
-  // 眼球も顔と同じ基準姿勢に登録。閉眼時は上から瞼が覆う。
-  const presenter = role === "AnchorF";
-  const eye = new THREE.MeshPhysicalMaterial({
-    map: portrait.skin,
-    roughness: presenter ? 0.235 : 0.205,
-    clearcoat: presenter ? 0.143 : 0.31,
-    clearcoatRoughness: presenter ? 0.112 : 0.155,
-    specularIntensity: presenter ? 0.325 : 0.27,
-  });
-  eye.defines = { ...eye.defines, USE_UV1: "", PRESENTER_EYE: presenter };
-  const gaze = new THREE.Vector2();
-  eye.userData.gaze = gaze;
-  eye.onBeforeCompile = shader => {
-    shader.uniforms.uGaze = { value: gaze };
-    shader.vertexShader =
-      "varying vec2 vIris;\n" + shader.vertexShader.replace("#include <uv_vertex>", "#include <uv_vertex>\nvIris=uv1;");
-    shader.fragmentShader =
-      "uniform vec2 uGaze; varying vec2 vIris;\n" +
-      shader.fragmentShader
-        .replace(
-          "#include <map_fragment>",
-          `vec2 gaze = uGaze;
-        #ifdef PRESENTER_EYE
-          // 眼球モデルの軸と映像の左右の虹彩中心はわずかに異なる。
-          float side = step(.5,vMapUv.x);
-          gaze -= vec2(mix(.084,.017,side),.072);
-        #endif
-        vec2 iris = vIris-gaze;
-        #ifdef PRESENTER_EYE
-          float movable = 1.-smoothstep(.82,1.7,length(vIris));
-          diffuseColor *= texture2D(map,vMapUv-gaze*vec2(.025,.019)*movable);
-        #else
-          // 顔写真のUVをずらすと瞼まで白目に入り込む。強膜は眼窩に
-          // 残し、虹彩の中心を角膜の座標で動かす。
-          diffuseColor *= texture2D(map,vMapUv);
-          iris.y += .144;
-          iris += .12*gaze*dot(iris,gaze);
-        #endif`
-        )
-        .replace(
-          "#include <roughnessmap_fragment>",
-          `#include <roughnessmap_fragment>
-        #ifdef PRESENTER_EYE
-          roughnessFactor -= .027*closeEye;
-        #endif`
-        )
-        .replace(
-          "#include <opaque_fragment>",
-          `#ifdef PRESENTER_EYE
-          // 下瞼と角膜の交線を左右別に近似。視線を振っても涙の縁は動かさない。
-          float meniscus = (lidDistance-.065-.008*sin(5.*x))/.031;
-          float water = exp(-meniscus*meniscus)*(1.-smoothstep(1.28,1.94,abs(x)))
-            *(.48+.24*sin(4.*x)+.16*cos(12.*x)+.09*sin(30.*x));
-          // 角膜上の光点はスタジオの光源に従わせ、重なった反射だけを圧縮する。
-          vec3 reflection = max(vec3(0.),outgoingLight-totalDiffuse);
-          vec3 reflectedRay = reflect(-geometryViewDir,normal);
-          float upperSky = smoothstep(-.29,.53,reflectedRay.y);
-          vec3 studio = totalDiffuse/max(vec3(.004),diffuseColor.rgb);
-          vec3 veil = studio*vec3(.025,.027,.03)*upperSky*irisMask;
-          outgoingLight = totalDiffuse + veil + reflection/(1.+(1.52-.66*closeEye)*reflection)
-            + vec3(.17,.177,.18)*water*closeEye;
-        #else
-          float tear = exp(-740.*pow(abs(vIris.y+.63-.085*vIris.x*vIris.x),2.));
-          float water = tear*smoothstep(.6,.98,abs(vIris.x))*(1.-smoothstep(1.15,1.7,abs(vIris.x)));
-          vec2 glint = vIris-.32*gaze;
-          vec2 key = (glint-vec2(-.29,.23))*vec2(6.3,8.2);
-          vec2 fill = (glint-vec2(.39,.18))*vec2(13.,9.);
-          outgoingLight += vec3(.97,1.,1.06)*(.72*exp(-dot(key,key))+.15*exp(-dot(fill,fill))+.023*water);
-        #endif
-        #include <opaque_fragment>`
-        )
-        .replace(
-          "#include <color_fragment>",
-          /* glsl */ `#include <color_fragment>
-        float radius = length(iris);
-        float angle = atan(iris.y,iris.x);
-        float edge = 1.-smoothstep(.79,.89,radius);
-        float pupil = 1.-smoothstep(.32,.391,radius);
-        float ring = (1.-smoothstep(.72,.92,radius))*smoothstep(.61,.78,radius);
-        float twist = sin(angle*19.+4.5*radius)+.32*sin(angle*31.-2.2*radius);
-        float filaments = sin(angle*67.+radius*6.+twist)*sin(angle*39.-radius*2.4);
-        float fiberMask = (1.-smoothstep(.025,.095,fwidth(iris.x)))*edge*(1.-pupil);
-        vec3 tint = vec3(.063,.029,.015)*(1.+.5*filaments+.13*twist);
-        #ifdef PRESENTER_EYE
-          float closeEye = 1.-smoothstep(.035,.09,max(length(dFdx(vIris)),length(dFdy(vIris))));
-          // 写真の白点を残すと視線を動かしたときに反射まで瞳孔を追いかける。
-          float x = mix(-vIris.x,vIris.x,side);
-          float lower = mix(-.942+x*(-.104+x*(.108+.007*x)),-.921+x*(-.088+x*(.096+.011*x)),side);
-          float upper = mix(.547+x*(.138-x*(.159+.005*x)),.543+x*(.167-x*(.175+.003*x)),side);
-          float lidDistance = vIris.y-lower;
-          float irisMask = 1.-smoothstep(.841,1.105,radius+.0037*twist);
-          vec3 irisBase = clamp(diffuseColor.rgb,vec3(.07,.033,.017),vec3(.109,.061,.035));
-          // 上瞼の影を受ける虹彩の上部に対し、下側は角膜を通った光が筋に沿って返る。
-          float stroma = (.6-.41*iris.y+.065*twist)*edge*(1.-pupil);
-          float rays = sin(angle*33.+1.7*twist-8.*radius)*sin(angle*14.+3.*radius);
-          float fleck = sin(39.*radius+2.1*rays+twist)*sin(17.*angle+twist);
-          vec3 pigment = irisBase*(1.+(.14*filaments+.046*twist)*fiberMask);
-          pigment += stroma*vec3(.036,.019,.011)*(1.+closeEye*(.32*rays+.3*fleck));
-          float limbus = smoothstep(.69,.941,radius+.014*twist);
-          float aperture = 1.-smoothstep(.335,.476,radius+.003*twist);
-          pigment = mix(pigment,vec3(.008,.005,.004),.89*aperture)*(1.-.42*limbus);
-          float corner = smoothstep(1.15,2.23,abs(vIris.x));
-          vec3 sclera = mix(diffuseColor.rgb,vec3(.49,.431,.405),.47-.16*corner);
-          sclera *= vec3(1.)-corner*vec3(.21,.334,.34);
-          // 涙丘と下瞼の内側では、白目の縁にも隣接する粘膜の色が回り込む。
-          float duct = smoothstep(1.21,2.02,-x);
-          sclera *= vec3(1.)-duct*vec3(.08,.25,.21);
-          float vessels = vIris.y+.04*sin(6.*x+side)+.019*sin(16.*x+2.*vIris.y);
-          float capillary = (.5+.5*sin(18.*vessels+sin(9.*vessels+7.3*x)));
-          sclera *= 1.-closeEye*corner*pow(capillary,6.)*vec3(.008,.084,.072);
-          diffuseColor.rgb = mix(sclera,pigment,irisMask);
-          float margin = 1.-smoothstep(.006,.115,lidDistance);
-          diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.464,.252,.197),.67*margin);
-          diffuseColor.rgb *= 1.-.44*(1.-smoothstep(-.06,.48,upper-vIris.y));
-        #else
-          float exposed = 1.-smoothstep(.91,1.25,length(vIris+vec2(0.,.14)));
-          float shade = smoothstep(-.15,.54,vIris.y+.105*vIris.x*vIris.x);
-          vec3 white = vec3(.345,.272,.28)*(1.-.67*shade-.32*smoothstep(.52,1.,-vIris.y));
-          vec3 sclera = mix(diffuseColor.rgb,white,exposed);
-          vec3 pigment = vec3(.042,.022,.014) * (1.-.32*iris.y);
-          pigment = mix(pigment,tint,.42*fiberMask)*(1.+.29*filaments*fiberMask);
-          pigment = mix(pigment,vec3(.0037,.0027,.0029),.94*pupil)*(1.-ring*.43);
-          float border = 1.-smoothstep(.747,.905,radius+.006*twist);
-          diffuseColor.rgb = mix(sclera,pigment*(1.-.43*shade),border);
-        #endif
-        diffuseColor.rgb *= 1.-.22*smoothstep(.10,.79,vIris.y);
-      `
-        );
-  };
-  return eye;
-}
 
 const tailoring = new Set([
   "Trousers",
@@ -1464,7 +1339,7 @@ export function personMaterial(
            float lipsMoving = lip * smoothstep(.03, .45, vJaw);
            // 鼻孔の内壁は既に局所的な遮蔽を持つ。両方を全部掛ければ真っ黒になる。
            float blocked = occlusion*(1.-.86*lipsMoving)*(1.-.76*lip)*(1.-.84*inside)*(1.-.79*nose);
-           blocked *= 1.-.76*alaSkin;
+           blocked *= (1.-.76*alaSkin)*(1.-.52*stretch);
            vec3 ambientVisibility = 1.-vec3(.76,.84,.92)*blocked;
            reflectedLight.indirectDiffuse *= ambientVisibility;
            // 小鼻の裏側では頬から回った拡散光を足し、鼻腔の奥は暗いままにする。

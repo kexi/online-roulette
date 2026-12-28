@@ -25,6 +25,11 @@ export function lashes(person: Person, face: THREE.BufferGeometry, rows: number[
   const strand: number[] = [];
   const vertex = new THREE.Vector3();
   const root = new THREE.Vector3();
+  const closed = new THREE.Vector3();
+  const contact = new THREE.Vector3();
+  const opposite = new THREE.Vector3();
+  const shut = (id: number, out: THREE.Vector3) =>
+    out.fromBufferAttribute(rest, id).add(vertex.fromBufferAttribute(targets[blink], id));
 
   rows.forEach((row, band) => {
     const upper = band % 2 === 0;
@@ -47,6 +52,21 @@ export function lashes(person: Person, face: THREE.BufferGeometry, rows: number[
       const deltas = targets.map(target =>
         new THREE.Vector3().fromBufferAttribute(target, a).lerp(vertex.fromBufferAttribute(target, b), weight)
       );
+      if (upper) {
+        // GNM の完全閉眼時には上縁が下縁の奥に約1〜2 mm入る。
+        // 毛根だけは接触面から出す。まぶたを引き戻すと薄目になる。
+        const lower = rows[band + 1];
+        closed.addVectors(root, deltas[blink]);
+        let k = 1;
+        while (k < lower.length - 1 && side * shut(lower[k], opposite).x < side * closed.x) k++;
+        shut(lower[k - 1], contact);
+        shut(lower[k], opposite);
+        const span = (opposite.x - contact.x) * side;
+        const fraction = THREE.MathUtils.clamp(((closed.x - contact.x) * side) / Math.max(span, 0.00001), 0, 1);
+        contact.lerp(opposite, fraction);
+        deltas[blink].y += Math.max(0, contact.y - closed.y - 0.00024);
+        deltas[blink].z += Math.max(0, contact.z - closed.z + 0.00027);
+      }
       const full = length * (0.48 + 0.62 * Math.sin(Math.PI * (0.78 * u + 0.013))) * (0.8 + 0.25 * random());
       const fan = side * (0.81 * (u - 0.41) + 0.129 * (random() - 0.5) + 0.103 * Math.sin(n * 1.57));
       const curl = (upper ? (female ? 0.81 : 0.56) : 0.39) * (0.79 + 0.39 * random());

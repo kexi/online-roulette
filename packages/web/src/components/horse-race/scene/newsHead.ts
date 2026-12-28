@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { CastAssets } from "./newsWardrobe";
+import { followEyelids } from "./newsEyes";
 import { lashes } from "./newsLashes";
 import { takeNode, type ModelPart } from "./models";
 
@@ -100,6 +101,11 @@ export class NewsHead extends THREE.Bone {
         }
       }
     }
+    const face = this.getObjectByName("Face");
+    const eyes = this.getObjectByName("Cornea");
+    const rows = files.human.scene.getObjectByName(this.name)?.userData.eyelids;
+    const profiled = rows && face instanceof THREE.Mesh && eyes instanceof THREE.Mesh;
+    if (profiled) followEyelids(face, eyes, rows, person);
   }
 
   /** UV1 は虹彩半径単位。左右の瞳の頂点数が違うので各眼の重心を等分する。 */
@@ -153,7 +159,8 @@ export class NewsHead extends THREE.Bone {
     const jaw = clamp(openness, 0, 1);
     const cheek = articulation?.cheek ?? 0.76 * smile;
     const concern = clamp(articulation?.concern ?? 0, 0, 1);
-    const tighten = clamp(articulation?.tighten ?? -0.55 * brows, 0, 1);
+    const squint = 0.32 * smoothstep(cheek, 0.19, 0.8);
+    const tighten = clamp(articulation?.tighten ?? Math.max(squint, -0.55 * brows), 0, 1);
     const reveal = articulation?.reveal ?? smile * smoothstep(jaw, 0.05, 0.59);
     const effort = 1 - 0.47 * concern - 0.17 * tighten;
     this.blink = clamp(closure, 0, 1);

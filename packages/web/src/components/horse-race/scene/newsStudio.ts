@@ -838,10 +838,11 @@ export class NewsStudio {
     spill.position.set(0, 2.15 + STAGE_TOP, -3.0);
     spill.target.position.set(0, 1.2, 0);
     this.scene.add(spill, spill.target);
+    const frontal = fill.position.clone().sub(fill.target.position).normalize();
     return {
-      AnchorM: { key: this.keys[0].position, rim: this.rims[0].position },
-      AnchorF: { key: this.keys[1].position, rim: this.rims[1].position },
-      AD: { key: cue.position, rim: back.position },
+      AnchorM: { key: this.keys[0].position, rim: this.rims[0].position, fill: frontal },
+      AnchorF: { key: this.keys[1].position, rim: this.rims[1].position, fill: frontal },
+      AD: { key: cue.position, rim: back.position, fill: new THREE.Vector3(0.04, 0.134, -1) },
     };
   }
 }
