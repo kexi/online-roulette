@@ -33,6 +33,10 @@ class Thigh {
     this.pressLift = 0.01 * smoothstep(this.sin, 0.28, 0.55) * (1 - smoothstep(this.sin, 0.65, 0.91));
   }
 
+  get bend() {
+    return this.sin;
+  }
+
   get sway() {
     return this.swing;
   }
@@ -141,7 +145,8 @@ export class LapContact {
         const flank = split ? smoothstep(angle, 0.18, 0.76) * weight : 0;
         const press = split ? 1 - smoothstep(angle, 0.6, 1.0) : 0;
         const drop = split ? flank * (1 - smoothstep(y, -0.044, 0.066)) : 0;
-        samples.push({ i, offset, x, angle, weight, crease, flank, press, drop, spine: skinWeight.getY(i) });
+        const corner = crew ? Math.exp(-(((angle - 1.085) / 0.143) ** 2)) * (1 - smoothstep(y, -0.032, 0.053)) : 0;
+        samples.push({ i, offset, x, angle, weight, crease, flank, press, drop, corner, spine: skinWeight.getY(i) });
       }
       const seam = new Vector3();
       const vertices = samples;
@@ -158,7 +163,8 @@ export class LapContact {
         const rightRest = split ? right.settle : 0;
         const leftRest = split ? leftLeg.settle : 0;
         const drift = smoothstep(Math.abs(sway), 0.182, 0.53);
-        for (const { i, offset, x, angle, weight, crease, flank, press, drop, spine } of vertices) {
+        const seated = crew ? 0.009 * smoothstep(Math.min(right.bend, leftLeg.bend), 0.78, 0.965) : 0;
+        for (const { i, offset, x, angle, weight, crease, flank, press, drop, corner, spine } of vertices) {
           p.fromBufferAttribute(position, i);
           turned.copy(p).sub(hip).applyQuaternion(this.rotation).add(hip);
           p.lerp(turned, spine);
@@ -180,6 +186,14 @@ export class LapContact {
             p.x -= Math.sign(x) * 0.021 * fall;
             p.y -= 0.009 * fall;
             p.z -= 0.007 * fall;
+          }
+          // 両腿に支えられたポロシャツは端だけが横へ余る。
+          // 腰まで押さえるとベルトに跡が出るため、裾に向けて内側に返す。
+          const fold = corner * seated;
+          if (fold) {
+            p.x -= Math.sign(x) * fold;
+            p.y -= 0.34 * fold;
+            p.z -= 0.18 * fold;
           }
           turned.copy(p).sub(hip).applyQuaternion(this.undo).add(hip);
           p.lerp(turned, spine);
