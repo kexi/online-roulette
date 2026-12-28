@@ -1,6 +1,14 @@
 import { PerspectiveCamera, ShaderMaterial, Vector2, WebGLRenderTarget } from "three";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
-import { broadcastCocScale } from "./postprocess";
+
+/** 画面高14 mm、F2.8のスタジオカメラ。ぼけ半径を出力画面高の比で保持する。 */
+export function studioCocScale(distance: number, fieldHeight: number) {
+  const invalid = distance <= 0 || fieldHeight <= 0;
+  if (invalid) return 0;
+  const sensorHeight = 0.014;
+  const focal = (distance * sensorHeight) / (fieldHeight + sensorHeight);
+  return focal / (2 * 2.8 * fieldHeight);
+}
 
 // デスク上の指、シャツと襟の数 mm の隙間は、スタジオ全体のシャドウマップで
 // 解像できない。カメラの深度で遮蔽を補い、同じ深度でレンズのぼけを求める。
@@ -46,22 +54,30 @@ const fragmentShader = /* glsl */ `
     }
     return clamp(accumulated*(2.2/float(taps)),0.,.59);
   }
-  vec3 lens(vec2 px,float z,vec3 base) {
-    float radius=aperture*max(0.,z-focus-.19)/z;
+  vec3 lens(vec2 px,float z,vec3 base,float transmission) {
+    float farSide=step(focus,z);
+    float clearance=mix(.32,.15,farSide);
+    float radius=aperture*max(0.,abs(z-focus)-clearance)/z;
+    radius*=mix(.48,1.,farSide);
     float blur=min(radius/px.y,12.);
-    if(blur<.55) return base;
+    float keep=smoothstep(.58,.99,transmission);
+    if(blur<.5 || keep<=0.) return base;
     vec2 axis=vec2(1.,0.);
     float weight=1.;
     vec3 total=base;
-    for(int i=0;i<20;i++) {
-      vec2 uv=vUv+axis*sqrt((float(i)+.5)/20.)*px*blur;
-      // 前景の髪や肩を後ろのビジョンににじませない。
-      float w=smoothstep(focus+.12,focus+.45,depthAt(uv));
-      total+=w*texture2D(tDiffuse,uv).rgb;
+    // 奥の照明をぼかす際に、被写界深度内の毛先を色として周囲へ広げない。
+    for(int i=0;i<24;i++) {
+      vec2 uv=vUv+axis*sqrt((float(i)+.5)/24.)*px*blur;
+      float offset=depthAt(uv)-focus;
+      float farWeight=smoothstep(.1,.39,offset);
+      float nearWeight=smoothstep(.22,.54,-offset);
+      vec4 tap=texture2D(tDiffuse,uv);
+      float w=mix(nearWeight,farWeight,farSide)*smoothstep(.60,1.,tap.a);
+      total+=w*tap.rgb;
       weight+=w;
       axis=turn*axis;
     }
-    return mix(base,total/weight,smoothstep(.55,1.3,blur));
+    return mix(base,total/weight,keep*smoothstep(.5,1.3,blur));
   }
   void main() {
     vec4 src=texture2D(tDiffuse,vUv);
@@ -71,8 +87,10 @@ const fragmentShader = /* glsl */ `
     if(z<focus+.55) {
       color*=1.-shadow(px,z)*vec3(.88,.97,1.);
     }
-    if(aperture>0.) color=lens(px,z,color);
-    gl_FragColor=vec4(color,src.a);
+    if(aperture>0.) {
+      color=lens(px,z,color,src.a);
+    }
+    gl_FragColor=vec4(color,1.);
   }
 `;
 
@@ -106,6 +124,6 @@ export class NewsLens extends ShaderPass {
     u.plane.value.set(h * camera.aspect, h);
     u.focus.value = focus;
     // 形状の検査時には後頭部やつま先も解像したままにする。
-    u.aperture.value = preview ? 0 : broadcastCocScale(focus, focus * h);
+    u.aperture.value = preview ? 0 : studioCocScale(focus, focus * h);
   }
 }

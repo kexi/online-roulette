@@ -2,6 +2,7 @@ import { CatmullRomCurve3, MathUtils, Vector3 } from "three";
 import { cycleSeconds, sampleAction, stride, type NewsPose } from "./newsActions";
 import { danceDepth, danceOrigin } from "./newsDance";
 import type { NewsStudio } from "./newsStudio";
+import { walkOnFov } from "./newsCameras";
 import { studioAir } from "./newsWind";
 
 const { lerp, smoothstep, radToDeg } = MathUtils;
@@ -93,7 +94,7 @@ export function walkOn(studio: NewsStudio, time: number, dt: number, wide: boole
   const focus = camera.position.distanceTo(target);
   const across = radToDeg(2 * Math.atan(3.85 / (5.85 * camera.aspect)));
   const wideFov = Math.max(34, across);
-  const openFov = camera.aspect < 1.2 ? 37 * 1.7 : 37;
+  const openFov = walkOnFov(camera.aspect);
   camera.fov = lerp(lerp(openFov, wideFov, pull), 44, pan);
   camera.updateProjectionMatrix();
   return focus;

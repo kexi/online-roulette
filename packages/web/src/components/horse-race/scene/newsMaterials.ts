@@ -21,6 +21,8 @@ export interface DetailOptions {
   color?: string;
   /** roughnessFactor を変える GLSL。vec4 detail が使える */
   roughness?: string;
+  /** 鏡面と拡散の両方が近くの物に遮られる場合、ライティング後の outgoingLight を変える GLSL */
+  lighting?: string;
   /** 高さ（detail.a）による凹凸の強さ。0 で凹凸なし */
   bump?: number;
   /** 色や粗さの GLSL で使う追加の uniform（例: 馬場の濡れ具合 uWetness） */
@@ -102,6 +104,13 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
         `#include <roughnessmap_fragment>
         ${options.roughness ?? ""}`
       );
+    if (options.lighting) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <opaque_fragment>",
+        `${options.lighting}
+         #include <opaque_fragment>`
+      );
+    }
     if (bump > 0) {
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <normal_fragment_maps>",
@@ -125,12 +134,12 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
     }
   };
   material.customProgramCacheKey = () =>
-    `detail:${options.space}:${options.dynamicNormals}:${swizzle}:${bump}:${options.period}:${options.color ?? ""}:${options.roughness ?? ""}`;
+    `detail:${options.space}:${options.dynamicNormals}:${swizzle}:${bump}:${options.period}:${options.color ?? ""}:${options.roughness ?? ""}:${options.lighting ?? ""}`;
   return material;
 };
 
 /**
- * 水平な床への映り込み。カメラを床で上下反転した位置からスタジオを描き、床のシェーダーで投影して重ねる
+ * 水平面への映り込み。カメラを床または天板で上下反転した位置からスタジオを描き、投影して重ねる
  * （three.js の Reflector と同じ求め方。床の材質は照明の効く MeshPhysicalMaterial のまま使いたいので、描く部分だけ自前にする）
  */
 export class PlanarReflection {
@@ -140,7 +149,7 @@ export class PlanarReflection {
   readonly uniforms: {
     uReflection: { value: THREE.Texture };
     uReflectionMatrix: { value: THREE.Matrix4 };
-    uReflectionTexel: { value: THREE.Vector2 };
+    uReflectionHeight: { value: number };
   };
   private readonly mirrorCamera = new THREE.PerspectiveCamera();
   private readonly plane = new THREE.Plane();
@@ -155,14 +164,16 @@ export class PlanarReflection {
   private readonly point = new THREE.Vector3();
 
   /** @param height 床の高さ */
-  constructor(height: number) {
+  constructor(private readonly height: number) {
     this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 2 });
-    this.target.texture.generateMipmaps = false;
+    // 離れた9点を直接平均すると発光帯が3本ずつ映るため、縮小画像間で補間する。
+    this.target.texture.generateMipmaps = true;
+    this.target.texture.minFilter = THREE.LinearMipmapLinearFilter;
     this.point.set(0, height, 0);
     this.uniforms = {
       uReflection: { value: this.target.texture },
       uReflectionMatrix: { value: this.textureMatrix },
-      uReflectionTexel: { value: new THREE.Vector2(1, 1) },
+      uReflectionHeight: { value: -1 },
     };
   }
 
@@ -171,11 +182,23 @@ export class PlanarReflection {
     const w = Math.max(1, Math.round(width / 2));
     const h = Math.max(1, Math.round(height / 2));
     this.target.setSize(w, h);
-    this.uniforms.uReflectionTexel.value.set(1 / w, 1 / h);
+    this.clear();
   }
 
-  /** 床（hidden）を隠して、上下反転したカメラからスタジオを描く */
-  render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, hidden: THREE.Object3D[]) {
+  clear() {
+    this.uniforms.uReflectionHeight.value = -1;
+  }
+
+  /** 自己参照を避けるため、投影先はすべて隠す。 */
+  render(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    hidden: THREE.Object3D[],
+    height = this.height
+  ) {
+    this.clear();
+    this.point.y = height;
     this.cameraPosition.setFromMatrixPosition(camera.matrixWorld);
     this.view.subVectors(this.point, this.cameraPosition);
     // 床の下から見ているときは映らない
@@ -215,14 +238,19 @@ export class PlanarReflection {
 
     const previousTarget = renderer.getRenderTarget();
     const previousShadow = renderer.shadowMap.autoUpdate;
-    renderer.shadowMap.autoUpdate = false;
-    hidden.forEach(object => (object.visible = false));
-    renderer.setRenderTarget(this.target);
-    renderer.clear();
-    renderer.render(scene, mirror);
-    hidden.forEach(object => (object.visible = true));
-    renderer.setRenderTarget(previousTarget);
-    renderer.shadowMap.autoUpdate = previousShadow;
+    const visible = hidden.filter(object => object.visible);
+    try {
+      renderer.shadowMap.autoUpdate = false;
+      for (const object of visible) object.visible = false;
+      renderer.setRenderTarget(this.target);
+      renderer.clear();
+      renderer.render(scene, mirror);
+      this.uniforms.uReflectionHeight.value = height;
+    } finally {
+      for (const object of visible) object.visible = true;
+      renderer.setRenderTarget(previousTarget);
+      renderer.shadowMap.autoUpdate = previousShadow;
+    }
   }
 
   dispose() {
@@ -231,13 +259,15 @@ export class PlanarReflection {
 }
 
 /**
- * 床の材質に映り込みを重ねる。粗い所ほどぼかし、斜めから見るほど強く映す（フレネル）
+ * そのカットで使う面にだけ映り込みを重ねる。粗い所ほどぼかし、斜めから見るほど強く映す（フレネル）
  * @param strength 映り込みの強さ（磨いた石の床で 0.5 前後）
  */
-export const addFloorReflection = <T extends THREE.MeshStandardMaterial>(
+export const addPlanarReflection = <T extends THREE.MeshStandardMaterial>(
   material: T,
   reflection: PlanarReflection,
-  strength: number
+  strength: number,
+  height: number,
+  desktop = false
 ): T => {
   const previous = material.onBeforeCompile;
   material.onBeforeCompile = (shader, renderer) => {
@@ -260,31 +290,27 @@ export const addFloorReflection = <T extends THREE.MeshStandardMaterial>(
         "#include <common>",
         `#include <common>
         uniform sampler2D uReflection;
-        uniform vec2 uReflectionTexel;
+        uniform float uReflectionHeight;
         varying vec4 vReflectionUv;`
       )
       .replace(
         "#include <opaque_fragment>",
-        `{
-          // 凹凸で傾いた分だけ映り込みをゆがめ、粗さに応じて 9 点でぼかす
-          vec2 uv = vReflectionUv.xy / vReflectionUv.w + (normal - nonPerturbedNormal).xy * 0.05;
-          float spread = 1.5 + roughnessFactor * 26.0;
-          vec3 mirror = vec3(0.0);
-          for (int i = -1; i <= 1; i++) {
-            for (int j = -1; j <= 1; j++) {
-              mirror += texture2D(uReflection, uv + vec2(float(i), float(j)) * uReflectionTexel * spread).rgb;
-            }
-          }
-          mirror /= 9.0;
-          float facing = 1.0 - saturate(dot(normalize(vViewPosition), normal));
-          float fresnel = 0.25 + 0.75 * pow(facing, 3.0);
-          float gloss = 1.0 - smoothstep(0.15, 0.7, roughnessFactor);
-          outgoingLight += mirror * fresnel * gloss * ${strength.toFixed(3)};
+        `if (abs(uReflectionHeight-${height.toFixed(3)}) < .0001) {
+          vec2 uv = vReflectionUv.xy/vReflectionUv.w + (normal-nonPerturbedNormal).xy*.024;
+          float diameter = float(textureSize(uReflection,0).y)*roughnessFactor;
+          float lod = log2(max(1.,diameter*${desktop ? ".054" : ".038"}));
+          vec3 mirror = textureLod(uReflection,uv,lod).rgb;
+          float facing = 1.-saturate(dot(normalize(vViewPosition),normal));
+          float gloss = 1.-smoothstep(.15,.7,roughnessFactor);
+          float fresnel = ${desktop ? ".049+.951*pow(facing,5.)" : ".23+.77*pow(facing,3.)"};
+          float weight = fresnel*gloss*${strength.toFixed(3)};
+          ${desktop ? "weight*=smoothstep(.817,.819,desk.y);" : ""}
+          outgoingLight = mix(outgoingLight,mirror,weight);
         }
         #include <opaque_fragment>`
       );
   };
   const previousKey = material.customProgramCacheKey.bind(material);
-  material.customProgramCacheKey = () => `${previousKey()}:reflection`;
+  material.customProgramCacheKey = () => `${previousKey()}:reflection:${height}:${strength}:${desktop}`;
   return material;
 };

@@ -1,0 +1,137 @@
+import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
+import { beforeAll, expect, it } from "vitest";
+import { expandNormals } from "../models";
+import { cameraPose, studioView } from "../newsCameras";
+import { modelBytes } from "./modelBytes";
+
+let studio: THREE.Group;
+beforeAll(async () => {
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const bytes = await modelBytes("news-studio.glb");
+  studio = expandNormals(await loader.parseAsync(bytes, "")).scene;
+  studio.updateMatrixWorld(true);
+});
+
+const object = (name: string) => studio.getObjectByName(name)!;
+const down = (x: number, z: number) => new THREE.Raycaster(new THREE.Vector3(x, 2, z), new THREE.Vector3(0, -1, 0));
+
+it("天板下と台輪の発光帯はどの横位置でも腰板や台輪の面と重ならない", () => {
+  const solid = ["Studio_DeskWood", "Studio_DeskNavy"].map(object);
+  for (const y of [0.131, 0.141, 0.758, 0.762, 0.765]) {
+    for (let i = -10; i <= 10; i++) {
+      const line = new THREE.Raycaster(new THREE.Vector3(i / 5, y, 1), new THREE.Vector3(0, 0, -1));
+      const light = line.intersectObject(object("Studio_NeonLine"))[0];
+      const facade = line.intersectObjects(solid)[0];
+      expect(light.distance).toBeLessThan(1.08);
+      const behind = facade?.distance ?? Infinity;
+      expect(behind - light.distance).toBeGreaterThan(0.0005);
+    }
+  }
+});
+
+it("左右の原稿は平らな中央を手の高さに保ち、外側だけが反る", () => {
+  const paper = object("Studio_Paper");
+  const box = new THREE.Box3().setFromObject(paper);
+  expect(box.min.y).toBeCloseTo(0.82, 4);
+  expect(box.max.y).toBeGreaterThan(0.83);
+  for (const side of [-1, 1]) {
+    for (const dx of [-0.03, 0, 0.04]) {
+      const [top, page, lower, block] = down(side * 0.85 + dx, -0.12).intersectObject(paper);
+      expect(page.distance - top.distance).toBeGreaterThan(0.00008);
+      expect(lower.distance - page.distance).toBeGreaterThan(0.00008);
+      expect(block.distance - lower.distance).toBeGreaterThan(0.00008);
+      expect(top.point.y).toBeCloseTo(0.82675, 4);
+      expect(Math.sign(top.uv!.x - 0.5)).toBe(side);
+    }
+  }
+});
+
+it("タブレット画面の四隅が天板の内側にあり、手を置く原稿から離れている", () => {
+  const screen = object("TabletScreen") as THREE.Mesh;
+  const surface = new THREE.Box3().setFromObject(screen);
+  expect(surface.min.y - 0.82).toBeLessThan(0.02);
+  expect(surface.max.y - surface.min.y).toBeGreaterThan(0.04);
+  expect(surface.max.y).toBeLessThan(0.91);
+  const point = new THREE.Vector3();
+  const vertices = screen.geometry.getAttribute("position");
+  for (let i = 0; i < vertices.count; i++) {
+    point.fromBufferAttribute(vertices, i).applyMatrix4(screen.matrixWorld);
+    const top = down(point.x, point.z).intersectObject(object("Studio_DeskTop"))[0];
+    expect(top.point.y).toBeCloseTo(0.82, 4);
+    expect(point.x).toBeGreaterThan(1.24);
+  }
+});
+
+it("中央の放送カメラはレンズの上下までハーフミラーに触れず、底面の原稿を反射する", () => {
+  const rig = object("StudioCamera2");
+  for (const y of [1.15, 1.2, 1.25]) {
+    const ray = new THREE.Raycaster(new THREE.Vector3(0, y, 3.2), new THREE.Vector3(0, 0, 1));
+    const hits = ray.intersectObject(rig);
+    const surface = (name: string) =>
+      hits.find(hit => (hit.object as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material.name === name)!;
+    const glass = surface("Prompter");
+    const lens = surface("Objective");
+    expect(lens.distance - glass.distance).toBeGreaterThan(0.01);
+    const reflected = ray.ray.direction.clone().reflect(glass.face!.normal);
+    const monitor = new THREE.Raycaster(glass.point, reflected).intersectObject(object("StudioCameraLabels"))[0];
+    expect(monitor.point.y).toBeCloseTo(1.053, 4);
+  }
+});
+
+it("縦長の放送画面でも、ツーショットや引きの下端にカメラのフードが映らない", () => {
+  const rigs = studio.children.filter(child => child.name.startsWith("StudioCamera"));
+  const pose = cameraPose([0, 0, 0], [0, 0, 0], 30);
+  const ray = new THREE.Raycaster();
+  for (const aspect of [0.35, 9 / 20, 9 / 16]) {
+    for (const shot of ["opening", "twoShot", "closing"] as const) {
+      const segment = {
+        id: "closing",
+        shot,
+        speaker: null,
+        seconds: 5,
+        wall: "logo",
+        telop: null,
+        script: null,
+      } as const;
+      for (const t of [0, 1.4, 3.2, 5]) {
+        studioView(segment, t, aspect, pose);
+        const camera = new THREE.PerspectiveCamera(pose.fov, aspect, 0.05, 60);
+        camera.position.copy(pose.position);
+        camera.lookAt(pose.target);
+        camera.updateMatrixWorld();
+        ray.near = camera.near;
+        for (const x of [-0.9, 0, 0.9]) {
+          ray.setFromCamera(new THREE.Vector2(x, -1), camera);
+          expect(ray.intersectObjects(rigs), `${shot} t=${t} aspect=${aspect} x=${x}`).toHaveLength(0);
+        }
+      }
+    }
+  }
+});
+
+it("椅子の中央は着席時の支持面を保ち、両縁に向かって高くなる", () => {
+  for (const [side, name] of [
+    [-1, "ChairL"],
+    [1, "ChairR"],
+  ] as const) {
+    const height = (dx: number) => down(0.85 * side + dx, -0.55).intersectObject(object(name))[0].point.y;
+    expect(height(0)).toBeCloseTo(0.56, 4);
+    expect(height(-0.22)).toBeGreaterThan(height(0));
+    expect(height(0.22)).toBeGreaterThan(height(0));
+  }
+});
+
+it("左右の鉢の土は縁より低く、株元で照り返しが弱まる", () => {
+  const soil = object("Studio_Moss");
+  for (const side of [-1, 1]) {
+    const probe = (offset: number) => down(side * (6.03 + offset), -3.25);
+    const center = probe(0).intersectObject(soil)[0];
+    const outside = probe(0.178).intersectObject(soil)[0];
+    const rim = probe(0.238).intersectObject(object("Studio_Pot"))[0];
+    expect(rim.point.y).toBeGreaterThan(center.point.y);
+    expect(rim.point.y).toBeGreaterThan(outside.point.y);
+    expect(center.uv!.x).toBeLessThan(outside.uv!.x);
+  }
+});

@@ -1,25 +1,40 @@
 import * as THREE from "three";
 import type { Person } from "./newsHead";
 
+export interface HairLights {
+  key: THREE.Vector3;
+  rim: THREE.Vector3;
+}
+
 // 毛根から先端まで物理演算で動く中心線。毛径は 0.05〜0.10 mm。
 // カメラから遠くなると線幅がサンプル間隔を下回るため、被覆率も一緒に下げる。
-export function fibers(role: Person) {
+export function fibers(role: Person, lamps?: HairLights) {
   const viewport = new THREE.Vector4();
   const material = new THREE.ShaderMaterial({
     uniforms: {
       resolution: { value: 900 },
+      keyDirection: { value: new THREE.Vector3(-0.35, 0.51, 0.78).normalize() },
+      rimDirection: { value: new THREE.Vector3(0.54, 0.45, -0.68).normalize() },
       pigment: { value: new THREE.Color(role === "AnchorF" ? "#563a2d" : role === "AD" ? "#191616" : "#211917") },
       gray: { value: role === "AnchorM" ? 0.034 : role === "AnchorF" ? 0.001 : 0.002 },
     },
     side: THREE.DoubleSide,
     transparent: true,
     depthWrite: false,
+    // 毛先の深度は奥のモニターのままになる。RGBは通常の透過合成を行い、
+    // 不透明なセットのαに光の透過率を掛けて、レンズへ毛先の被覆率を渡す。
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     forceSinglePass: true,
     defines: { USE_UV1: "", BOB: role === "AnchorF" ? 1 : 0, MAIN_ANCHOR: role === "AnchorM" ? 1 : 0 },
     vertexShader: /* glsl */ `
       attribute vec3 restPosition;
       attribute vec4 _contact;
       uniform float resolution;
+      uniform vec3 keyDirection, rimDirection;
       uniform vec3 pigment;
       uniform float gray;
       varying vec3 tint;
@@ -227,13 +242,27 @@ export function fibers(role: Person) {
             tint *= 1.-.49*temple-.41*max(fringe,central);
           #endif
         #endif
+        // 外周で透過する逆光と、表面を走る主光源の反射。視線が回っても
+        // 光源はセットに留め、毛流れと反射の半角が合う束だけが明るくなる。
+        vec3 scalp=restPosition-vec3(0.,${role === "AD" ? ".132" : ".105"},.006);
+        scalp.y*=.79;
+        vec3 fiberNormal=normalize(normalMatrix*scalp);
+        float cosine=dot(fiberNormal,view);
+        float through=smoothstep(-.58,.07,cosine)*(1.-smoothstep(.04,.68,cosine));
+        float backLight=through*smoothstep(-.12,.67,dot(fiberNormal,rimDirection));
+        float strand=.37+.83*seed;
+        float cone=dot(along,normalize(view+rimDirection))+.09*(seed-.5);
+        float rimScatter=.28+.72*exp(-cone*cone*22.);
+        float mainAngle=dot(along,normalize(view+keyDirection))-.11+.14*(seed-.5);
+        float softGlint=exp(-mainAngle*mainAngle*56.)*smoothstep(0.,.8,dot(fiberNormal,keyDirection));
+        tint+=strand*(vec3(.061,.077,.108)*backLight*rimScatter+vec3(.017,.015,.013)*softGlint);
       }`,
     fragmentShader: /* glsl */ `
       varying vec3 tint;
       varying float coverage;
       varying float edge;
       void main(){
-        gl_FragColor=vec4(tint,coverage*(1.-smoothstep(.06,1.,abs(edge))));
+        gl_FragColor=vec4(tint,clamp(coverage*(1.-smoothstep(.06,1.,abs(edge))),0.,1.));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
@@ -244,6 +273,11 @@ export function fibers(role: Person) {
     material.uniforms.resolution.value = height;
     // 反射や全景で 1 本が 1 画素を大きく下回るときは、束の描画本数を落とす。
     eye.setFromMatrixPosition(object.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+    if (lamps) {
+      const { keyDirection, rimDirection } = material.uniforms;
+      keyDirection.value.copy(lamps.key).applyMatrix4(camera.matrixWorldInverse).sub(eye).normalize();
+      rimDirection.value.copy(lamps.rim).applyMatrix4(camera.matrixWorldInverse).sub(eye).normalize();
+    }
     const pixels = (height * camera.projectionMatrix.elements[5] * 0.12) / Math.max(0.01, -eye.z);
     if (geometry instanceof THREE.InstancedBufferGeometry)
       geometry.instanceCount = THREE.MathUtils.clamp(Math.ceil(pixels / 17), 3, 18);

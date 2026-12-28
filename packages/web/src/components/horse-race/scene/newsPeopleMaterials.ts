@@ -1,4 +1,4 @@
-import { fibers } from "./newsFibers";
+import { fibers, type HairLights } from "./newsFibers";
 import { palmMaterial, palmPattern } from "./newsPalm";
 import * as THREE from "three";
 import presenterPoints from "../../../../tools/news/presenter_points.json";
@@ -8,6 +8,7 @@ import type { ModelPart } from "./models";
 
 export interface Portrait {
   skin: THREE.Texture;
+  lamps?: HairLights;
   shirt?: THREE.Texture;
   views: THREE.Texture;
   suiting: { albedo: THREE.Texture; normal: THREE.Texture; roughness: THREE.Texture; jacquard: THREE.Texture };
@@ -1099,7 +1100,7 @@ export function personMaterial(
   const locks = name === "HairLocks";
   const hair = locks || name === "HairM" || name === "HairF";
   const flesh = name === "Skin";
-  if (name === "Fibers") return fibers(role);
+  if (name === "Fibers") return fibers(role, portrait.lamps);
   if (name === "Clip") return new THREE.MeshStandardMaterial({ color, metalness: 0.72, roughness: 0.28 });
   if (name === "Cornea") return cornea(role, portrait);
   if (name === "Gold") return new THREE.MeshPhysicalMaterial({ color, metalness: 0.82, roughness: 0.28 });
