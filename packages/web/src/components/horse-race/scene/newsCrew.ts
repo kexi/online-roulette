@@ -38,6 +38,11 @@ export class NewsCrew {
     this.card.setText(text);
   }
 
+  resume() {
+    this.dynamics.resume();
+    this.tissue.resume();
+  }
+
   update(dt: number, pose: NewsPose = neutral, wind: NewsWind = stillAir) {
     this.time += dt;
     const t = this.time;

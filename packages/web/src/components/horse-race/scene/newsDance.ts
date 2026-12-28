@@ -1,6 +1,7 @@
 import { MathUtils, PerspectiveCamera, Vector3, Mesh, type Object3D } from "three";
 import { neutral, type NewsPose } from "./newsActions";
 import type { NewsStudio } from "./newsStudio";
+import { showPerformer } from "./newsInShot";
 import { studioAir } from "./newsWind";
 
 const { clamp, lerp, smoothstep, radToDeg } = MathUtils;
@@ -123,7 +124,9 @@ export function placeDancers(
     const entry = actors[i].dance!.entry + approach;
     actor.group.position.copy(danceOrigin(i, entry));
     if (approach) actors[i].dance!.entry = entry;
-    actor.group.visible = entry < 2.35 || (live && (i === 1 || onAirFrame >= 288));
+    const visible = entry < 2.35 || (live && (i === 1 || onAirFrame >= 288));
+    const active = showPerformer(actor, visible);
+    if (!active) continue;
     actor.group.rotation.y = 0;
     actor.update(dt, actors[i], studioAir);
   }

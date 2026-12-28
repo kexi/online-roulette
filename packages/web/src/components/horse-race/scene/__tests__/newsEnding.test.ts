@@ -46,7 +46,7 @@ function program(withAD = true) {
   const presenter = (x: number) => {
     const group = new THREE.Group();
     group.position.set(x, 0.08, -0.55);
-    return { group, setSpeaking: vi.fn(), setLook: vi.fn(), update: vi.fn() };
+    return { group, setSpeaking: vi.fn(), setLook: vi.fn(), resume: vi.fn(), update: vi.fn() };
   };
   const anchors = { main: presenter(-0.85), sub: presenter(0.85) };
   const crew = withAD ? presenter(-0.75) : null;
@@ -138,4 +138,48 @@ it.each([0, 1])("キャスター %i はデスクの角を回ってから前に�
   const end = walkOnPose(index, walkOnSeconds);
   expect(end.position.z).toBeGreaterThan(0.8);
   expect(end.pose.walkOn?.ready).toBe(1);
+});
+
+it.each([
+  ["mainSingle", 1, 0, 0],
+  ["subSingle", 0, 1, 0],
+  ["twoShot", 1, 1, 0],
+  ["blooper", 0, 0, 1],
+  ["wall", 0, 0, 0],
+  ["vtr", 0, 0, 0],
+  ["opening", 1, 1, 1],
+  ["sideTwoShot", 1, 1, 1],
+] as const)("%s では画面と反射に必要な出演者だけ更新する", (shot, main, sub, ad) => {
+  const { studio, anchors, crew } = program();
+  studio.setSegment({ ...closing, id: "headline", shot }, 5);
+  studio.update(0.1);
+  expect(anchors.main.update).toHaveBeenCalledTimes(main);
+  expect(anchors.sub.update).toHaveBeenCalledTimes(sub);
+  expect(crew!.update).toHaveBeenCalledTimes(ad);
+});
+
+it("挨拶からお辞儀に切り替える最初の一度だけ復帰し、画面外だった秒数を積算しない", () => {
+  const { studio, anchors, crew } = program();
+  studio.setSegment(closing, 5);
+  studio.update(0.1);
+  studio.update(1);
+  expect(anchors.main.update).not.toHaveBeenCalled();
+  expect(crew!.update).not.toHaveBeenCalled();
+  for (let i = 31; i <= 90; ++i) studio.update(i / 30);
+  expect(anchors.main.resume).toHaveBeenCalledTimes(1);
+  expect(anchors.main.update.mock.calls[0][0]).toBeCloseTo(1 / 30);
+  expect(anchors.sub.resume).not.toHaveBeenCalled();
+  expect(crew!.resume).toHaveBeenCalledTimes(1);
+});
+
+it("自由カメラと横に広いカットは隣の席も動かしたままにする", () => {
+  const { studio, anchors, crew } = program();
+  studio.camera.aspect = 3.5;
+  studio.setSegment(closing, 5);
+  studio.update(0.1);
+  expect(anchors.main.update).toHaveBeenCalledOnce();
+  expect(crew!.update).not.toHaveBeenCalled();
+  studio.freeCamera = true;
+  studio.update(0.2);
+  expect(crew!.update).toHaveBeenCalledOnce();
 });

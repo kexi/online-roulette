@@ -1,4 +1,5 @@
 import { danceDepth, DanceDirector, type Choreography } from "./newsDance";
+import { inShot, showPerformer } from "./newsInShot";
 import { directSegment } from "./newsDirection";
 import { cameraPose, greetingSeconds, studioView } from "./newsCameras";
 import { walkOn, walkOnSeconds, lastPoseSeconds } from "./newsWalkOn";
@@ -205,6 +206,8 @@ export class NewsStudio {
   private danceFocus?: number;
   /** 動作確認画面での固定カメラ。 */
   wideDance = false;
+  /** 試着・回転ビューは本番カメラの外も描画する。 */
+  freeCamera = false;
   private readonly handPositions = Array.from({ length: 4 * armJoints.length }, () => new THREE.Vector3());
   private readonly contacts: THREE.Object3D[];
   private readonly frameSize = new THREE.Vector2(1, 1);
@@ -412,7 +415,11 @@ export class NewsStudio {
     if (finale) {
       const { score, start } = finale;
       // シークで挨拶から直接立ち上がる場合にも、寄り用の背景を残さない。
-      if (!this.director) this.updateCamera(start);
+      if (!this.director) {
+        this.updateCamera(start);
+        // 挨拶の寄りからシークしても、退場時に全員を定位置へ戻す。
+        for (const actor of this.performers) if (actor) showPerformer(actor, true);
+      }
       const t = shotTime - start;
       this.director ??= new DanceDirector(this, score);
       const entering = t < walkOnSeconds;
@@ -435,10 +442,14 @@ export class NewsStudio {
         : closing
           ? sampleAction("bow", shotTime - greetingSeconds)
           : neutral;
+    const preview = this.freeCamera || action !== "program";
+    const visibleInCut = (role: AnchorRole | "AD") => preview || inShot(this.shot, this.camera.aspect, role);
     const card = this.info?.cueCard(Math.max(0, this.remainingAtStart - this.segmentTime));
     const holder = action === "program" ? (this.info?.cueCardHolder ?? "AD") : "AD";
     for (const role of ["main", "sub"] as const) {
       const anchor = this.anchors[role];
+      const visible = showPerformer(anchor, visibleInCut(role));
+      if (!visible) continue;
       const holding = holder === role || anchors.holdCard;
       const trackHead = role === "sub" && action === "tpose" && subHead;
       const direction = action === "program" ? this.direction?.(role, shotTime, this.camera.position) : undefined;
@@ -452,7 +463,8 @@ export class NewsStudio {
       anchor.update(dt, holding ? { ...pose, holdCard: true } : pose, wind, direction);
     }
     this.contacts.forEach((joint, i) => joint.getWorldPosition(this.handPositions[i]));
-    if (this.crew) {
+    const crewVisible = this.crew && showPerformer(this.crew, visibleInCut("AD"));
+    if (this.crew && crewVisible) {
       const crewPose = sampleAction(action, actionTime, true);
       if (card && holder === "AD") this.crew.setCard(card);
       this.crew.update(dt, holder === "AD" ? crewPose : { ...crewPose, holdCard: false }, wind);

@@ -92,6 +92,11 @@ export class NewsAnchor {
     this.targetYaw = yaw;
   }
 
+  resume() {
+    this.dynamics.resume();
+    this.tissue.resume();
+  }
+
   update(dt: number, pose: NewsPose = neutral, wind: NewsWind = stillAir, direction?: Direction) {
     this.time += dt;
     const delivery = direction?.voice;

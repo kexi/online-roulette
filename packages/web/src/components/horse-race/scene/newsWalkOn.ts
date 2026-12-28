@@ -3,6 +3,7 @@ import { cycleSeconds, sampleAction, stride, type NewsPose } from "./newsActions
 import { danceDepth, danceOrigin } from "./newsDance";
 import type { NewsStudio } from "./newsStudio";
 import { walkOnFov } from "./newsCameras";
+import { showPerformer } from "./newsInShot";
 import { studioAir } from "./newsWind";
 
 const { lerp, smoothstep, radToDeg } = MathUtils;
@@ -79,7 +80,7 @@ export function walkOn(studio: NewsStudio, time: number, dt: number, wide: boole
     const { position, yaw, chairZ, pose } = walkOnPose(i, time, first[i]);
     const chair = studio.scene.getObjectByName(i === 0 ? "ChairL" : "ChairR");
     if (chair) chair.position.z = chairZ;
-    actor.group.visible = true;
+    showPerformer(actor, true);
     actor.group.position.copy(position);
     actor.group.rotation.y = yaw;
     actor.update(dt, pose, studioAir);

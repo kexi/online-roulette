@@ -155,6 +155,21 @@ class Lattice {
     }
   }
 
+  resume(rotation?: THREE.Quaternion) {
+    this.initialized = false;
+    this.velocity.set(0, 0, 0);
+    this.inertia.set(0, 0, 0);
+    for (const joint of this.knees) {
+      joint.velocity.set(0, 0, 0);
+      joint.acceleration.set(0, 0, 0);
+    }
+    for (const { position, previous } of this.points) {
+      if (rotation) position.applyQuaternion(rotation);
+      previous.copy(position);
+    }
+    for (const sleeve of this.sleeves) sleeve.resume();
+  }
+
   // 重力の向きはスタジオに固定する。袖は肘の上下で別々の座標系を使う。
   orient(body: THREE.Group, elapsed: number, chest?: THREE.Quaternion) {
     this.root ??= body.getObjectByName(this.upper) ?? body;
@@ -622,6 +637,7 @@ export class NewsDynamics {
   private readonly last = new THREE.Quaternion();
   private readonly current = new THREE.Quaternion();
   private remainder = 0;
+  private waking = false;
   private breath = 0;
   private lift = 0;
 
@@ -755,8 +771,21 @@ export class NewsDynamics {
     }
   }
 
+  resume() {
+    this.waking = true;
+  }
+
   update(dt: number, breath: number, lift = 0, wind: NewsWind = stillAir) {
-    const elapsed = Math.max(0, Math.min(0.1, dt));
+    const elapsed = this.waking ? 0 : Math.max(0, Math.min(0.1, dt));
+    if (this.waking) {
+      // 休止中の首の回転は慣性に含めず、毛束の頭に対する形だけを引き継ぐ。
+      const turn = this.head.quaternion.clone().multiply(this.current.invert());
+      this.hair.resume(turn);
+      for (const cloth of this.clothing) cloth.resume();
+      this.current.copy(this.head.quaternion);
+      this.remainder = 0;
+      this.waking = false;
+    }
     // 復帰直後は追いつく時間を制限。フレーム境界で頭部姿勢を飛ばさない。
     // 休止中も裾の接触補正は毎回、物理演算直後の形から適用する。
     this.remainder += elapsed;

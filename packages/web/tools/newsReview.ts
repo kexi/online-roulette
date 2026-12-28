@@ -447,6 +447,7 @@ function draw(now: number) {
   if (!inspectClothes) wireControl.checked = false;
   for (const wire of clothWires) wire.visible = wireControl.checked && wire.parent!.visible;
   studio.scene.background = tpose ? cyclorama : head ? backdrop : background;
+  studio.freeCamera = !!head;
   const shot = head ? "twoShot" : (subject as NewsShot);
   const phase = moving && !preview ? Math.floor(elapsed / 2) % 2 : 0;
   const cut = [subject, action, phase, moving, field("talk").checked].join("/");

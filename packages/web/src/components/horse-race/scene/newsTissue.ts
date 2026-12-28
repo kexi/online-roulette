@@ -335,6 +335,11 @@ export class NewsTissue {
     this.samples = bind(this.layer, this.groups, this.arms, role === "AD");
   }
 
+  resume() {
+    // 休止前の位置と復帰後の位置の差は、皮下組織の加速度に含めない。
+    this.mode = -1;
+  }
+
   update(dt: number) {
     const { state, layer } = this;
     const mode = Number(state.muscle) + 2 * Number(state.fat);
