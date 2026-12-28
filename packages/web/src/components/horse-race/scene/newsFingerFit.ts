@@ -46,22 +46,35 @@ function patch(geometry: BufferGeometry, select: (i: number) => boolean) {
     }
   }
   const outward = sites.map(() => new Vector3());
-  const e = new Vector3(),
-    f = new Vector3();
+  const triangles = new Uint32Array(faces);
   function normals(points: Vector3[]) {
     for (const n of outward) n.set(0, 0, 0);
-    for (let k = 0; k < faces.length; k += 3) {
-      const a = faces[k],
-        b = faces[k + 1],
-        c = faces[k + 2];
-      e.subVectors(points[b], points[a]).cross(f.subVectors(points[c], points[a]));
-      outward[a].add(e);
-      outward[b].add(e);
-      outward[c].add(e);
+    for (let k = 0; k < triangles.length; k += 3) {
+      const a = triangles[k],
+        b = triangles[k + 1],
+        c = triangles[k + 2];
+      const o = points[a],
+        p = points[b],
+        q = points[c];
+      const dx = p.x - o.x,
+        dy = p.y - o.y,
+        dz = p.z - o.z;
+      const ux = q.x - o.x,
+        uy = q.y - o.y,
+        uz = q.z - o.z;
+      const x = dy * uz - dz * uy,
+        y = dz * ux - dx * uz,
+        z = dx * uy - dy * ux;
+      for (let i = k; i < k + 3; ++i) {
+        const normal = outward[triangles[i]];
+        normal.x += x;
+        normal.y += y;
+        normal.z += z;
+      }
     }
     return outward;
   }
-  return { sites, count, faces, normals };
+  return { sites, count, faces: triangles, normals };
 }
 
 interface Contact {
@@ -179,18 +192,29 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
     return { i, point, a: id < 0 ? wrist : root(id), b: frame[id] ?? wrist, t: uv1.getY(i) };
   });
   const points = samples.map(() => new Vector3());
-  const buffer = samples.map(() => new Vector3());
+  // 繰り返しごとに各頂点の隣接配列を辿らず、座標と重みを連続して読む。
+  // 指先の接触が0.1mm未満で変わるので、逆変換までは倍精度を使う。
+  const current = new Float64Array(samples.length * 3);
+  const buffer = new Float64Array(current.length);
+  const neighbors: number[] = [];
+  const coefficients: number[] = [];
   const rows = adjacent.flatMap((ids, i) => {
     const { base, fold, finger } = movable[i];
     const fixed = !base && !fold;
     if (fixed) return [];
     const weight = ids.map(j => 1 / Math.max(0.0007, samples[i].point.distanceTo(samples[j].point)));
     const sum = weight.reduce((a, b) => a + b, 0);
-    return [{ index: i, ids, weights: weight.map(w => w / sum), base, fold, finger }];
+    const start = neighbors.length;
+    for (const j of ids) neighbors.push(3 * j);
+    for (const w of weight) coefficients.push(w / sum);
+    return [{ offset: 3 * i, start, end: neighbors.length, base, fold, finger }];
   });
+  const indices = new Uint32Array(neighbors);
+  const weights = new Float64Array(coefficients);
   const press = cardPressure(hand, pads);
   let wasPressed = 0;
   const matrix = new Matrix4();
+  const inverse = new Matrix3();
   const v = new Vector3();
   return () => {
     const changed =
@@ -206,7 +230,7 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
     for (let j = 0; j < samples.length; ++j) {
       const { point, a, b, t } = samples[j];
       points[j].copy(point).applyMatrix4(a).lerp(v.copy(point).applyMatrix4(b), t);
-      buffer[j].copy(points[j]);
+      points[j].toArray(current, 3 * j);
     }
     for (let finger = 1; finger < 5; ++finger) {
       const hinge = 3 * finger + 1;
@@ -219,28 +243,58 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
     const grip = hand.cardGrip.crew ? hand.cardGrip.pressure : 0;
     const clench = Math.max(grip, bend[1], bend[2], bend[3], bend[4]);
     const passes = clench ? 12 : 8;
+    buffer.set(current);
     for (let pass = 0; pass < passes; pass++) {
       const release = pass < 8 ? 0 : 1 - clench;
-      const src = pass % 2 ? buffer : points;
-      const dst = pass % 2 ? points : buffer;
+      const src = pass % 2 ? buffer : current;
+      const dst = pass % 2 ? current : buffer;
       for (let j = 0; j < rows.length; ++j) {
-        const { index, ids, weights, base, fold, finger } = rows[j];
+        const { offset, start, end, base, fold, finger } = rows[j];
         const amount = (base + fold * bend[finger]) * (1 - release);
         const fixed = amount === 0;
         if (fixed) continue;
-        const target = dst[index].copy(src[index]).multiplyScalar(1 - amount);
-        for (let k = 0; k < ids.length; ++k) target.addScaledVector(src[ids[k]], weights[k] * amount);
+        let x = src[offset] * (1 - amount);
+        let y = src[offset + 1] * (1 - amount);
+        let z = src[offset + 2] * (1 - amount);
+        for (let k = start; k < end; ++k) {
+          const neighbor = indices[k];
+          const w = weights[k] * amount;
+          x += src[neighbor] * w;
+          y += src[neighbor + 1] * w;
+          z += src[neighbor + 2] * w;
+        }
+        dst[offset] = x;
+        dst[offset + 1] = y;
+        dst[offset + 2] = z;
       }
+    }
+    for (let j = 0; j < rows.length; ++j) {
+      const { offset } = rows[j];
+      points[offset / 3].fromArray(current, offset);
     }
     press(points);
     const outward = normals(points);
     // three.js が位置と法線に再度スキニングを掛けるため、同じ混合行列で逆変換する。
     for (let j = 0; j < count; ++j) {
       const { i, a, b, t } = samples[j];
-      for (let k = 0; k < 16; ++k) matrix.elements[k] = a.elements[k] * (1 - t) + b.elements[k] * t;
-      matrix.invert();
-      const p = points[j].applyMatrix4(matrix);
-      const n = outward[j].transformDirection(matrix);
+      // ボーンはアフィン変換だけなので、平行移動を先に戻せば逆行列は3×3で足りる。
+      const left = a.elements,
+        right = b.elements;
+      const rest = 1 - t;
+      const p = points[j];
+      p.x -= left[12] * rest + right[12] * t;
+      p.y -= left[13] * rest + right[13] * t;
+      p.z -= left[14] * rest + right[14] * t;
+      const m = inverse.elements;
+      for (let col = 0; col < 3; ++col) {
+        const source = col * 4;
+        const target = col * 3;
+        m[target] = left[source] * rest + right[source] * t;
+        m[target + 1] = left[source + 1] * rest + right[source + 1] * t;
+        m[target + 2] = left[source + 2] * rest + right[source + 2] * t;
+      }
+      p.applyMatrix3(inverse.invert());
+      const n = outward[j].applyMatrix3(inverse).normalize();
       position.setXYZ(i, p.x, p.y, p.z);
       normal.setXYZ(i, n.x, n.y, n.z);
     }
