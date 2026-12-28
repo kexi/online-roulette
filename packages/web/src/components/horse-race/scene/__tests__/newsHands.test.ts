@@ -143,7 +143,7 @@ it("3人ともカンペを上下しても両親指は裏表紙、ほかの8指�
   }
 });
 
-it("3人ともカンペを点ではなく指腹で支え、掌の三角形が紙や台紙の端に食い込まない", () => {
+it("3人とも指腹で紙を支え、ADは母指球を台紙の縁に当てて中指から小指を寄せる", () => {
   for (const actor of cast.actors) {
     const skin = skinAt(actor, sampleAction("cue", 1.34));
     const { uv1, palmMap } = skin.geometry.attributes;
@@ -152,10 +152,15 @@ it("3人ともカンペを点ではなく指腹で支え、掌の三角形が紙
       skin.getVertexPosition(i, new Vector3()).applyMatrix4(frame)
     );
     const contacts = Array<number>(10).fill(0);
+    const totalY = Array<number>(10).fill(0);
+    const web = [Infinity, Infinity];
     let heel = 0;
     for (const [i, p] of points.entries()) {
       const digit = uv1.getX(i);
       if (!digit) continue;
+      const side = digit > 0 ? 1 : 0;
+      const thenar = palmMap.getX(i) > 8 && palmMap.getY(i) > 42 && palmMap.getY(i) < 79 && palmMap.getW(i) < 1.7;
+      if (thenar) web[side] = Math.min(web[side], Math.hypot(Math.abs(p.x) - 0.203, p.z + 0.0155));
       const besideCover = digit > 0 && Math.abs(p.x - 0.203) < 0.0004 && p.z > -0.0155 && p.z < -0.0095;
       if (besideCover && palmMap.getW(i) < 0.45) heel++;
       const pad = palmMap.getW(i) > 1.79 && Math.abs(p.x) < 0.2 && Math.abs(p.y) < 0.15;
@@ -163,11 +168,23 @@ it("3人ともカンペを点ではなく指腹で支え、掌の三角形が紙
       const finger = Math.ceil(Math.abs(digit) / 3) - 1;
       const distance = finger === 0 ? -0.0155 - p.z : p.z;
       const touching = distance >= 0 && distance < 0.00035;
-      if (touching) contacts[(digit > 0 ? 5 : 0) + finger]++;
+      if (!touching) continue;
+      const id = side * 5 + finger;
+      contacts[id]++;
+      totalY[id] += p.y;
     }
     expect(Math.min(...contacts), actor.group.name).toBeGreaterThanOrEqual(6);
     const crew = actor.group.name === "AD";
-    if (crew) expect(heel).toBeGreaterThanOrEqual(3);
+    if (crew) {
+      expect(heel).toBeGreaterThanOrEqual(3);
+      expect(Math.max(...web)).toBeLessThan(0.001);
+      const center = totalY.map((y, i) => y / contacts[i]);
+      for (const i of [1, 6]) {
+        const [index, middle, ring, little] = center.slice(i, i + 4);
+        const close = Math.max(middle - ring, ring - little);
+        expect(index - middle).toBeGreaterThan(close + 0.002);
+      }
+    }
 
     const faces = skin.geometry.index!.array;
     for (const [width, back, front] of [

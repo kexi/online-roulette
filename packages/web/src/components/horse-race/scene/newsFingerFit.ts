@@ -63,11 +63,19 @@ function patch(geometry: BufferGeometry, select: (i: number) => boolean) {
   return { sites, count, faces, normals };
 }
 
+interface Contact {
+  index: number;
+  finger: number;
+  distal: boolean;
+  web: boolean;
+}
+
 // 紙に触れた指腹は中央が平らになり、左右へ少し広がる。紙の裏は
 // 親指の腹だけが当たる。側面では掌の縁を台紙の外側に残す。
-function cardPressure(hand: Hand, pads: { index: number; finger: number; distal: boolean }[]) {
+function cardPressure(hand: Hand, pads: Contact[]) {
   const { cardGrip, sign } = hand;
   const centers = Array.from({ length: 5 }, () => new Vector3());
+  const spread = cardGrip.crew ? 1.13 : 1;
   const inverse = new Matrix4();
   const p = new Vector3();
   return (points: Vector3[]) => {
@@ -83,30 +91,37 @@ function cardPressure(hand: Hand, pads: { index: number; finger: number; distal:
       const near = d >= 0 && d < c.z && Math.abs(p.x) < 0.2 * size;
       if (near) c.set(p.x, p.y, d);
     }
-    for (const { index, finger, distal } of pads) {
+    for (const { index, finger, distal, web } of pads) {
       const v = points[index];
       p.subVectors(v, hand.arm.end).applyMatrix4(plane);
       if (distal) {
         const c = centers[finger];
         const thumb = finger === 0;
         const d = (thumb ? -0.0155 * size - p.z : p.z) - c.z;
-        const clear = d < 0 || d > 0.005 || Math.abs(p.x) > 0.2 * size;
+        const clear = d < 0 || d >= 0.0046 * spread || Math.abs(p.x) > 0.2 * size;
         if (clear) continue;
         const radius = Math.hypot(p.x - c.x, p.y - c.y);
-        const stress = pressure * (1 - smoothstep(d, 0.0008, 0.0046)) * (1 - smoothstep(radius, 0.0035, 0.009));
+        const stress =
+          pressure * (1 - smoothstep(d / spread, 0.0008, 0.0046)) * (1 - smoothstep(radius / spread, 0.0035, 0.009));
         p.z += (thumb ? 1 : -1) * 0.965 * d * stress;
         p.x += (p.x - c.x) * 0.065 * stress;
         p.y += (p.y - c.y) * 0.065 * stress;
       } else {
         // 台紙の角をまたぐ辺も食い込まないよう、手が当たる部分を
         // 裏側の角に接する斜面に沿わせる。
-        const depth = Math.abs(p.z + 0.0155 * size);
-        const surface = 0.203 * size + 0.0001 + 0.065 * (p.z + 0.0155 * size);
+        const offset = p.z + 0.0155 * size;
+        const depth = Math.abs(offset);
+        // 母指球は面に斜めに当たる。小指側と同様に真横に押すと
+        // 水かきの裏を通る辺が台紙を横切る。
+        const slope = web ? 0.84 : 0.065;
+        const surface = 0.203 * size + 0.0001 + slope * offset;
         const distance = p.x * sign - surface;
         const clear = depth > 0.012 || distance > 0.005 || distance < -0.003;
         if (clear) continue;
         const stress = pressure * (1 - smoothstep(distance, 0.0009, 0.0048)) * (1 - smoothstep(depth, 0.005, 0.012));
-        p.x -= sign * stress * distance;
+        const shift = (stress * distance) / (web ? 1 + slope * slope : 1);
+        p.x -= sign * shift;
+        if (web) p.z += slope * shift;
       }
       v.copy(p).applyMatrix4(inverse).add(hand.arm.end);
     }
@@ -129,7 +144,7 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
   const root = (id: number) => (id % 3 === 0 ? wrist : frame[id - 1]);
 
   const movable: number[] = [];
-  const pads: { index: number; finger: number; distal: boolean }[] = [];
+  const pads: Contact[] = [];
   const { sites, count, faces, normals } = patch(geometry, i => {
     const sameHand = uv1.getX(i) * sign > 0;
     if (!sameHand) return false;
@@ -138,11 +153,12 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
     const distal = palmMap.getW(i) > 1.79;
     const face = palmMap.getZ(i) * (distal && finger === 0 ? -1 : 1);
     const heel = palmMap.getX(i) < -10 && palmMap.getY(i) > 31 && palmMap.getY(i) < 88;
-    const edge = heel && palmMap.getW(i) < 0.45;
+    const web = hand.cardGrip.crew && !distal && palmMap.getX(i) > 6 && palmMap.getY(i) > 42 && palmMap.getY(i) < 82;
+    const edge = web || (heel && palmMap.getW(i) < 0.45);
     const pressing = face > 0.1 && (distal || edge);
     const active = amount > 0 || pressing;
     if (!active) return false;
-    if (pressing) pads.push({ index: movable.length, finger, distal });
+    if (pressing) pads.push({ index: movable.length, finger, distal, web });
     movable.push(amount);
     return true;
   });
@@ -186,13 +202,19 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
       buffer[j].copy(points[j]);
     }
     // 偶数回で元のバッファに戻る。周囲1列は動かさず爪先との境界を保つ。
-    for (let pass = 0; pass < 8; pass++) {
+    // 中指から小指を寄せた時だけ水かきの鋭い折れを緩める。
+    // 指を離す途中で回数だけを切り替えると輪郭が跳ねる。
+    const grip = hand.cardGrip.crew ? hand.cardGrip.pressure : 0;
+    const passes = grip ? 12 : 8;
+    for (let pass = 0; pass < passes; pass++) {
+      const release = pass < 8 ? 0 : 1 - grip;
       const src = pass % 2 ? buffer : points;
       const dst = pass % 2 ? points : buffer;
       for (let j = 0; j < rows.length; ++j) {
         const { index, ids, weights, keep } = rows[j];
         const target = dst[index].copy(src[index]).multiplyScalar(keep);
         for (let k = 0; k < ids.length; ++k) target.addScaledVector(src[ids[k]], weights[k]);
+        if (release) target.lerp(src[index], release);
       }
     }
     press(points);

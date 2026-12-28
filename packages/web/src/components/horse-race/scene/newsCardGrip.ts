@@ -12,20 +12,20 @@ function cardPose(hand: Hand, crew: boolean) {
   const isLeft = sign > 0;
   if (crew) {
     const right: Fingering = [
-      [-13, 7.81, 29, 8],
-      [1, 56.07, 45, 20],
-      [0.65, 69.43, 36, 13],
-      [4.8, 63.19, 49, 11],
-      [6.2, 60.68, 48, 24],
+      [-13, 11.6, 29.5, 9.5],
+      [0.2, 62.05, 43.5, 18],
+      [-1.8, 81.12, 24.5, 3.5],
+      [5.3, 80.27, 24, 10.5],
+      [10.4, 76.06, 25, 17],
     ];
     const left: Fingering = [
-      [-13, 7.5, 32, 9],
-      [-1.2, 67.71, 33, 10],
-      [0, 63.17, 44, 16],
-      [4.8, 63.66, 39, 18],
-      [4.1, 50.88, 50, 26],
+      [-13, 15.16, 30, 9],
+      [0.4, 75.37, 28, 9],
+      [-2.1, 82.63, 21, 8.5],
+      [3.7, 78.88, 22, 14],
+      [9.3, 65.93, 33, 16.5],
     ];
-    const [yaw, pitch, roll] = isLeft ? [-86, -12, -76] : [-81, 1, -66];
+    const [yaw, pitch, roll] = isLeft ? [-82.9, -10.7, -77.9] : [-82, -0.2, -68.7];
     const wrist = new THREE.Quaternion()
       .setFromEuler(new THREE.Euler(pitch * rad, yaw * sign * rad, roll * sign * rad, "YXZ"))
       .multiply(palm)
@@ -64,11 +64,12 @@ export function gripCueCard(hand: Hand, role: Person) {
   // 高い側で支え、低い側は少し下から押さえる。めくっても手の位置は紙面基準。
   const offset = sub ? 0.013 : -0.016;
   const isLeft = hand.sign > 0;
-  const x = crew ? (isLeft ? 0.0131 : 0.0168) : 0.0036;
+  const x = crew ? (isLeft ? 0.0095 : 0.0137) : 0.0036;
   const height = crew ? (isLeft ? -0.065 : -0.032) : -0.026 + hand.sign * offset;
-  const z = crew ? (isLeft ? -0.077 : -0.075) : -0.09;
+  const z = crew ? (isLeft ? -0.0754 : -0.0724) : -0.09;
   const local = crew ? boardTilt.clone().invert().multiply(pose.wrist) : pose.wrist;
   return {
+    crew,
     plane: new THREE.Matrix4().makeRotationFromQuaternion(local),
     pressure: 0,
     size: 1,

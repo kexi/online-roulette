@@ -167,7 +167,9 @@ def restore_elbow(p, t, upper, lower, side):
     spread = np.exp(-((x / 0.029) ** 2) - ((z - 0.061) / 0.053) ** 2)
     target = (0.20 + 0.095 * (y / 0.040) ** 2) * (t - 32 / 56)
     spacing = 0.60 * (target - x) * spread * release**2 * (3 - 2 * release)
-    p += spacing[:, None] * along
+    # Broaden the bottom of the crease on its tangent only. Inflating
+    # the flexor pad further rounds the arm even when it is extended.
+    p += (spacing + 0.16 * x * lift)[:, None] * along
     p += lift[:, None] * (0.024 * bend + (0.004 * side * roll)[:, None] * across)
 
 
