@@ -363,6 +363,24 @@ it("ADがカンペを支える両肘の内側は体積を保ち、深い折り�
   }
 });
 
+it("女性が膝に手を置いて座るときも、スカートの左右端は鋭く折り返さない", () => {
+  const actor = cast.actors[1];
+  skinAt(actor, sampleAction("sit", 2.74));
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const { uv, _cloth: seam } = skirt.geometry.attributes;
+  for (const side of [0.25, 0.75]) {
+    const hem = Array.from({ length: uv.count }, (_, i) => i)
+      .filter(i => seam.getW(i) === 0 && Math.abs(uv.getX(i) - side) < 0.1)
+      .sort((a, b) => uv.getX(a) - uv.getX(b))
+      .map(i => skirt.getVertexPosition(i, new Vector3()));
+    expect(hem.length).toBeGreaterThan(8);
+    const edges = hem.slice(1).map((end, i) => end.clone().sub(hem[i]).normalize());
+    for (let i = 1; i < edges.length; ++i) {
+      expect(edges[i - 1].dot(edges[i])).toBeGreaterThan(0.5);
+    }
+  }
+});
+
 it("カンペの両端は指腹の接する面に残り、束の上で中央と下端がたわむ", () => {
   for (const actor of cast.actors) {
     skinAt(actor, sampleAction("cue", 1.3));

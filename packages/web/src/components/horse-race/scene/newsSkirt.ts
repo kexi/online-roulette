@@ -14,20 +14,25 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const c = Math.cos(a),
       s = Math.sin(a);
     const front = Math.sign(c) * Math.abs(c) ** 0.66;
+    // 脇では前裾が膝に乗る面から、後ろ裾が垂れる面へ滑らかに回る。
+    // 正負で分けたべき乗は脇線の傾きが無限大になり、裾先が尖る。
+    const radius = 0.33 * (1 - smoothstep(Math.abs(c), 0.19, 0.62));
+    const turn = c / (c * c + radius * radius) ** 0.17;
     const edge = Math.max(0, -cut.getW(i));
     // ウエスト位置を補正しても膝から裾までの長さは型紙の実寸に従う。
     const station = hip.y - rest.getY(i);
     const sitting = station + 0.058;
     const flare = smoothstep(t, 0.2, 1);
     const waist = 1 - smoothstep(t, 0.1, 0.31);
-    const width = 0.164 + 0.026 * flare;
-    const lap = Math.max(0, front);
-    const out = sitting + 0.093 * lap * (1 - smoothstep(sitting, 0.16, 0.47)) - 0.136 * Math.max(0, -front);
+    const wrap = smoothstep(station, 0.24, 0.41) * s * s;
+    const width = 0.164 + 0.026 * flare - 0.018 * wrap;
+    const lap = 0.5 * (turn + Math.hypot(turn, radius));
+    const out = sitting + 0.093 * lap * (1 - smoothstep(sitting, 0.16, 0.47)) - 0.136 * (lap - turn);
     const around = smoothstep(out, 0.35, 0.49);
     const across = 0.079 - 0.042 * Math.max(0, out);
-    const top = front * across + 0.023 * Math.sin(Math.abs(s) * Math.PI) + 0.006 * lap;
+    const top = turn * across + 0.023 * Math.sin(Math.abs(s) * Math.PI) + 0.006 * lap;
     const corner = clamp((out - 0.36) / 0.14, 0, 1);
-    const d = Math.min(out, 0.36) + 0.092 * Math.sin(Math.PI * 0.5 * corner);
+    const d = Math.min(out, 0.36) + 0.092 * Math.sin(Math.PI * 0.5 * corner) - (0.036 - 0.078 * c) * wrap;
     const drape = top - 0.106 * corner ** 2 - 0.044 * around * (1 - lap);
     const panel = new Vector3().fromBufferAttribute(rest, i).sub(hip);
     return { i, front, s, c, station, flare, waist, width, d, drape, panel, edge };
