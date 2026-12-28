@@ -10,6 +10,7 @@ from geometry import Mesh, curve, glb
 from hair import bind_head_contact, build_hair
 from head import INPUTS, build_head, checked
 from head_visibility import bake_visibility
+from headset import equipment
 from menswear import lapel_microphone
 from tailoring import outfit
 
@@ -57,77 +58,6 @@ def microphone(body, jacket):
     return mic
 
 
-def equipment(body, polo):
-    band = Mesh("AD_Headset", body.joint)
-    a = np.linspace(0, np.pi, 49)
-    band.tube(
-        np.stack([0.093 * np.cos(a), 1.586 + 0.124 * np.sin(a), np.full_like(a, 0.103)], axis=1),
-        0.006,
-        "Headset",
-        12,
-        1.65,
-    )
-    band.ellipsoid((-0.094, 1.589, 0.103), (0.006, 0.015, 0.017), "Headset")
-    band.ellipsoid((0.100, 1.558, 0.108), (0.011, 0.038, 0.029), "Headset")
-    band.ellipsoid((0.110, 1.558, 0.108), (0.008, 0.026, 0.022), "Radio")
-    boom = Mesh("AD_Microphone", body.joint)
-    boom.tube(
-        curve([(0.102, 1.545, 0.127), (0.103, 1.524, 0.183), (0.069, 1.512, 0.227), (0.032, 1.510, 0.236)], 26),
-        0.0026,
-        "Headset",
-    )
-    boom.ellipsoid((0.027, 1.510, 0.238), (0.013, 0.006, 0.007), "Mic")
-    badge = body.layer("Pass")
-    for side in [-1, 1]:
-        path = curve(
-            [
-                (side * 0.043, 1.418, 0.132),
-                (side * 0.075, 1.335, 0.188),
-                (side * 0.063, 1.248, 0.205),
-                (side * 0.015, 1.163, 0.204),
-            ],
-            28,
-        )
-        # Keep the strap on the finished knit even over the shoulder seam.
-        for p in path:
-            if body.shoulder - 0.23 < p[1] < body.shoulder + 0.011:
-                p[2] = max(p[2], surface_depth(polo, "StaffShirt", p[0], p[1]) + 0.003)
-        # Bridge abrupt height changes at the collar without letting the
-        # ribbon dip underneath the measured shirt surface.
-        for _ in range(12):
-            path[1:-1, 2] = np.maximum(path[1:-1, 2], 0.5 * (path[2:, 2] + path[:-2, 2]))
-        badge.tube(path, 0.005, "Lanyard", 10, 0.36)
-    badge.box((0, 1.134, 0.207), (0.063, 0.09, 0.004), "PassCard")
-    badge.box((0, 1.163, 0.210), (0.056, 0.014, 0.001), "Lanyard")
-    badge.box((-0.015, 1.132, 0.210), (0.018, 0.025, 0.001), "Lanyard")
-    for j in range(3):
-        badge.box((0.012, 1.143 - j * 0.011, 0.210), (0.026, 0.003, 0.001), "Headset")
-    radio = body.layer("Radio")
-    radio.box((-0.172, 0.967, -0.043), (0.062, 0.105, 0.04), "Radio")
-    radio.tube([(-0.187, 1.011, -0.042), (-0.195, 1.069, -0.045)], 0.004, "Radio")
-    radio.box((-0.155, 0.972, -0.019), (0.025, 0.054, 0.036), "Clip")
-    cable = curve(
-        [
-            (-0.163, 1.01, -0.05),
-            (-0.133, 1.058, -0.04),
-            (-0.114, 1.17, -0.018),
-            (-0.074, 1.32, 0.003),
-            (-0.052, 1.365, 0.035),
-            (-0.041, 1.395, 0.063),
-        ],
-        40,
-    )
-    radio.tube(cable, 0.0016, "Headset")
-    band.tube(
-        curve(
-            [(-0.043, 1.394, 0.062), (-0.052, 1.46, 0.05), (-0.077, 1.523, 0.082), (-0.085, 1.589, 0.103)], 32
-        ),
-        0.0016,
-        "Headset",
-    )
-    return band, boom, badge, radio
-
-
 def cue():
     origin = (0, 1.32, 0.42)
     card = Mesh("CueCard", origin)
@@ -163,7 +93,7 @@ def main():
         garments, jacket = outfit(form)
         clothes.extend(garments)
         if form.crew:
-            gear.extend(equipment(form, jacket))
+            gear.extend(equipment(form, jacket, head, cap, surface_depth))
             gear.extend(cue())
         else:
             gear.append(microphone(form, jacket))

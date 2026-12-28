@@ -1,0 +1,248 @@
+import { readFileSync } from "node:fs";
+import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { expandNormals } from "../models";
+import { neutral, sampleAction, type NewsPose } from "../newsActions";
+import { NewsCrew } from "../newsCrew";
+import { sampleFrame, type Choreography } from "../newsDance";
+import { HairContact } from "../newsHairContact";
+import { modelBytes } from "./modelBytes";
+
+const dance: Choreography = JSON.parse(
+  readFileSync(new URL("../../../../../public/models/news/dance.json", import.meta.url), "utf8")
+);
+let actor: NewsCrew;
+let head: THREE.Object3D;
+const material = new THREE.MeshStandardMaterial();
+
+beforeAll(async () => {
+  const read = async (model: string) => {
+    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+    return expandNormals(await loader.parseAsync(await modelBytes(`news-${model}.glb`), ""));
+  };
+  const [human, wardrobe, equipment] = await Promise.all(["ad", "wardrobe", "equipment"].map(read));
+  actor = new NewsCrew({ human, wardrobe, equipment }, () => material);
+  head = actor.group.getObjectByName("AD_Head")!;
+});
+
+afterAll(() => {
+  actor.dispose();
+  material.dispose();
+});
+
+function setPose(pose: NewsPose) {
+  actor.update(1 / 30, pose);
+  actor.group.updateMatrixWorld(true);
+}
+
+function part(layer: string, name: string) {
+  let found: THREE.Mesh | undefined;
+  actor.group.traverse(node => {
+    const match =
+      node instanceof THREE.Mesh && node.name === name && (node.userData.garment ?? node.userData.layer) === layer;
+    if (match) found = node;
+  });
+  if (!found) throw new Error(`Missing ${layer}.${name}`);
+  return found;
+}
+
+function points(mesh: THREE.Mesh) {
+  return Array.from({ length: mesh.geometry.attributes.position.count }, (_, i) =>
+    mesh.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(mesh.matrixWorld)
+  );
+}
+
+function nearest(a: THREE.Vector3[], b: THREE.Vector3[]) {
+  let gap = Infinity;
+  for (const p of a) for (const q of b) gap = Math.min(gap, p.distanceToSquared(q));
+  return Math.sqrt(gap);
+}
+
+it("ADが振り向いても踊っても、腰と耳の端子から同じケーブルが離れない", () => {
+  const cable = part("Radio", "Headset");
+  expect(cable).toBeInstanceOf(THREE.SkinnedMesh);
+  const sockets = part("Radio", "EarPad");
+  const y = sockets.geometry.getAttribute("position");
+  for (const pose of [
+    neutral,
+    { ...neutral, yaw: -0.8, pitch: 0.2 },
+    { ...neutral, yaw: 0.8, pitch: -0.2 },
+    ...[364, 401, 456, 555].map(frame => sampleFrame(dance, frame).actors[2]),
+  ]) {
+    setPose(pose);
+    const lead = points(cable);
+    expect(nearest(lead, points(part("equipment", "Radio")))).toBeLessThan(0.002);
+    const rubber = points(sockets);
+    const aerial = rubber.filter((_, i) => y.getY(i) > 0.99);
+    expect(aerial.length).toBeGreaterThan(0);
+    expect(nearest(lead, rubber)).toBeLessThan(0.002);
+    expect(nearest(lead, aerial)).toBeGreaterThan(0.008);
+  }
+});
+
+function clearance(surface: THREE.Mesh) {
+  const cloth = points(surface);
+  const indices = surface.geometry.index!;
+  const triangle = new THREE.Triangle();
+  const normal = new THREE.Vector3();
+  const delta = new THREE.Vector3();
+  return (p: THREE.Vector3) => {
+    let gap = Infinity;
+    for (let i = 0; i < indices.count; i += 3) {
+      triangle.set(cloth[indices.getX(i)], cloth[indices.getX(i + 1)], cloth[indices.getX(i + 2)]);
+      triangle.closestPointToPoint(p, delta).sub(p);
+      const closer = delta.lengthSq() < gap * gap;
+      if (closer) gap = -Math.sign(triangle.getNormal(normal).dot(delta)) * delta.length();
+    }
+    return gap;
+  };
+}
+
+it("腰をひねってもベルトがシャツの外周に沿い、無線機は取付部から離れない", () => {
+  const belt = part("Radio", "Belt");
+  const clip = part("Radio", "IntercomMount");
+  const panel = part("Radio", "RadioPanel");
+  const shirt = part("Polo", "StaffShirt");
+  const uv = belt.geometry.getAttribute("uv");
+  const samples = Array.from({ length: uv.count }, (_, i) => i).filter(
+    i => Math.abs(uv.getY(i) - 0.9625) < 0.002 && Math.abs(uv.getX(i) * 10 - Math.round(uv.getX(i) * 10)) < 0.002
+  );
+  const pairs = Array.from({ length: 10 }, (_, section) =>
+    samples.filter(i => Math.round(uv.getX(i) * 10) === section)
+  );
+  const middle = Array.from({ length: uv.count }, (_, i) => i).filter(i => uv.getX(i) < 0.0001);
+  const bottom = middle.find(i => uv.getY(i) < 0.001)!;
+  const top = middle.find(i => uv.getY(i) > 0.999)!;
+  expect(pairs.every(pair => pair.length === 2)).toBe(true);
+  for (const pose of [
+    sampleAction("sit", 4, true),
+    ...[364, 405, 456].map(frame => sampleFrame(dance, frame).actors[2]),
+  ]) {
+    setPose(pose);
+    const gap = clearance(shirt);
+    const waist = points(belt);
+    // 表と裏は同じUV。剣先が重なる区間でも内側の浮きと厚みを独立に検査する。
+    for (const [a, b] of pairs) {
+      const inner = Math.min(gap(waist[a]), gap(waist[b]));
+      const thickness = waist[a].distanceTo(waist[b]);
+      expect(inner).toBeGreaterThan(0.0001);
+      expect(inner).toBeLessThan(0.006);
+      expect(thickness).toBeGreaterThan(0.002);
+      expect(thickness).toBeLessThan(0.008);
+    }
+    expect(nearest(points(clip), waist)).toBeLessThan(0.006);
+    const seated = !pose.dance;
+    if (seated) {
+      const width = waist[top].distanceTo(waist[bottom]);
+      expect(width).toBeGreaterThan(0.036);
+      expect(width).toBeLessThan(0.043);
+      expect(Math.min(...points(part("Radio", "Buckle")).map(gap))).toBeGreaterThan(0.001);
+    }
+  }
+  const shift = panel.position.clone();
+  actor.group.rotation.y = Math.PI;
+  actor.update(0, sampleFrame(dance, 456).actors[2]);
+  actor.group.rotation.y = 0;
+  expect(panel.position.distanceTo(shift)).toBeLessThan(0.00001);
+});
+
+it("無線機の本体は踊りに追従して振れ、板ばねの軸から外れない", () => {
+  const spring = part("Radio", "IntercomMount");
+  const radio = part("Radio", "Radio");
+  const display = part("Radio", "RadioPanel");
+  const hinge = new THREE.Vector3(0.1266322, 0.93678112, -0.0026944);
+  const swings = [];
+  for (let frame = 344; frame <= 362; frame += 2) {
+    setPose(sampleFrame(dance, frame).actors[2]);
+    const pivot = spring.localToWorld(hinge.clone());
+    for (const item of [radio, display]) {
+      expect(item.localToWorld(hinge.clone()).distanceTo(pivot)).toBeLessThan(0.0001);
+    }
+    swings.push(spring.quaternion.angleTo(radio.quaternion));
+  }
+  expect(Math.max(...swings)).toBeLessThan(0.1);
+  expect(Math.max(...swings) - Math.min(...swings)).toBeGreaterThan(0.012);
+});
+
+it("前傾時は名札が垂れ、ストラップと襟のケーブル留めは外れない", () => {
+  const pass = part("Pass", "PassCard");
+  const cord = part("Pass", "Lanyard");
+  const swivel = part("Pass", "Clip");
+  const keeper = part("Pass", "CableClip");
+  const wire = part("Radio", "Headset");
+  const leaning = sampleAction("sit", 1.8, true);
+  actor.update(0.12, leaning);
+  actor.group.updateMatrixWorld(true);
+  const upright = new THREE.Vector3(0, 1, 0).transformDirection(pass.matrixWorld);
+  const chest = new THREE.Vector3(0, 1, 0).transformDirection(cord.matrixWorld);
+  expect(upright.y).toBeGreaterThan(0.99);
+  expect(upright.y - chest.y).toBeGreaterThan(0.03);
+  expect(nearest(points(cord), points(swivel))).toBeLessThan(0.002);
+  expect(nearest(points(keeper), points(wire))).toBeLessThan(0.002);
+  const suspended = points(cord);
+  actor.update(0, leaning);
+  actor.group.updateMatrixWorld(true);
+  const paused = points(cord);
+  expect(Math.max(...suspended.map((v, i) => v.distanceTo(paused[i])))).toBeLessThan(0.00001);
+});
+
+it("耳に硬い筐体が触れず、風防は頬と唇から離れて口角の脇にある", () => {
+  setPose(neutral);
+  const skin = points(part("body", "Face"));
+  const pad = nearest(skin, points(part("equipment", "EarPad")));
+  expect(pad).toBeGreaterThan(0.00025);
+  expect(pad).toBeLessThan(0.003);
+  expect(nearest(skin, points(part("equipment", "Headset")))).toBeGreaterThan(0.005);
+  const foam = part("mic", "Mic");
+  expect(nearest(skin, points(foam))).toBeGreaterThan(0.02);
+  foam.geometry.computeBoundingBox();
+  const box = foam.geometry.boundingBox!;
+  expect(box.min.x).toBeGreaterThan(0.037);
+  expect(box.min.z).toBeGreaterThan(0.114);
+  expect(box.min.y).toBeGreaterThan(0.034);
+  expect(box.max.y).toBeLessThan(0.058);
+});
+
+it("装着時だけ左右のパッドと頭頂バンドが近くの毛束の横滑りを抑える", () => {
+  const contact = new HairContact("AD", head, actor.group);
+  const band = part("equipment", "Headset");
+  contact.update();
+  const probes = [
+    [0.088, 0.127, -0.014],
+    [-0.083, 0.151, 0.015],
+    [0, 0.246, 0.008],
+  ];
+  for (const rest of probes) {
+    const root = new THREE.Vector3().fromArray(rest);
+    const tip = root.clone().add(new THREE.Vector3(0.008, 0.005, 0.004));
+    contact.project(tip, 0, rest);
+    expect(tip.distanceTo(root)).toBeLessThan(0.003);
+  }
+  band.visible = false;
+  contact.update();
+  const loose = new THREE.Vector3(-0.108, 0.151, 0.015);
+  contact.project(loose, 0, probes[1]);
+  expect(loose.x).toBe(-0.108);
+  band.visible = true;
+});
+
+it("スタッフ証の印刷面は胸の前、無線機の表示面は腰帯と同じ高さにある", () => {
+  setPose(neutral);
+  const shirt = points(part("Polo", "StaffShirt"));
+  const pass = part("Pass", "PassCard");
+  expect(nearest(points(pass), shirt)).toBeGreaterThan(0.002);
+  const waist = new THREE.Box3().setFromPoints(points(part("Radio", "Belt")));
+  const panel = part("Radio", "RadioPanel");
+  const screen = new THREE.Box3().setFromPoints(points(panel));
+  expect(screen.min.y).toBeGreaterThan(waist.min.y);
+  expect(screen.max.y).toBeLessThan(waist.max.y);
+  for (const item of [pass, panel]) {
+    const uv = item.geometry.getAttribute("uv");
+    const box = new THREE.Box2().setFromPoints(
+      Array.from({ length: uv.count }, (_, i) => new THREE.Vector2(uv.getX(i), uv.getY(i)))
+    );
+    expect(Math.min(box.max.x - box.min.x, box.max.y - box.min.y)).toBeGreaterThan(0.8);
+  }
+});

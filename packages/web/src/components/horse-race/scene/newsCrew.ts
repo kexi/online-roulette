@@ -1,6 +1,7 @@
 import { neutral, type NewsPose } from "./newsActions";
 import { NewsSkeleton } from "./newsSkeleton";
 import { NewsDynamics } from "./newsDynamics";
+import { bindRadioContact, bindStrapShadow } from "./newsEquipment";
 import { NewsTissue } from "./newsTissue";
 import * as THREE from "three";
 import { newsCast } from "./newsCast";
@@ -17,12 +18,14 @@ export class NewsCrew {
   private readonly tissue: NewsTissue;
   private readonly rig: NewsSkeleton;
   private readonly card: NewsCueCard;
+  private readonly seatRadio?: (dt: number) => void;
   private readonly cardHeight: number;
   private time = 0;
 
   constructor(files: CastAssets, material: (part: ModelPart) => THREE.Material) {
     const bodyOrigin = dressBody(files, "AD", this.group, material);
     this.group.name = "AD";
+    bindStrapShadow(this.group);
     this.head = new NewsHead(files, "AD", bodyOrigin, material);
     this.dynamics = new NewsDynamics("AD", this.group, this.head);
     this.card = new NewsCueCard(files, "AD", material);
@@ -30,6 +33,7 @@ export class NewsCrew {
     this.group.add(this.card);
     this.cardHeight = this.card.position.y - 0.038;
     this.rig = new NewsSkeleton(files, "AD", this.group, this.head, this.card);
+    this.seatRadio = bindRadioContact(this.group);
     this.tissue = new NewsTissue(this.group, "AD");
   }
 
@@ -63,6 +67,7 @@ export class NewsCrew {
     this.tissue.update(dt);
     this.dynamics.update(dt, breath, shake + pose.raise + pose.cue, wind);
     this.rig.settleHem();
+    this.seatRadio?.(dt);
   }
 
   dispose() {

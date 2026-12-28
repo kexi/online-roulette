@@ -6,6 +6,7 @@ import { lipLighting, lipSurface, moistSurface, oralLights, oralMaterial } from 
 import { lashMaterial } from "./newsLashes";
 import presenterPoints from "../../../../tools/news/presenter_points.json";
 import { addDetail } from "./newsMaterials";
+import { equipmentMaterial } from "./newsEquipment";
 import type { Person } from "./newsHead";
 import type { ModelPart } from "./models";
 
@@ -1057,6 +1058,11 @@ export function personMaterial(
   portrait: Portrait,
   detail: Detail
 ): THREE.Material | null {
+  const crew = role === "AD";
+  if (crew) {
+    const equipment = equipmentMaterial(name, color, portrait.skin, detail);
+    if (equipment) return equipment;
+  }
   const { skin } = registration[role];
   const blouse = name === "StudioBlouse";
   if (blouse) return studioBlouse(color, detail.wool);

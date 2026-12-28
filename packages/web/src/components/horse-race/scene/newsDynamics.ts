@@ -8,7 +8,7 @@ const gravityStep = -9.81 * STEP * STEP;
 const TAU = 2 * Math.PI;
 const { smoothstep, clamp } = THREE.MathUtils;
 
-const garments = new Set(["JacketF", "SuitM", "Tie", "Blouse", "Shirt", "StaffShirt", "Lanyard", "PassCard"]);
+const garments = new Set(["JacketF", "SuitM", "Tie", "Blouse", "Shirt", "StaffShirt"]);
 
 // 圧縮配信・試着用の未圧縮GLBのどちらでも、物理演算には単位を復元した成分を使う。
 function packed(attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) {
@@ -369,7 +369,7 @@ class Lattice {
         // 襟と耳当てで圧縮されたときも、最後に個人の肌の境界を優先する。
         const looseHair = obstacle && coords && coords[i * 2 + 1] > 0;
         if (looseHair) {
-          obstacle.project(tip.set(x, y, z), margin);
+          obstacle.project(tip.set(x, y, z), margin, source, p);
           x = tip.x;
           y = tip.y;
           z = tip.z;
@@ -735,7 +735,8 @@ export class NewsDynamics {
         this.clothing.push(right, left);
         continue;
       }
-      if (garments.has(mesh.name)) cloth.bind(mesh.geometry, shoulder, center);
+      const followsChest = garments.has(mesh.name) || mesh.userData.garment === "Pass";
+      if (followsChest) cloth.bind(mesh.geometry, shoulder, center);
       const jacket = mesh.name === "SuitM" || mesh.name === "JacketF";
       if (jacket) {
         const button = female ? 0.795 : 0.83;

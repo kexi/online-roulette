@@ -14,6 +14,7 @@ export function fibers(role: Person, lamps?: HairLights) {
   const material = new THREE.ShaderMaterial({
     uniforms: {
       resolution: { value: 900 },
+      wearingHeadset: { value: false },
       keyDirection: { value: new THREE.Vector3(-0.35, 0.51, 0.78).normalize() },
       rimDirection: { value: new THREE.Vector3(0.54, 0.45, -0.68).normalize() },
       pigment: { value: new THREE.Color(role === "AnchorF" ? "#563a2d" : role === "AD" ? "#191616" : "#211917") },
@@ -34,6 +35,9 @@ export function fibers(role: Person, lamps?: HairLights) {
     vertexShader: /* glsl */ `
       attribute vec3 restPosition;
       attribute vec4 _contact;
+      #if !BOB && !MAIN_ANCHOR
+        uniform bool wearingHeadset;
+      #endif
       uniform float resolution;
       uniform vec3 keyDirection, rimDirection;
       uniform vec3 pigment;
@@ -60,6 +64,18 @@ export function fibers(role: Person, lamps?: HairLights) {
         float phi=rand(id+7.)*6.2831853+sin(5.*t+id)*.16;
         // ガイドの根元が固定されても、複製した毛を最初から広げると頭皮から浮く。
         float spread=uv1.y*(.21+.96*rand(id+2.))*(.28+sin(2.52*t))*smoothstep(0.,.12,t);
+        #if !BOB && !MAIN_ANCHOR
+          // 首を振ると外にあった毛束もパッドの下へ滑る。静止時のマスクでは判定が遅れる。
+          if (wearingHeadset) {
+            bool cup = position.x > 0.;
+            vec2 pad = cup ? vec2(.1025,.0015) : vec2(.151,.015);
+            vec2 size = cup ? vec2(.0362,.027) : vec2(.0138,.0195);
+            float reach = cup ? 1.50 : 1.85;
+            float seal = 1. - smoothstep(reach - .38, reach, length((position.yz - pad) / size));
+            float band = smoothstep(.115, .130, position.y) * (1.-smoothstep(.017,.026,abs(position.z-.008)));
+            spread = mix(spread, min(spread,.00037), max(seal,band));
+          }
+        #endif
         vec3 center=position+(cos(phi)*lateral+sin(phi)*radial)*spread;
         // 中心線だけ止めても、そこから広がる細い毛が頬や耳に入る。
         float gap=_contact.w+dot(center-restPosition,_contact.xyz);
@@ -272,6 +288,11 @@ export function fibers(role: Person, lamps?: HairLights) {
   material.onBeforeRender = (renderer, _scene, camera, geometry, object) => {
     const height = Math.max(1, renderer.getCurrentViewport(viewport).w);
     material.uniforms.resolution.value = height;
+    const crew = role === "AD";
+    if (crew) {
+      const band = object.parent?.children.find(item => item.name === "Headset");
+      material.uniforms.wearingHeadset.value = !!band?.visible;
+    }
     // 反射や全景で 1 本が 1 画素を大きく下回るときは、束の描画本数を落とす。
     eye.setFromMatrixPosition(object.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
     if (lamps) {

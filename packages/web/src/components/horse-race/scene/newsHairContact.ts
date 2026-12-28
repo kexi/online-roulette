@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { fitEarPads } from "./newsEquipment";
 import type { Person } from "./newsHead";
 
 const { clamp, smoothstep } = THREE.MathUtils;
@@ -15,6 +16,7 @@ export class HairContact {
   private readonly right = new THREE.Vector3();
   private readonly delta = new THREE.Vector3();
   private readonly earphone?: THREE.Object3D;
+  private readonly pads?: ReturnType<typeof fitEarPads>;
   private torso?: THREE.Object3D;
   private armL?: THREE.Object3D;
   private armR?: THREE.Object3D;
@@ -31,6 +33,7 @@ export class HairContact {
     this.neckRadius = person === "AnchorF" ? 0.05 : person === "AD" ? 0.054 : 0.057;
     this.back = person === "AD" ? -0.004 : -0.008;
     this.earphone = head.children.find(child => child.name === "Headset");
+    this.pads = fitEarPads(head);
   }
 
   update() {
@@ -56,17 +59,21 @@ export class HairContact {
 
   // ヘッドバンドは頭に固定。外へ押し出すと髪が機材を覆うので、
   // バンドの内周と耳当ての内面までに毛束の動ける範囲を絞る。
-  private headset(p: THREE.Vector3) {
+  private headset(p: THREE.Vector3, rest?: ArrayLike<number>, start = 0) {
+    this.pads?.(p, rest, start);
     const dy = p.y - 0.131,
       dz = p.z - 0.008;
-    const band = Math.abs(dz) < 0.014 && dy > 0;
+    const reach = this.pads ? 0.017 : 0.014;
+    const band = Math.abs(dz) < reach && dy > 0;
     if (band) {
       const r = Math.hypot(p.x / 0.086, dy / 0.116);
-      const influence = 1 - smoothstep(Math.abs(dz), 0.007, 0.014);
-      const scale = 1 - influence * Math.max(0, 1 - 1 / Math.max(r, 0.001));
+      const influence = 1 - smoothstep(Math.abs(dz), this.pads ? 0.011 : 0.007, reach);
+      const inside = this.pads ? 0.993 : 1;
+      const scale = 1 - influence * Math.max(0, 1 - inside / Math.max(r, 0.001));
       p.x *= scale;
       p.y = 0.131 + dy * scale;
     }
+    if (this.pads) return;
     const cup = p.x > 0;
     const section = cup
       ? ((p.y - 0.103) / 0.038) ** 2 + ((p.z - 0.013) / 0.029) ** 2
@@ -76,8 +83,8 @@ export class HairContact {
     p.x = Math.sign(p.x) * Math.min(Math.abs(p.x), edge);
   }
 
-  project(p: THREE.Vector3, padding: number) {
-    if (this.equipment) this.headset(p);
+  project(p: THREE.Vector3, padding: number, rest?: ArrayLike<number>, start = 0) {
+    if (this.equipment) this.headset(p, rest, start);
     const clear = !this.torso || p.y > 0.118;
     if (clear) return;
     const point = this.near.copy(p).applyMatrix4(this.intoChest);
