@@ -156,6 +156,8 @@ interface ShotStyle {
 
 /** パドックのカメラマンが振っている間に足す手ぶれ（ワールド単位） */
 const PADDOCK_PAN_SHAKE = 0.008;
+/** スキップボタンがまだない暗転中に、スタジオの到着を待てる時間。 */
+const NEWS_WAIT_MS = 3500;
 const tripodStyle: ShotStyle = { fov: 24, roll: 0, shake: 0, follow: 8 };
 
 const SHOT_STYLES: Record<Shot, ShotStyle> = {
@@ -443,6 +445,7 @@ export class RaceScene {
   /** スタジオの天板や床に映り込む部屋 */
   private studioRoom: StudioRoom | null = null;
   private studioLoading: Promise<NewsStudio | null> | null = null;
+  private newsTimer?: ReturnType<typeof setTimeout>;
   private news: {
     segments: NewsSegment[];
     ending: ReturnType<typeof planNewsEnding>;
@@ -761,7 +764,6 @@ export class RaceScene {
         this.shaders.add(this.pigeons.group);
       });
     });
-    this.newsroom.add("news", () => void this.prepareNews());
     // 重力は 9.8m/s² を 1m ≒ 1.5 単位に直した値
     const physics = SoftBodyWorld.create(9.8 * 1.5).then(world => {
       // 画面を閉じた後に届いたら、WebAssembly 側のメモリーを返すだけにする
@@ -1402,10 +1404,7 @@ export class RaceScene {
     };
   }
 
-  /**
-   * ニュースのスタジオを先に用意しておく（2 回目以降は同じものを返す）。コースの用意が済んだら始め、
-   * 間に合わなければ出走と同時に始める。レース中に組むと、中継が引っかかる
-   */
+  /** 出走操作までニュース専用の素材は要求しない。遅れて届いた一式は次のレースでも使う。 */
   prepareNews(): Promise<NewsStudio | null> {
     this.studioLoading ??= this.loadNews().catch(error => {
       console.warn("Failed to load news studio", error);
@@ -1453,15 +1452,25 @@ export class RaceScene {
     this.stopNews();
     const news = { segments, ending: planNewsEnding(), seconds: 0, index: -1, time: 0, startedAt: null, callbacks };
     this.news = news;
+    const giveUp = () => {
+      // 待つのをやめるのはこの放送だけ。取得中のスタジオは破棄しない。
+      if (this.news !== news || this.disposed) return;
+      this.stopNews();
+      callbacks.onEnd?.();
+    };
+    const empty = segments.length === 0;
+    if (empty) return giveUp();
+    const deadline = performance.now() + NEWS_WAIT_MS;
+    this.newsTimer = setTimeout(giveUp, NEWS_WAIT_MS);
     this.newsroom.finish();
     void this.prepareNews().then(studio => {
       // 読み込んでいる間に止められた / 別のニュースが始まった
-      if (this.news !== news) return;
-      if (!studio || segments.length === 0) {
-        this.stopNews();
-        callbacks.onEnd?.();
-        return;
-      }
+      const cancelled = this.news !== news || this.disposed;
+      if (cancelled) return;
+      // 同期的なデコードの直後はタイマーより先に Promise の継続が走る。
+      const expired = performance.now() >= deadline;
+      if (!studio || expired) return giveUp();
+      clearTimeout(this.newsTimer);
       studio.setInfo(info);
       this.enterNewsSegment(0);
     });
@@ -1470,6 +1479,7 @@ export class RaceScene {
   /** ニュースを途中でやめて競馬場に戻る（onEnd は呼ばない） */
   stopNews() {
     if (!this.news) return;
+    clearTimeout(this.newsTimer);
     this.news = null;
     this.studio?.setOnAir(false);
     this.stopReplay();
@@ -1544,6 +1554,8 @@ export class RaceScene {
 
   dispose() {
     this.disposed = true;
+    clearTimeout(this.newsTimer);
+    this.news = null;
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
     this.field.clear();
@@ -1623,6 +1635,7 @@ export class RaceScene {
   }
 
   private stopRace() {
+    clearTimeout(this.newsTimer);
     this.news = null;
     this.replay = null;
     this.resetFinishState();
