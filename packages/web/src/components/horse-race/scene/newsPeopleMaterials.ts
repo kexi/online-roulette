@@ -940,6 +940,18 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       float phi = atan(vSleeve.z,vSleeve.y+1.e-6);
       float backSleeve = 1.-smoothstep(-.93,.85,cos(phi)-.36*sin(phi));
       float ring = 56.*vUv.y;
+      // 型紙上で袖ぐりを一周する。身頃との継ぎ目ではひだと一緒に減衰させる。
+      float dome = sleeve*smoothstep(-.32,.58,-sin(phi-.17453));
+      float capRow = ring-3.8-1.37*smoothstep(.1,.78,abs(cos(phi-.17453)));
+      float seamShade = exp(-pow(abs(capRow)/1.24,2.))*dome;
+      float seamEdge = exp(-pow(abs(capRow-1.35)/.41,2.))*dome;
+      // ギャザーは袖山の縫い目から身頃と反対側へ広がり、2〜3 cmでほどける。
+      // 高さをメッシュだけで付けると上腕の輪郭に山が並ぶ。
+      float grain = 22.*phi + .38*capRow + 1.68*sin(7.*phi+.12*capRow) + .51*cos(13.*phi);
+      float capPleat = dome * exp(-pow(abs(capRow-2.7)/2.68,2.)) * (1.-smoothstep(.96,3.14,fwidth(grain)));
+      float ribs = capPleat * (sin(grain)-.4*cos(2.*grain));
+      float cuffYarn = 1.-smoothstep(.012,.027,fwidth(phi));
+      float capThread = seamEdge*cuffYarn*smoothstep(-.4,.45,sin(115.*phi));
       float cuff = exp(-pow(abs(ring-46.)/5.6,2.))*(1.-smoothstep(46.,49.,ring));
       float pleat = sin(10.*phi+.72*sin(phi)+.17*ring+.68*cos(3.*phi)+.49);
       float tuck = cuff*pleat*(1.-smoothstep(.126,.465,length(fwidth(vSleeve.yz))));
@@ -952,8 +964,8 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       // 手前を向いたひだにも足すと、白い帯で折り目が消える。
       float rim = smoothstep(.69,.99,up)*(.051+.949*smoothstep(.42,.89,grazing));
       vec3 arm = uSleeveColor*vec3(.986,.947,.914)*(1.+.234*tuck-.201*cuff)
-                  *(1.-.37*backSleeve)*(.716-.215*up);
-      arm += vec3(.30,.396,.54)*rim*(.97+.22*(detail.b-.49));
+                  *(1.-.37*backSleeve)*(.708-.198*up);
+      arm += vec3(.274,.366,.51)*rim*(.97+.22*(detail.b-.49));
       arm *= 1.+.059*up;
 
       float gather = mix(stand,tuck,sleeve);
@@ -970,13 +982,13 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       float fuzz = (detail.g-.5)*(1.-.56*sleeve);
       float dye = (detail.b-.49)*(1.-.82*sleeve);
       float warp = .099*glint+.068*crossYarn+.41*fuzz+(.22-.067*sleeve)*(detail.r-.5)+.17*dye;
-      diffuseColor.rgb = mix(bodice,arm,sleeve)*(1.+warp)*(1.-.23*seam.x+.28*seam.y);
+      diffuseColor.rgb = mix(bodice,arm,sleeve)*(1.+warp)*(1.-.23*seam.x+.28*seam.y-.41*seamShade+.13*seamEdge+.104*capThread+.247*ribs);
       float yarn = .16*glint+.12*crossYarn+.72*(detail.a-.5);
       detail.a = .5+(1.-.43*sleeve)*yarn+.72*mix(.10*stand,.14*tuck,sleeve)
-                 +.27*fuzz+.23*seam.y-.10*seam.x;
+                 +.17*ribs+.27*fuzz+.23*seam.y-.10*seam.x;
       float elbow = sleeve*(1.-smoothstep(3.,11.,abs(ring-32.)));`,
     roughness: `roughnessFactor = clamp(roughnessFactor+.055*sleeve+.018*back-.056*gather
-                  +.042*elbow-.029*cuff-.26*warp+.16*fuzz+.31*dye,.26,.57);`,
+                  +.042*elbow-.029*cuff+.063*dome*(1.-smoothstep(6.,14.,ring))-.08*ribs-.26*warp+.16*fuzz+.31*dye,.26,.57);`,
     bump: 0.0002,
   });
   const applyDetail = satin.onBeforeCompile;
@@ -1027,12 +1039,12 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
     float wrap = saturate((cosine+.48)/1.48)-saturate(cosine);
     float behind = smoothstep(.1,.88,-cosine);
     float through = smoothstep(.024,.48,abs(cosine));
-    float scattering = mix(.29,.30+.23*through,sleeve)*wrap + mix(.068,.198,sleeve)*behind;
+    float scattering = mix(.255,.212+.137*through,sleeve)*wrap + mix(.066,.122,sleeve)*behind;
     float facing = abs(dot(n,v));
     float grazing = smoothstep(.033,.397,1.-facing)*(.58+.42*smoothstep(.21,.59,facing));
     float neckline = smoothstep(1.003,1.044,vDetailPos.y*.038)*(1.-sleeve);
     grazing *= 1.-.517*neckline;
-    float sheen = mix(1.058,.538,sleeve) * grazing * saturate(cosine+.43);
+    float sheen = mix(.85,.433,sleeve) * grazing * saturate(cosine+.43);
     reflected.directDiffuse += light.color * surface.diffuseColor * RECIPROCAL_PI *
       (vec3(1.29,1.,.95)*scattering + sheen);
 

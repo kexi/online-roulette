@@ -1231,6 +1231,28 @@ it.each(["main", "sub"] as const)("%sはカンペを両側から挟み、離し�
   actor.dispose();
 });
 
+it("藤沢の袖山は着席しても小さなひだが残り、水平に伸ばしても先が尖らない", async () => {
+  const actor = await buildActor("sub");
+  const { position, _cloth: cut, uv } = mesh(actor.group, "StudioBlouse").geometry.attributes;
+  for (const pose of ["program", "tpose"] as const) {
+    actor.update(1 / 30, sampleAction(pose, 1.24));
+    for (const side of [-1, 1]) {
+      const heights: number[] = [];
+      for (let i = 0; i < cut.count; ++i) {
+        // 腕の真上を通る地の目に沿って、身頃から袖への折り返しを測る。
+        const crown = cut.getY(i) === side && cut.getW(i) < -0.9995;
+        if (!crown) continue;
+        heights[Math.round(uv.getY(i) * 56)] = position.getY(i);
+      }
+      const rise = Math.max(...heights.slice(4, 9)) - heights[3];
+      const extended = pose === "tpose";
+      expect(rise).toBeGreaterThan(extended ? 0.006 : 0.0015);
+      expect(rise).toBeLessThan(extended ? 0.016 : 0.0065);
+      for (let i = 4; i <= 9; ++i) expect(heights[i] - heights[i - 1]).toBeLessThan(0.008);
+    }
+  }
+});
+
 it("藤沢のTポーズでは袖口を手首に合わせ、後ろ中心の裾だけを開ける", async () => {
   const actor = await buildActor("sub");
   const { group } = actor;

@@ -18,12 +18,12 @@ function pleat(distance: number) {
 // 袖付けの折り返し。縫い目からの距離と折り山の高さ（m）。
 // 半径を増やすだけでは布の両面が離れ、肩パッドのように膨らむ。
 const shoulderPleat = [
-  [-0.012, -0.003],
-  [-0.004, 0],
-  [-0.0015, 0.012],
-  [0, 0.014],
-  [0.0015, 0.012],
-  [0.004, 0],
+  [-0.016, -0.001],
+  [-0.0115, 0.002],
+  [-0.006, 0.0063],
+  [-0.0005, 0.0076],
+  [0.005, 0.0065],
+  [0.011, 0.0015],
   [0.019, 0],
 ] as const;
 
@@ -268,18 +268,18 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
       // 腕を下ろしたときの肩の頂点では折り返しを寝かせる。前後へ回った
       // 部分は小さく寄せ、袖ぐりに沿う一本の硬い角にならないようにする。
       const flank = smoothstep(Math.abs(front), 0.1, 0.78);
-      const ripple = Math.sin(16 * front + side) + 0.55 * Math.cos(9 * front);
-      const height = (0.0032 + 0.0008 * lift.raised + 0.00065 * ripple) * (1 - extended) * (1 - 0.8 * lift.loaded);
-      const peak = 5 + 0.9 * lift.raised + 0.38 * ripple + 1.38 * flank;
-      const pinch = (1 - (0.44 - 0.16 * flank) * lift.tucked) * height;
+      const ripple = Math.sin(6.5 * front + side) + 0.42 * Math.cos(4 * front);
+      const height = (0.0066 + 0.00065 * lift.raised + 0.00072 * ripple) * (1 - extended) * (1 - 0.75 * lift.loaded);
+      const peak = 5.21 + 0.7 * lift.raised + 0.32 * ripple + 1.37 * flank;
+      const pinch = (1 - 0.43 * flank) * height;
       const rear = smoothstep(-front, 0.28, 0.88);
       for (let i = 2; i < 14; i++) {
-        const u = (i - peak) / (1.05 + 0.29 * lift.tucked);
+        const u = (i - peak) / (1.24 + 0.11 * lift.tucked);
         const crest = Math.exp(-((u / 0.95) ** 2)) - 0.34 * Math.exp(-(((u + 1.54) / 1.19) ** 2));
-        const phase = 14 * front + 1.3 * Math.sin(4 * front + side) + 0.28 * u;
+        const phase = 17 * front + side + 0.76 * Math.sin(5 * front + side) + 0.32 * u;
         const bias = Math.sin(phase) - 0.27 * Math.cos(2 * phase);
-        const gather = 0.0009 * flank * bias * Math.exp(-(((u - 1.35) / 3.1) ** 2));
-        const fold = 0.00075 * flank * Math.exp(-(((u - 3.6 * top) / 1.18) ** 2));
+        const gather = 0.0023 * (0.34 + 0.66 * flank) * bias * Math.exp(-(((u - 0.9) / 2.25) ** 2));
+        const fold = 0.00145 * flank * Math.exp(-(((u - 3.6 * top) / 1.18) ** 2));
         panel.fromBufferAttribute(position, ids[i]);
         panel.addScaledVector(
           normal,
@@ -547,6 +547,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
       const loose = (1 - extended) * smoothstep(i, 8, 16) * (1 - smoothstep(i, 24, 35));
       const padding = 0.037 * smoothstep(i, 18, 24) * (1 - smoothstep(i, 41, 46));
       const forearmGap = 0.035 * smoothstep(i, 35, 40) * (1 - smoothstep(i, 46, 49));
+      const hangingPleat = lift.tucked * smoothstep(i, 11, 15) * (1 - smoothstep(i, 31, 40));
       const slack = lift.loaded * Math.exp(-(((i - 14) / 6.6) ** 2));
       for (const sample of ring.samples) {
         const { id, c, s, ease, phi } = sample;
@@ -571,7 +572,8 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
           const gravity = lift.gravity.dot(radial);
           wind.applyQuaternion(twist).multiplyScalar(1 - coverage);
           const crownHeight = smoothstep(-gravity, -0.18, 0.9);
-          const crest = crown * (1 - extended) * (0.0024 + lift.raised * (0.0032 + 0.0105 * crownHeight));
+          const crest =
+            crown * (1 - extended) * (0.0024 + lift.raised * (0.0032 + (0.0105 - 0.004 * lift.reach) * crownHeight));
           const lateral = Math.max(0, 1 - pressure * pressure - gravity * gravity);
           // 袖下は芯線より低くたわむので、輪の角度だけで山を作ると
           // 折り目が脇底へ集中する。自重と風で動いた布の高さを含めて斜めに渡す。
@@ -580,35 +582,47 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
           // 袖の側面ほど一つの辺がまたぐひだの幅が大きい。谷を細いまま
           // 折り返すと斜めの陰が一列ずつ階段状に並ぶ。
           const span = 1 + 0.48 * lateral;
-          const crestSupport = 1 - 0.56 * stretched * smoothstep(-gravity, 0.42, 0.97);
+          const crestSupport =
+            (1 - 0.43 * stretched * smoothstep(-gravity, 0.42, 0.97)) * (1 - 0.46 * lift.reach * crownHeight);
           const bias =
             diagonal *
             crestSupport *
             strain *
             smoothstep(i, 12.5, 17) *
-            (1 - smoothstep(drop, 0.5, 0.95)) *
-            (0.0104 * pleat((i - 18.8 + 5.5 * drop - 0.6 * sign) / (1.99 * span)) +
-              0.0081 * pleat((i - 27 + 6.7 * drop + 0.8 * sign) / (2.16 * span)) +
-              0.0022 * pleat((i - 38.1 + 6.9 * drop) / 1.71));
+            (1 - smoothstep(drop, 0.59, 0.97)) *
+            (0.0147 * pleat((i - 18.8 + 5.5 * drop - 0.6 * sign) / (1.99 * span)) +
+              0.0113 * pleat((i - 27 + 6.7 * drop + 0.8 * sign) / (2.16 * span)) +
+              0.0056 * pleat((i - 38.1 + 6.9 * drop) / 1.71));
           const seamAngle = sign * phi + 0.018 * (i - 14) + 1.35 * wind.dot(radial);
           const fluting =
-            loose * strain * (0.0019 * Math.sin(4 * seamAngle + c) + 0.0008 * Math.cos(6 * seamAngle - 0.1 * i));
+            loose * strain * (0.0025 * Math.sin(4 * seamAngle + c) + 0.0012 * Math.cos(6 * seamAngle - 0.1 * i));
           // カフスのギャザーは手首に固定し、たるむ側だけ短辺を深く畳む。
           const phase = sign * (10 * phi + 0.72 * s) + 0.22 * i + 0.68 * Math.cos(3 * phi) - 1.8;
           const gathers =
             (0.0062 * gather + 0.0028 * crown) * (Math.sin(phase) + 0.21 * Math.cos(2 * phase)) +
             0.0017 * Math.sin(5 * phi + 0.062 * i + sign);
-          const crease = 0.0019 * compression * Math.sin(0.71 * i + 4.1 * s + 2.2 * c + sign);
+          const crease = 0.0032 * compression * Math.sin(0.71 * i + 4.1 * s + 2.2 * c + sign);
+          // 腕を下ろすと縫い代の余りが肘側へ落ちる。肘の内面へ向かう
+          // 斜めのひだは腕を伸ばすほど浅くする。
+          const slant = i + 3.9 * c + sign * (3.3 * s - 0.41);
+          const elbowGathers = !hangingPleat
+            ? 0
+            : hangingPleat *
+              strain *
+              (0.0037 * pleat((slant - 18 - 1.3 * Math.cos(2 * phi)) / 2.2) +
+                0.0041 * pleat((slant - 25 - 1.8 * Math.sin(2 * phi)) / 2.1) +
+                0.0044 * pleat((slant - 30) / 1.9));
           const seam = i === 49 || i === 55 ? 0.0011 : 0;
           const free =
             fullness +
             seam +
-            envelope * (crest + gathers + bias + crease + fluting + 0.43 * outside) -
+            envelope * (crest + gathers + bias + crease + elbowGathers + fluting + 0.43 * outside) -
             (0.008 * hang * lateral + 0.002 * loose + 0.0038 * tension);
           // 袖の上半分を裏地の半径で切り揃えると、腕に触れた所で斜めの山が途切れる。
           // 接触している側でも外向きの折り目を残し、谷だけを滑らかに押し戻す。
           // 山の片側で急にゼロに切ると、斜めの谷に沿って頂点ごとに法線が折れる。
-          const liftOff = 0.5 * (bias + Math.hypot(bias, 0.004));
+          const raisedFold = bias + elbowGathers + 0.7 * fluting;
+          const liftOff = 0.5 * (raisedFold + Math.hypot(raisedFold, 0.004));
           const support = liningRadius - cap * crownHeight - gravity * fall + envelope * liftOff - 0.0045 * draw;
           const gap = support - free;
           size = free + 0.5 * (gap + Math.hypot(gap, 0.004 * envelope)) - drape * smoothstep(gravity, -0.15, 0.87);
@@ -664,10 +678,10 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
           radial.copy(base.seam).multiplyScalar(c).addScaledVector(base.cross, s);
           const height = -lift.gravity.dot(radial);
           const foldWeight = extended * smoothstep(height, -0.23, 0.48);
-          const ripple = Math.sin(13 * phi + 0.67 * c + sign) + 0.5 * Math.cos(7 * phi + 1.3);
+          const ripple = Math.sin(8 * phi + 0.76 * c + sign) + 0.46 * Math.cos(5 * phi + 1.3);
           const [run, rise] = tuck;
-          const pleatHeight = rise * (0.51 + 0.49 * height + 0.1 * ripple);
-          const axial = run + 0.006 - 0.01 * height + (0.001 + 0.22 * rise) * ripple;
+          const pleatHeight = rise * (0.42 + 0.58 * height + 0.12 * ripple);
+          const axial = run + 0.006 - 0.01 * height + (0.0007 + 0.14 * rise) * ripple;
           fold
             .copy(base.center)
             .addScaledVector(base.axis, axial + 0.002 * lift.gravity.dot(base.axis))
