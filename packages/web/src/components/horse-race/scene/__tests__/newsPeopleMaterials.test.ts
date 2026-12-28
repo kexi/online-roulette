@@ -52,6 +52,11 @@ it("matches the sheen across the black tee's sleeves without borrowing the skirt
   expect(sleeve.sheenRoughness).toBe(body.sheenRoughness);
   expect(sleeve.roughness).toBe(body.roughness);
   expect(skirt.uniforms.uJacquard.value).toBe(suiting.jacquard);
+  expect(skirt.vertexShader).toContain("vHandPressure = handPressure");
+  expect(skirt.fragmentShader).toContain("vHandPressure");
+  const trousers = compile("AnchorM", "Trousers");
+  expect(trousers.vertexShader).not.toContain("handPressure");
+  expect(trousers.material.customProgramCacheKey()).not.toBe(skirt.material.customProgramCacheKey());
   expect(torso.uniforms.uJacquard).toBeUndefined();
   expect(arm.uniforms.uJacquard).toBeUndefined();
 });

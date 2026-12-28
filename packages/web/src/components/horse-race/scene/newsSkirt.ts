@@ -93,6 +93,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const sin = Math.sin(angle),
       cos = Math.cos(angle);
     const length = legs[0].hinge.position.length();
+    const pressure = seated ? mesh.geometry.getAttribute("handPressure")?.array : undefined;
     for (const { i, front, s, c, station, flare, waist, width, d, drape, panel, edge } of pattern) {
       delta.fromBufferAttribute(position, i).sub(panel).sub(hip);
       const u = clamp(station / length, 0, 1);
@@ -127,6 +128,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
       }
       const overKnees = front > 0 && station > 0.18 && bend > 0;
       if (overKnees) support(p, bend * smoothstep(front, 0, 0.34));
+      if (pressure) p.y -= 0.00055 * pressure[i] * seated;
       p.add(hip);
       position.setXYZ(i, p.x, p.y, p.z);
     }

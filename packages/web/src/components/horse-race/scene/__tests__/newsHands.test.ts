@@ -380,6 +380,35 @@ it("通常風や手の届かない姿勢ではスカートの風による変形�
   expect(positions).toEqual(before);
 });
 
+it("膝上の指の接触は両手ごとに変化し、離した後や机の前では残らない", () => {
+  const actor = cast.actors[1];
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const { handPressure, uv } = skirt.geometry.attributes;
+  expect(handPressure.itemSize).toBe(1);
+  const peaks = () => {
+    const result = [0, 0];
+    for (let i = 0; i < handPressure.count; ++i) {
+      const side = uv.getX(i) < 0.5 ? 1 : 0;
+      result[side] = Math.max(result[side], handPressure.getX(i));
+    }
+    return result;
+  };
+  const seated = sampleAction("sit", 2.74);
+  skinAt(actor, neutral);
+  expect(peaks()).toEqual([0, 0]);
+  skinAt(actor, seated);
+  const [right, left] = peaks();
+  expect(Math.min(right, left)).toBeGreaterThan(0.9);
+  expect(Math.max(right, left)).toBeLessThanOrEqual(1);
+  skinAt(actor, { ...seated, raise: 0.46 });
+  expect(peaks()).toEqual([right, 0]);
+  skinAt(actor, sampleAction("stand", 1));
+  expect(peaks()).toEqual([0, 0]);
+  skinAt(actor, seated);
+  skinAt(actor, { ...seated, holdCard: true });
+  expect(peaks()).toEqual([0, 0]);
+});
+
 it("強風下でも、スカートは膝の上の指腹を抜けず、手の重さで留まる", () => {
   const actor = cast.actors[1];
   const pose = sampleAction("sit", 2.74);

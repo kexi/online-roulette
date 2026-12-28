@@ -822,8 +822,11 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
       },
     },
     declarations: suit
-      ? "varying vec4 vCut; uniform sampler2D uWool,uNap,uWeave,uJacquard;"
+      ? "varying vec4 vCut; uniform sampler2D uWool,uNap,uWeave,uJacquard;" +
+        (skirt ? "varying float vHandPressure;" : "")
       : "uniform vec3 uPattern;" + (shirt || silk ? "varying vec4 vCut;" : ""),
+    // 主照明の影に加えて、掌と生地の間にはスタジオからの間接光が入らない。
+    lighting: skirt ? "outgoingLight *= 1.-vec3(.235,.28,.31)*vHandPressure;" : undefined,
     color: suit ? suiting(merino) : fabricLight(shirt, silk),
     roughness: suit
       ? "roughnessFactor=vCut.z<-.5 ? .33 : clamp(.78+1.28*(localRoughness-.86)+.12*(detail.g-.5),.41,.99);"
@@ -837,11 +840,13 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
     material.onBeforeCompile = (shader, renderer) => {
       applyDetail.call(material, shader, renderer);
       shader.vertexShader =
+        (skirt ? "attribute float handPressure; varying float vHandPressure;\n" : "") +
         "attribute vec4 _cloth; varying vec4 vCut;\n" +
         shader.vertexShader.replace(
           "#include <uv_vertex>",
           /* glsl */ `#include <uv_vertex>
           vCut = _cloth;
+          ${skirt ? "vHandPressure = handPressure;" : ""}
           #ifdef USE_ANISOTROPY
             // シルクの反射は縞と同じ地の目に沿わせる。
             vec2 axis = normalize(vec2(1., -mix(1.37,-.52,_cloth.z)));
