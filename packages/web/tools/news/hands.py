@@ -334,9 +334,12 @@ def add_exposed_skin(body, points, faces, masks, joints, shading):
     # The plate rises slightly from the bed. The folds partly cover the
     # sides and base, but the free edge has no crease underneath.
     inset = np.cbrt(abs(x) ** 3 + abs(y + 0.08 * x * x) ** 3) - 1
-    lift = 0.00027 * np.clip(0.5 - 3.6 * inset, 0, 1)
+    # The plate is more curved across the finger than along it. Uniform
+    # lift makes the bed read as a flat sticker under a moving key light.
+    crown = np.clip(1 - 0.92 * x * x - 0.38 * y * y, 0, 1)
+    lift = (0.00017 + 0.00029 * crown) * np.clip(0.5 - 3.6 * inset, 0, 1)
     groove = np.exp(-(((inset - 0.088) / 0.103) ** 2)) * np.clip(2.6 - 3 * y, 0, 1)
-    offset = (lift - 0.00016 * groove) * np.clip(4 * detail[tip, 0], 0, 1)
+    offset = (lift - 0.000085 * groove) * np.clip(4 * detail[tip, 0], 0, 1)
     normal = np.vstack([shading, unit(shading[edges].sum(1))])
     vertices[tip] += offset[:, None] * normal[tip]
     n = normals(vertices, surface)

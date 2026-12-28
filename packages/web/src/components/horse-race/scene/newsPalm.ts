@@ -110,17 +110,19 @@ export const palmPattern = /* glsl */ `
     float base = 1.-smoothstep(.44,.89,y);
     float recess = groove(d-.082,.087)*bed*base;
     float cuticle = groove(d-.225,.14)*bed*base;
-    float crescent = 1.-smoothstep(-.86,-.68,y-.21*x*x);
-    float tip = smoothstep(.69,.93,y+.29*x*x+.041*x+.023*sin(12.*x+uPalmVariation));
+    float crescent = 1.-smoothstep(-.89,-.69,y-.17*x*x);
+    float drift = .026*sin(.13*vPalm.x+.26*vPalm.y+uPalmVariation);
+    float shortEdge = .032*smoothstep(-1.,0.,uPalmVariation);
+    float tip = smoothstep(.70,.91,y+.21*x*x+.041*x+drift+.017*sin(11.*x+uPalmVariation)-shortEdge);
     float ridge = sin(46.*x+.67*sin(13.*x+y)+uPalmVariation+.21*sin(9.*y+16.*x));
     float fine = ridge*(1.-smoothstep(.04,.24,fwidth(x)));
-    vec3 nailBed = mix(hand*vec3(1.07,.86,.92),vec3(.77,.46,.39),.29);
+    vec3 nailBed = mix(hand*vec3(1.055,.822,.943),vec3(.77,.447,.407),.27);
     nailBed *= 1.+.007*fine-.052*x*x+.016*y;
-    nailBed = mix(nailBed,vec3(.88,.75,.64),.13*crescent+.29*tip);
-    hand *= 1.-vec3(.148,.226,.204)*recess+.041*cuticle;
+    nailBed = mix(nailBed,vec3(.91,.818,.737),.135*crescent+(.396+.56*drift)*tip);
+    hand *= 1.-vec3(.063,.132,.115)*recess+.022*cuticle;
     hand = mix(hand,nailBed,nail);
-    detail.a = mix(detail.a-.34*recess+.16*cuticle,.54+.01*fine,nail);
-    detail.b = mix(detail.b+.16*recess,.53+.046*fine+.1*tip,nail);
+    detail.a = mix(detail.a-.21*recess+.088*cuticle,.56-.052*x*x+.012*fine,nail);
+    detail.b = mix(detail.b+.083*recess,.224+.038*fine+.081*tip+.054*x*x,nail);
   }
   float pad(vec2 p, vec2 size) {
     vec2 q = p/size;
@@ -182,8 +184,8 @@ export const palmPattern = /* glsl */ `
     float wrinkle = back*digit*(folds+.72*groove(jointArc-.917,.021)+.61*groove(jointArc-1.09,.022)
                     +.54*groove(jointArc-1.91,.017)+.45*groove(jointArc-2.092,.019));
     hand *= 1. + .024*dorsal*tendon - vein*vec3(.082,.018,.002)
-          - knuckle*vec3(.018,.064,.053) - .145*wrinkle;
-    detail.a += .22*dorsal*tendon+.145*vein-.23*wrinkle;
+          - knuckle*vec3(.014,.058,.048) - vec3(.077,.132,.113)*wrinkle;
+    detail.a += .22*dorsal*tendon+.145*vein-.165*wrinkle;
     detail.b += .13*wrinkle-.07*knuckle;
   }
 `;
