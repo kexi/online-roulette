@@ -16,6 +16,7 @@ const dance: Choreography = JSON.parse(
 let actor: NewsCrew;
 let head: THREE.Object3D;
 const material = new THREE.MeshStandardMaterial();
+const polo = new THREE.MeshPhysicalMaterial();
 
 beforeAll(async () => {
   const read = async (model: string) => {
@@ -23,13 +24,14 @@ beforeAll(async () => {
     return expandNormals(await loader.parseAsync(await modelBytes(`news-${model}.glb`), ""));
   };
   const [human, wardrobe, equipment] = await Promise.all(["ad", "wardrobe", "equipment"].map(read));
-  actor = new NewsCrew({ human, wardrobe, equipment }, () => material);
+  actor = new NewsCrew({ human, wardrobe, equipment }, part => (part.materialName === "StaffShirt" ? polo : material));
   head = actor.group.getObjectByName("AD_Head")!;
 });
 
 afterAll(() => {
   actor.dispose();
   material.dispose();
+  polo.dispose();
 });
 
 function setPose(pose: NewsPose) {
@@ -146,6 +148,32 @@ it("腰をひねってもベルトがシャツの外周に沿い、無線機は�
   actor.update(0, sampleFrame(dance, 456).actors[2]);
   actor.group.rotation.y = 0;
   expect(panel.position.distanceTo(shift)).toBeLessThan(0.00001);
+});
+
+it("腰を下ろしてもポロシャツの締めじわは帯の中心線を追う", () => {
+  const shader = { ...THREE.ShaderLib.physical, uniforms: {} } as Parameters<typeof polo.onBeforeCompile>[0];
+  polo.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+  const belt = part("Radio", "Belt");
+  const uv = belt.geometry.getAttribute("uv");
+  const shirt = part("Polo", "StaffShirt");
+  const planes: Float32Array = shader.uniforms.uWaistPlanes.value;
+  const sections = planes.length / 8;
+  for (const pose of [neutral, sampleAction("sit", 4, true), sampleFrame(dance, 364).actors[2]]) {
+    setPose(pose);
+    const local: THREE.Matrix4 = shader.uniforms.uWaistLocal.value;
+    const positions = points(belt);
+    const gaps = [];
+    for (let i = 0; i < uv.count; i++) {
+      const u = uv.getX(i) * sections;
+      const aligned = Math.abs(u - Math.round(u)) < 0.002 && Math.abs(uv.getY(i) - 0.5) < 0.002;
+      if (!aligned) continue;
+      const axis = new THREE.Vector4().fromArray(planes, Math.round(u) * 8);
+      const p = shirt.worldToLocal(positions[i]).applyMatrix4(local);
+      gaps.push(Math.abs(axis.dot(new THREE.Vector4(p.x, p.y, p.z, 1))));
+    }
+    expect(gaps.length).toBeGreaterThanOrEqual(sections);
+    expect(Math.max(...gaps)).toBeLessThan(0.003);
+  }
 });
 
 it("無線機の本体は踊りに追従して振れ、板ばねの軸から外れない", () => {

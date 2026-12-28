@@ -136,13 +136,26 @@ export function equipmentMaterial(
       return lcd;
     }
     case "Buckle":
-      return new THREE.MeshStandardMaterial({ color: "#46494c", roughness: 0.61, metalness: 0.34 });
+      return addDetail(new THREE.MeshStandardMaterial({ color: "#727d86", roughness: 0.37, metalness: 0.74 }), {
+        texture: detail.wool,
+        period: 0.014,
+        space: "rest",
+        dynamicNormals: true,
+        color: `float brush = vDetailPos.y * 46.;
+          float resolved = 1. - smoothstep(.18,.56,fwidth(brush));
+          float grain = resolved * sin(6.283185 * brush + detail.g * 2.);
+          diffuseColor.rgb *= .89 + .22*detail.g + .07*grain;
+          detail.a = .3*detail.b + .23*grain;`,
+        roughness: "roughnessFactor += .14 * (detail.g-.5) + .05*grain;",
+        bump: 0.00005,
+      });
     case "Belt": {
       const webbing = new THREE.MeshPhysicalMaterial({
-        color: "#22262b",
-        roughness: 0.74,
-        sheen: 0.18,
-        sheenColor: new THREE.Color("#63707c"),
+        color: "#36414a",
+        roughness: 0.69,
+        sheen: 0.31,
+        sheenRoughness: 0.55,
+        sheenColor: new THREE.Color("#8c999f"),
       });
       webbing.defines = { ...webbing.defines, USE_UV: "" };
       return addDetail(webbing, {
@@ -150,7 +163,7 @@ export function equipmentMaterial(
         period: 0.018,
         space: "rest",
         dynamicNormals: true,
-        color: `vec2 fiber = vUv * vec2(820.,31.);
+        color: `vec2 fiber = vUv * vec2(686.,27.);
           float visible = 1. - smoothstep(.3,.78,max(fwidth(fiber.x),fwidth(fiber.y)));
           float rib = cos(6.283185 * (fiber.x + .26 * sin(6.283185 * fiber.y))) * visible;
           float welt = 1. - smoothstep(.012,.034,abs(abs(vUv.y-.5)-.412));
@@ -159,8 +172,8 @@ export function equipmentMaterial(
           stitch+=edge*(.7+.3*cos(fiber.y*1.53));
           float keeper=1.-smoothstep(0.,.009,abs(vUv.x-.0625));
           float lip=smoothstep(.123,.125,vUv.x)*(1.-smoothstep(.125,.134,vUv.x));
-          diffuseColor.rgb *= (.74 + .61 * detail.g + .24 * rib + .74 * stitch + .12*keeper)*(1.-.42*lip);
-          detail.a += .35 * stitch + .27 * rib;`,
+          diffuseColor.rgb *= (.64 + .73 * detail.g + .29 * rib + .87 * stitch + .14*keeper)*(1.-.42*lip);
+          detail.a += .55 * stitch + .32 * rib;`,
         roughness: "roughnessFactor += .17 * (detail.b-.5) - .06 * stitch;",
         bump: 0.00028,
       });
@@ -320,13 +333,21 @@ export function fitEarPads(head: THREE.Object3D) {
   };
 }
 
+const beltSections = 20;
+
 // 11 mmのストラップはスタジオ全景用の影マップだと1画素を下回る。
 // シャツと同じ布の変形に乗るので、着付け時に近傍の暗さを一度だけ求める。
 export function bindStrapShadow(body: THREE.Group) {
   const shirt = body.getObjectByName("StaffShirt");
   const strap = body.getObjectByName("Lanyard");
   const belt = body.getObjectByName("Belt");
-  const unavailable = !(shirt instanceof THREE.Mesh && strap instanceof THREE.Mesh && belt instanceof THREE.Mesh);
+  const panel = body.getObjectByName("RadioPanel");
+  const unavailable = !(
+    shirt instanceof THREE.Mesh &&
+    strap instanceof THREE.Mesh &&
+    belt instanceof THREE.Mesh &&
+    panel
+  );
   if (unavailable) return;
   const material: THREE.Material = shirt.material;
   const physical = material instanceof THREE.MeshPhysicalMaterial;
@@ -345,18 +366,16 @@ export function bindStrapShadow(body: THREE.Group) {
   const p = new THREE.Vector3();
   for (let i = 0; i < rest.count; i++) {
     p.fromBufferAttribute(rest, i);
-    // 座位で帯が畳まれた裾からずれたら解放する締めじわ。
-    const angle = Math.atan2(p.x + 0.035, p.z - 0.078);
-    const rise = p.y - 0.9285 - 0.00195 * Math.cos(4 * angle);
-    const edge = Math.abs(rise);
-    const pressure = 1 - THREE.MathUtils.smoothstep(edge, 0.023, 0.061);
-    const twist = rise * 59;
+    // 静止した型紙に折り目の位相だけを固定する。帯が上にずれたら
+    // しわの強さと接触影を、ポロの新しい締め位置まで移す。
+    const angle = Math.atan2((p.x + 0.035) / 0.174, (p.z - 0.078) / 0.132);
+    const twist = (p.y - 0.9285) * 59;
     const gather =
       Math.sin(angle * 23 + twist) +
       0.57 * Math.sin(angle * 17 - 0.72 * twist) +
       0.36 * Math.sin(angle * 39 + 1.3 * twist);
-    values[3 * i + 1] = Math.round(127 + 65 * pressure * gather);
-    values[3 * i + 2] = Math.round(255 * (1 - THREE.MathUtils.smoothstep(edge, 0.019, 0.032)));
+    values[3 * i + 1] = Math.round(255 * ((angle / (2 * Math.PI) + 1) % 1));
+    values[3 * i + 2] = Math.round(127 + 65 * gather);
     const near = area.containsPoint(p);
     if (!near) continue;
     let distance2 = Infinity;
@@ -364,14 +383,28 @@ export function bindStrapShadow(body: THREE.Group) {
     values[3 * i] = Math.round(255 * (1 - THREE.MathUtils.smoothstep(Math.sqrt(distance2), 0.002, 0.014)));
   }
   shirt.geometry.setAttribute("strapShade", new THREE.BufferAttribute(values, 3, true));
+  const planes = new Float32Array(8 * beltSections);
+  belt.userData.creasePlanes = planes;
+  const local = new THREE.Matrix4();
   const key = material.customProgramCacheKey();
   material.customProgramCacheKey = () => key + "/strap";
   const original = material.onBeforeCompile;
   material.onBeforeCompile = (shader, renderer) => {
     original.call(material, shader, renderer);
+    shader.uniforms.uWaistPlanes = { value: planes };
+    // Belt はスキニング後もシャツと同じ親に残る。帯の座標系には
+    // 骨盤側に固定した無線機のソケットを使う。
+    shader.uniforms.uWaistLocal = {
+      get value() {
+        return local
+          .copy((panel.parent ?? body).matrixWorld)
+          .invert()
+          .multiply(shirt.matrixWorld);
+      },
+    };
     shader.uniforms.uWaist = {
       get value() {
-        return Number(belt.visible) * (1 - (belt.userData.folding ?? 0));
+        return Number(belt.visible);
       },
     };
     shader.uniforms.uStrapTilt = {
@@ -385,25 +418,39 @@ export function bindStrapShadow(body: THREE.Group) {
       },
     };
     shader.vertexShader =
-      "uniform float uStrapTilt,uWaist; attribute vec3 strapShade; varying vec3 vStrapShade;\n" +
+      `uniform float uStrapTilt;
+      uniform mat4 uWaistLocal;
+      uniform vec4 uWaistPlanes[${2 * beltSections}];
+      attribute vec3 strapShade;
+      varying vec4 vStrapShade;\n` +
       shader.vertexShader.replace(
-        "#include <begin_vertex>",
-        `#include <begin_vertex>
-        float release = smoothstep(.002,.016, uStrapTilt * max(0.,1.316-position.y));
-        vStrapShade = vec3(strapShade.x * (1. - release), (strapShade.y-.498)*uWaist, strapShade.z*uWaist);`
+        "#include <skinning_vertex>",
+        `#include <skinning_vertex>
+        float release = smoothstep(.002,.016,uStrapTilt*max(0.,1.316-position.y));
+        float section = strapShade.y * ${beltSections}.;
+        int first = 2*(int(section) % ${beltSections});
+        int next = (first+2) % ${2 * beltSections};
+        vec4 beltSpace = uWaistLocal*vec4(transformed,1.);
+        vec4 waistPlane = mix(uWaistPlanes[first],uWaistPlanes[next],fract(section));
+        vec4 outerPlane = mix(uWaistPlanes[first+1],uWaistPlanes[next+1],fract(section));
+        vStrapShade = vec4(strapShade.x*(1.-release),dot(waistPlane,beltSpace),dot(outerPlane,beltSpace),strapShade.z-.498);`
       );
     shader.fragmentShader =
-      "uniform float uStrap; varying vec3 vStrapShade;\n" +
+      "uniform float uStrap,uWaist; varying vec4 vStrapShade;\n" +
       shader.fragmentShader
         .replace(
           "#include <normal_fragment_maps>",
           `#include <normal_fragment_maps>
-          float gathers = .0024 * vStrapShade.y;
+          float webEdge = length(vStrapShade.yz)-.019;
+          float imprint = (1.-smoothstep(-.005,.011,webEdge))*uWaist;
+          float fold = (1.-smoothstep(.004,.061,webEdge))*vStrapShade.w*uWaist;
+          float ridge = 1.-smoothstep(0.,.016,abs(webEdge-.009));
+          float gathers = .0056*fold - .0028*imprint + .00125*ridge*uWaist;
           normal = detailBump(-vViewPosition, normal, vec2(dFdx(gathers), dFdy(gathers)),faceDirection);`
         )
         .replace(
           "#include <opaque_fragment>",
-          `outgoingLight *= 1. - .39 * vStrapShade.x * uStrap - .31 * vStrapShade.z + .19 * vStrapShade.y;
+          `outgoingLight *= max(.22,1. - .39 * vStrapShade.x * uStrap - .56 * imprint + .42 * fold);
         #include <opaque_fragment>`
         );
   };
@@ -632,7 +679,15 @@ function beltClearance(columns: WaistPoint[][], pin: (target: THREE.Vector3) => 
         probe.copy(center).addScaledVector(rise, (i - 2) * 0.0098);
         const gap = along.subVectors(probe, edge[i]).dot(normal);
         const side = (1 - smoothstep(column[2].rest.x, -0.0985, -0.05)) * smoothstep(front, 0.19, 0.58);
-        probe.addScaledVector(normal, -Math.max(0, gap - 0.0015) * 0.68 * side);
+        // 平らな断面だと座る際に裾をまたいで大きく浮く。折り返しを通る
+        // 下端と脇の縫い目は残し、板ばねで固定された部分を除いて帯をたわませる。
+        const open = 1 - smoothstep(column[2].rest.x, 0.065, 0.11) * (1 - smoothstep(front, 0, 0.28));
+        const lower = Math.max(0, gap - 0.0015) * 0.68 * side;
+        const upper = Math.min(0.008, Math.max(0, gap - 0.00015)) * 0.76 * open;
+        const guard = 1 - 0.49 * flank * smoothstep(i, 2, 3.5);
+        const under = (1 - smoothstep(front, 0.23, 0.34)) * flank;
+        const tension = THREE.MathUtils.lerp(lower, upper * guard, Math.max(under * 0.55, smoothstep(i, 0, 1.8)));
+        probe.addScaledVector(normal, -tension);
         column[i].position.lerp(probe, mix);
       }
     }
@@ -736,7 +791,11 @@ export function bindRadioContact(body: THREE.Group) {
     ring.map(u => columns.get(u)!),
     pin
   );
+  const planes: Float32Array | undefined = belt.userData.creasePlanes;
   const ribs = ring.map((u, i) => {
+    const section = Math.round((i * beltSections) / ring.length);
+    const record = planes && i === Math.round((section * ring.length) / beltSections);
+    const k = section * 8;
     const left = columns.get(ring[(i + ring.length - 1) % ring.length])![2];
     const right = columns.get(ring[(i + 1) % ring.length])![2];
     const [bottom, , center, , top] = columns.get(u)!;
@@ -746,6 +805,14 @@ export function bindRadioContact(body: THREE.Group) {
       rise.subVectors(top.position, bottom.position);
       normal.crossVectors(tangent, rise).normalize();
       rise.crossVectors(normal, tangent);
+      // 接触影を高さだけで描くと座位で太腿上の水平な裾にまで届く。
+      // 帯の幅と表面の向きの両方を保存し、布から帯までの距離を補間する。
+      if (record) {
+        rise.toArray(planes, k);
+        planes[k + 3] = -rise.dot(center.position);
+        normal.toArray(planes, k + 4);
+        planes[k + 7] = -normal.dot(center.position);
+      }
       return rotation.setFromRotationMatrix(basis.makeBasis(tangent, rise, normal));
     }
     const inverse = orientation().clone().invert();
