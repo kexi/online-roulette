@@ -74,6 +74,8 @@ class Layer {
   resolve(center: Vector3, palette: Matrix4[], inner: ContactSurface[], outer: boolean) {
     const { position, skinWeight, skinIndex, uv } = this.mesh.geometry.attributes;
     const belted = this.mesh.name === "Skirt";
+    const tucked = this.mesh.name === "Shirt";
+    const tailored = this.mesh.name === "SuitM";
     const a = new Vector3(),
       b = new Vector3(),
       p = new Vector3(),
@@ -94,15 +96,21 @@ class Layer {
       const waistband = belted ? smoothstep(uv.getY(i), 0.08, 0.17) : 1;
       const flank =
         waistband * (1 - smoothstep(z, 0.014, 0.093)) * (1 - smoothstep(y, 0.149, 0.24)) * smoothstep(y, -0.12, -0.071);
+      // 立位と小さな歩幅では膝が下がり、前裾の下にも大腿の立体が残る。
+      // 座位でこの帯を越えたら、太ももの接平面への投影で回り込みを解く。
+      const quarter = tailored ? smoothstep(z, 0.025, 0.072) * (1 - smoothstep(y, 0.006, 0.056)) : 0;
+      const gain = Math.max(flank, quarter);
       const r = Math.hypot(x, z);
-      if (inner.length && flank > 0 && r > 0.073) {
+      if (inner.length && gain > 0 && r > 0.073) {
         const u = (Math.atan2(x, z) / (2 * Math.PI) + 1) * cols;
         const v = (y + 0.126) / step;
         let reach = 0;
-        for (const surface of inner) reach = Math.max(reach, surface.at(u, v));
-        const clearance = outer ? 0.005 : 0.002;
+        // ズボンへ入れたシャツの裾は腰の内側で下地に接触する。
+        const layers = tucked && y < 0.07 ? 1 : inner.length;
+        for (let j = 0; j < layers; j++) reach = Math.max(reach, inner[j].at(u, v));
+        const clearance = outer ? 0.005 * (1 + quarter) : 0.002;
         const overlap = reach + clearance - r;
-        const push = Math.min(0.041, Math.max(0, overlap)) * flank;
+        const push = Math.min(0.041, Math.max(0, overlap)) * gain;
         if (push > 0) {
           n.set(x / r, 0, z / r);
           a.addScaledVector(n, push);
@@ -258,6 +266,23 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
   };
 }
 
+// スラックスの腰には立位で平均した法線が既にある。着席姿勢の折れ目で
+// 上書きすると、脚を伸ばしても股上に深いV字の陰が残る。裾は毎フレーム更新する。
+function fittedNormals(mesh: SkinnedMesh) {
+  const update = clothNormals(mesh.geometry);
+  const { _hip: hip, normal } = mesh.geometry.attributes;
+  if (!hip) return update;
+  const seat: number[] = [];
+  for (let i = 0; i < hip.count; i++) {
+    const aligned = hip.getX(i) > 0 || hip.getY(i) > 0;
+    if (aligned) seat.push(i, normal.getX(i), normal.getY(i), normal.getZ(i));
+  }
+  return () => {
+    update();
+    for (let j = 0; j < seat.length; j += 4) normal.setXYZ(seat[j], seat[j + 1], seat[j + 2], seat[j + 3]);
+  };
+}
+
 export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vector3) {
   const nodes = body.children.filter((m): m is SkinnedMesh => m instanceof SkinnedMesh);
   const skeleton = nodes[0].skeleton;
@@ -283,7 +308,7 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
       mesh =>
         shirts.has(mesh.name) || mesh.name.includes("Sleeve") || ["Skirt", "Trousers", "StaffPants"].includes(mesh.name)
     )
-    .map(mesh => clothNormals(mesh.geometry));
+    .map(fittedNormals);
   const torso = skeleton.getBoneByName("Torso")!;
   return () => {
     pelvis.updateWorldMatrix(true, true);

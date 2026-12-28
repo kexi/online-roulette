@@ -583,6 +583,7 @@ export class NewsSkeleton {
     const bones = this.skeleton.bones;
     const blouse = mesh.name === "StudioBlouse";
     const baseLayer = mesh.name === "BaseLayer";
+    const hips = baseLayer ? uv : mesh.geometry.attributes._hip;
     const point = new THREE.Vector3();
     for (let i = 0; i < position.count; i++) {
       point.fromBufferAttribute(position, i);
@@ -643,11 +644,11 @@ export class NewsSkeleton {
         continue;
       }
       // UV1の脚区分で骨盤と太腿を切り替えると立位で腰の面が折れる。
-      // インナーの股関節ではGNMの左右の寄与から主に動く側を選ぶ。
-      const hipBlend = baseLayer && (uv.getX(i) > 0 || uv.getY(i) > 0);
+      // インナーとスラックスは同じGNMの股関節ウェイトで曲げる。
+      const hipBlend = hips && (hips.getX(i) > 0 || hips.getY(i) > 0);
       if (hipBlend) {
-        const right = uv.getX(i);
-        const left = uv.getY(i);
+        const right = hips.getX(i);
+        const left = hips.getY(i);
         set(this.pelvis, this.sides[left > right ? 1 : 0].leg.first, Math.max(left, right));
         continue;
       }

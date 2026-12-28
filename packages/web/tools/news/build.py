@@ -10,6 +10,7 @@ from geometry import Mesh, curve, glb
 from hair import bind_head_contact, build_hair
 from head import INPUTS, build_head, checked
 from head_visibility import bake_visibility
+from menswear import lapel_microphone
 from tailoring import outfit
 
 
@@ -31,10 +32,12 @@ def surface_depth(mesh, material, x, y):
 
 
 def microphone(body, jacket):
+    if not body.female:
+        return lapel_microphone(body, jacket, surface_depth)
     mic = body.layer("Microphone")
-    x = 0.066 if body.female else 0.064
-    y = body.shoulder - (0.074 if body.female else 0.085)
-    lapel = "JacketF" if body.female else "SuitM"
+    x = 0.066
+    y = body.shoulder - 0.074
+    lapel = "JacketF"
     z = surface_depth(jacket, lapel, x, y) + 0.0046
     pin = surface_depth(jacket, lapel, x - 0.009, y - 0.011)
     mic.tube([(x - 0.009, y - 0.011, pin - 0.001), (x - 0.009, y - 0.011, z)], 0.00155, "Clip")

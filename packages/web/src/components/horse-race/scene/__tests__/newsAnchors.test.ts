@@ -499,6 +499,70 @@ it.each(cast)("%sのお辞儀でインナーの胸と背中の辺が急に伸び
   actor.dispose();
 });
 
+it("杉浦の台襟は前下がりで両方の襟先が胸に沿い、ネクタイの結び目が大剣を覆う", async () => {
+  const actor = await buildActor("main");
+  const bounds = (name: string, panel: number, select: (v: THREE.Vector3) => boolean) => {
+    const { restPosition, _cloth } = mesh(actor.group, name).geometry.attributes;
+    const box = new THREE.Box3();
+    const point = new THREE.Vector3();
+    for (let i = 0; i < restPosition.count; i++) {
+      point.fromBufferAttribute(restPosition, i);
+      const inside = _cloth.getZ(i) === panel && select(point);
+      if (inside) box.expandByPoint(point);
+    }
+    expect(box.isEmpty()).toBe(false);
+    return box;
+  };
+  const front = bounds("Shirt", 1, v => Math.abs(v.x) < 0.002 && v.z > 0);
+  for (const side of [-1, 1]) {
+    const stand = bounds("Shirt", 1, v => side * v.x > 0.04 && v.z > 0);
+    const wing = bounds("Shirt", 2, v => side * v.x > 0.03 && v.z > 0.04);
+    expect(stand.max.y - front.max.y).toBeGreaterThan(0.032);
+    expect(front.max.y - wing.min.y).toBeGreaterThan(0.04);
+  }
+  const knot = bounds("Tie", 1, () => true);
+  const blade = bounds("Tie", 0, () => true);
+  expect(knot.max.y).toBeCloseTo(front.max.y, 2);
+  expect(knot.max.x - knot.min.x).toBeGreaterThan(0.03);
+  expect(blade.max.y - knot.min.y).toBeGreaterThan(0.004);
+  actor.dispose();
+});
+
+it("杉浦のシャツ裾は帯の内側に収まり、立位と脚を交差する振り付けでも股上が引き伸ばされない", async () => {
+  const actor = await buildActor("main");
+  const trousers = mesh(actor.group, "Trousers");
+  const shirt = mesh(actor.group, "Shirt");
+  const jacket = mesh(actor.group, "SuitM");
+  const pelvis = actor.group.getObjectByName("Pelvis")!;
+  const { _cloth } = trousers.geometry.attributes;
+  const triangles = trousers.geometry.index!.array;
+  for (const cloth of [trousers, shirt, jacket]) (cloth.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  for (const pose of [sampleAction("stand", 1.3), sampleFrame(dance, 192).actors[0]]) {
+    actor.update(0, pose);
+    actor.group.updateMatrixWorld(true);
+    const direction = new THREE.Vector3(0, 0, -1).transformDirection(pelvis.matrixWorld);
+    const waist = new THREE.Raycaster(pelvis.localToWorld(new THREE.Vector3(0, 0.039, 0.3)), direction);
+    const lap = new THREE.Raycaster(pelvis.localToWorld(new THREE.Vector3(0.091, -0.03, 0.3)), direction);
+    const depth = (ray: THREE.Raycaster, layer: THREE.Mesh) => ray.intersectObject(layer, false)[0]?.distance;
+    expect(depth(waist, shirt) - depth(waist, trousers)).toBeGreaterThan(0.001);
+    expect(depth(lap, trousers) - depth(lap, jacket)).toBeGreaterThan(0.001);
+
+    const points = Array.from({ length: _cloth.count }, (_, i) =>
+      _cloth.getW(i) > 0.6 && _cloth.getW(i) < 0.82 ? trousers.getVertexPosition(i, new THREE.Vector3()) : null
+    );
+    let longest = 0;
+    for (let i = 0; i < triangles.length; i++) {
+      const a = points[triangles[i]],
+        b = points[triangles[i % 3 === 2 ? i - 2 : i + 1]];
+      const atRise = a && b;
+      if (atRise) longest = Math.max(longest, a.distanceTo(b));
+    }
+    expect(longest).toBeGreaterThan(0);
+    expect(longest).toBeLessThan(0.033);
+  }
+  actor.dispose();
+});
+
 it("杉浦の上腿のインナーは着衣時のみ隠れ、膝から靴下までズボンと同じ脚の骨で曲がる", async () => {
   const actor = await buildActor("main");
   const layer = mesh(actor.group, "BaseLayer");

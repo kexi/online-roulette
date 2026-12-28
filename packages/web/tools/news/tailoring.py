@@ -1,5 +1,6 @@
 """Separate shell patterns. Distances in metres, with a collision form inside each layer."""
 
+import menswear
 import numpy as np
 from drape import COTTON, KNIT, SUITING, drape
 from geometry import rings, unit
@@ -25,8 +26,16 @@ def bodice(body, mesh, material, placed, y, phi, cloth):
     pin[-3:] = True
     obstacle = body.torso(np.clip(placed[:, :, 1], body.hip, body.shoulder + 0.023), phi, -0.003)
     normal = body.torso(y, phi, 0.01) - body.torso(y, phi)
+    tucked = material == "Shirt"
+    if tucked:
+        tuck = menswear.shirt_tuck(body, y, phi)
+        placed -= tuck
+        obstacle -= tuck
     n = len(phi)
     panel, contact = drape(placed, obstacle, normal, pin, cloth, [0, n // 4, 3 * n // 4, n])
+    if tucked:
+        weight = np.maximum(0, np.cos(phi)) ** 2 * np.clip((y - body.shoulder + 0.12) / 0.057, 0, 1)
+        menswear.press(panel, contact, 0.56 * weight)
     mesh.surface(panel, material, True, contact=contact)
     if body.crew:
         rim = hem_return(panel, phi, 0.00115)
@@ -53,15 +62,23 @@ def tailored_front(body, coat, mat):
     # The two front edges meet at the button. A single strip wraps the back
     # between them, so the shirt remains visible inside the V at every yaw.
     y = np.linspace(body.hip - 0.017, top + 0.018, 72)[:, None]
-    width = np.interp(
-        y,
-        [0.59, button - 0.02, button, top - 0.087, top - 0.04, top + 0.018],
-        [0.0004, 0.0004, 0.0001, 0.045, 0.049, body.neck - 0.003],
-    )
     lower = np.clip((button - 0.011 - y) / (button - 0.011 - body.hip + 0.017), 0, 1)
-    width += (0.023 if body.female else 0.018) * lower**1.5 + 0.037 * lower**7
+    if body.female:
+        width = np.interp(
+            y,
+            [0.59, button - 0.02, button, top - 0.087, top - 0.04, top + 0.018],
+            [0.0004, 0.0004, 0.0001, 0.045, 0.049, body.neck - 0.003],
+        )
+        width += 0.023 * lower**1.5 + 0.037 * lower**7
+    else:
+        # Positive widths expose the shirt. At the button the two cut edges
+        # pass each other, leaving a real overlap beneath the fastening.
+        width = PchipInterpolator(
+            [0.583, 0.618, 0.682, 0.769, 0.826, button, 0.944, 0.99, 1.046, 1.109, 1.162, top + 0.018],
+            [0.052, 0.026, 0.009, -0.0005, -0.003, -0.0135, 0.0015, 0.013, 0.0275, 0.0375, 0.047, 0.054],
+        )(y)
     radius = body.form(np.clip(y, body.hip, top + 0.023))[..., 2]
-    opening = np.arcsin(np.clip(width / (radius + 0.012), 0, 0.98))
+    opening = np.arcsin(np.clip(width / (radius + 0.012), -0.98, 0.98))
     phi = opening + np.linspace(0, 1, 129) * (2 * np.pi - 2 * opening)
     gap = 0.0115 + 0.002 * np.exp(-(((y - top + 0.09) / 0.086) ** 2))
     base = body.torso(y, phi, 0.005)
@@ -75,13 +92,23 @@ def tailored_front(body, coat, mat):
     front = np.cos(phi)
     # Shorter centre fronts shape the lower quarters when they roll over the lap.
     hem = np.maximum(0, 1 - (y - body.hip + 0.017) / 0.104) ** 2
-    edge = np.maximum(0, np.abs(x) - width)
+    side = np.where(phi > np.pi, -1, 1)
+    edge = np.maximum(0, side * x - width)
     roll = np.exp(-((edge / 0.012) ** 2)) * np.maximum(0, front)
     shell[:, :, 1] += hem * (0.011 * np.maximum(0, front) ** 9 + 0.009 * roll)
     shell[:, :, 2] += roll * (0.0017 + lower**2 * (0.006 + 0.002 * np.sign(x)))
     dart = np.exp(-(((np.abs(x) - (0.087 + 0.023 * (y - 0.92))) / 0.0026) ** 2))
-    waist = np.exp(-(((y - 0.864) / 0.127) ** 2))
-    shape = 0.0032 * waist * np.sin(64 * y + 26 * x + 1.8 * np.sin(41 * x)) + 0.0011 * np.sin(99 * x + 7 * y)
+    waistline = np.exp(-(((y - 0.864) / 0.127) ** 2))
+    shape = 0.0032 * waistline * np.sin(64 * y + 26 * x + 1.8 * np.sin(41 * x)) + 0.0011 * np.sin(
+        99 * x + 7 * y
+    )
+    if not body.female:
+        shape = 0.37 * shape + menswear.coat_front(body, shell, base, y, phi, button, width)
+        # The outer wool clears the crease of each trouser leg. A straight
+        # quarter would catch behind the knee as the wearer steps forward.
+        shell[:, :, 1] -= hem * 0.0058 * roll
+        thigh = np.exp(-(((np.abs(x) - 0.099) / 0.045) ** 2))
+        shell[:, :, 2] += hem * (0.0075 * np.maximum(front, 0) ** 1.3 + 0.014 * np.maximum(0, front) * thigh)
     shell[:, :, 2] += front * (shape - 0.0018 * dart)
     pin = np.zeros(phi.shape, dtype=bool)
     pin[-4:] = True
@@ -95,6 +122,11 @@ def tailored_front(body, coat, mat):
     for _ in range(3):
         current = shell[-10:-1, 2:-2]
         current += 0.19 * (shell[-11:-2, 2:-2] + shell[-9:, 2:-2] - 2 * current)
+    if not body.female:
+        weight = np.maximum(0, front) * np.clip(edge / 0.026, 0, 1)
+        fused = np.clip((0.816 - y) / 0.144, 0, 1)
+        stiff = np.maximum(fused, np.exp(-(((y - button) / 0.19) ** 2)))
+        menswear.press(shell, contact, 0.48 * weight * stiff, turn_hem=True)
     # Arc length in metres keeps the yarn spacing constant across the side seams.
     arcs = np.linalg.norm(np.diff(shell, axis=1), axis=2).cumsum(axis=1)
     across = np.pad(arcs, ((0, 0), (1, 0)))
@@ -113,7 +145,10 @@ def tailored_front(body, coat, mat):
     turn[1:, :, 1] -= JACKET_EDGE
     turn[2, :, 1] -= 0.006
     coat.surface(rim, mat, flip=True, cloth=turn)
-    collar(body, coat, mat, shell[-1], outer=True)
+    if body.female:
+        collar(body, coat, mat, shell[-1], outer=True)
+    else:
+        menswear.jacket_collar(body, coat, shell[-1])
     for col in [0, -1]:
         edge = shell[:, col]
         coat.surface(np.stack((edge, edge - [0, 0, JACKET_EDGE]), axis=1), mat)
@@ -122,17 +157,25 @@ def tailored_front(body, coat, mat):
     # first column and folds back over the wool, including the gorge notch.
     for height in [button] if body.female else [button, button - 0.089]:
         index = np.argmin(np.abs(y[:, 0] - height))
-        lip = shell[index, :6]
-        cx = 0.0 if height == button else lip[0, 0] + 0.012
+        fastened = height == button
+        lip = shell[index, :6] if fastened else shell[index, -6:]
+        cx = 0.0 if fastened else shell[index, 0, 0] - 0.014
         z = np.interp(cx, lip[:, 0], lip[:, 2])
         horn_button(coat, mat, [cx, height, z + 0.0034])
-    start = np.searchsorted(y[:, 0], button)
+    start = np.searchsorted(y[:, 0], button if body.female else button + 0.021)
     # Insert extra rows only around the notch so smoothing the roll cannot
     # round off the two points where the upper and lower collars meet.
     rows = y[start:, 0]
-    depth_from_neck = np.array([0.095, 0.078, 0.070, 0.060, 0.039])
-    cuts = np.r_[button, button + 0.057, top - depth_from_neck, top + 0.018]
-    widths = [0.002, 0.026, 0.060, 0.069, 0.046, 0.062, 0.048, 0.001]
+    if body.female:
+        depth_from_neck = np.array([0.095, 0.078, 0.070, 0.060, 0.039])
+        cuts = np.r_[button, button + 0.057, top - depth_from_neck, top + 0.018]
+        widths = [0.002, 0.026, 0.060, 0.069, 0.046, 0.062, 0.048, 0.001]
+    else:
+        # Keep the gorge near the clavicle even in profile. A low notch
+        # leaves the upper collar disconnected from the knot.
+        depth_from_neck = np.array([0.097, 0.029, 0.0165, 0.008, -0.003])
+        cuts = np.r_[button + 0.021, button + 0.063, top - depth_from_neck, top + 0.018]
+        widths = [0.002, 0.026, 0.053, 0.072, 0.044, 0.064, 0.035, 0.002]
     height = np.unique(np.r_[rows, top - depth_from_neck])
     breadth = np.interp(height, cuts, widths)
     u = np.linspace(0, 1, 24)
@@ -153,6 +196,8 @@ def tailored_front(body, coat, mat):
         )
         lapel, direction = cut[:, :, :3], unit(cut[:, :, 3:])
         lift = 0.0013 * np.minimum(1, 12 * u) + 0.0011 * u + 0.0041 * np.sin(np.pi * u)
+        if not body.female:
+            lift += 0.0024 * np.sin(1.34 * np.pi * u) + 0.0017 * u
         lapel += direction * lift[None, :, None] * np.clip(breadth[:, None, None] / 0.023, 0, 1)
         depth_to_edge = breadth[:, None] * (1 - u)
         grain = np.zeros((*lapel.shape[:2], 4))
@@ -160,7 +205,11 @@ def tailored_front(body, coat, mat):
         grain[:, :, 1] = height[:, None]
         grain[:, :, 2] = 1
         grain[:, :, 3] = depth_to_edge
-        coat.surface(lapel, mat, flip=side > 0, cloth=grain)
+        reverse = side > 0 if body.female else side < 0
+        coat.surface(lapel, mat, flip=reverse, cloth=grain)
+        breast = not body.female and side > 0
+        if breast:
+            menswear.buttonhole(coat, lapel, (0.083, top - 0.041), 0.014, -0.41)
         edge = lapel[:, -1]
         coat.surface(np.stack([edge, edge - direction[:, -1] * JACKET_EDGE], axis=1), mat)
         # Occlusion on the body belongs under the folded lapel, not on the sleeve.
@@ -181,11 +230,12 @@ def tailored_front(body, coat, mat):
         welt = np.stack([pocket[0], pocket[0] - [side * 0.0015, 0, 0.0037]])
         coat.surface(welt, mat, flip=side > 0)
     if not body.female:
+        menswear.buttonhole(coat, shell[:, :12], (0.017, button - 0.089), 0.021, 0)
         # The breast welt follows the same triangular surface as the left lapel.
         front = shell[:, :28].reshape(-1, 3)
         support = LinearNDInterpolator(front[:, :2], front[:, 2])
-        px = np.linspace(0.082, 0.149, 24)
-        py = top - 0.142 + 0.108 * (px - 0.08) + np.linspace(0, 0.013, 6)[:, None]
+        px = np.linspace(0.078, 0.142, 24)
+        py = top - 0.152 + 0.221 * (px - 0.08) + np.linspace(0, 0.015, 6)[:, None]
         pz = support(px, py)
         if np.isfinite(pz).all():
             pz += 0.0012 + 0.0017 * np.sin(np.linspace(0, np.pi, 6))[:, None]
@@ -219,7 +269,7 @@ def collar(body, mesh, mat, edge, outer=False):
 
 def shirt(body, inner, mat):
     top = body.shoulder
-    y = np.linspace(body.hip + (0.134 if body.female else 0.049), top + 0.009, 58)[:, None]
+    y = np.linspace(body.hip + (0.134 if body.female else 0.073), top + 0.009, 58)[:, None]
     phi = np.linspace(0, 2 * np.pi, 92, endpoint=False)
     points = body.torso(y, phi, 0.004)
     around = np.abs(np.sin(phi)) ** 4
@@ -242,60 +292,23 @@ def shirt(body, inner, mat):
         )
         points[:, :, 2] += 0.00145 * weight * np.sin(361 * x + np.sin(32 * y + x * 29))
         points[:, :, 1] -= 0.003 * weight * np.clip(1 - (top - y) / 0.053, 0, 1)
-    if body.female:
         points[:, :, 1] -= (
             0.016 * np.clip((y - top + 0.054) / 0.063, 0, 1) ** 2 * np.maximum(0, np.cos(phi)) ** 3
         )
+    else:
+        menswear.shape_neckline(body, points, phi)
     points = bodice(body, inner, mat, points, y, phi, COTTON)
     if body.female:
         # The blouse finishes beneath the waistband rather than over the lap.
         v = inner.parts[mat][-1][0]["POSITION"]
         v[:, 2] -= 0.014 * np.clip((0.702 - v[:, 1]) / 0.038, 0, 1) * np.clip(v[:, 2] / 0.04, 0, 1)
-    collar(body, inner, mat, points[-1])
-    if body.female:
+        collar(body, inner, mat, points[-1])
         return None
     front = points[:, np.cos(phi) > 0.63].reshape(-1, 3)
     support = LinearNDInterpolator(front[:, :2], front[:, 2])
-    for side in [-1, 1]:
-        uv = np.linspace(0, 1, 19)
-        t = uv[:, None]
-        x = side * ((1 - t) * (0.041 + 0.006 * uv) + t * (0.004 + 0.047 * uv))
-        h = top - 0.055 + t * 0.059 + 0.019 * uv
-        sample = support(x, np.minimum(h, top + 0.001))
-        z = body.torso(h, 0, 0.007)[:, :, 2] - 0.008 * (x / 0.052) ** 2
-        z = np.where(np.isnan(sample), z, sample + 0.0019 + 0.0046 * np.sin(uv * np.pi))
-        z -= 0.008 * np.maximum(0, (h - top) / 0.023) ** 2
-        inner.surface(np.stack(np.broadcast_arrays(x, h, z), axis=-1), mat, flip=side < 0)
+    menswear.placket(body, inner, support)
+    menswear.shirt_collar(body, inner, points[-1], phi, support, SHIRT_EDGE)
     return support
-
-
-def necktie(body, support):
-    tie = body.layer("Tie")
-    for knot, shape in enumerate(
-        [
-            [(0.91, 0.002), (0.943, 0.018), (1.064, 0.025), (1.142, 0.009)],
-            [(1.138, 0.009), (1.146, 0.012), (1.179, 0.022), (1.185, 0.021), (1.189, 0.018)],
-        ]
-    ):
-        y = np.linspace(shape[0][0], shape[-1][0], 26)[:, None]
-        u = np.linspace(-1, 1, 20)
-        x = PchipInterpolator(*zip(*shape))(y) * u
-        back = support(x, np.minimum(body.shoulder + 0.004, y)) - 0.0004
-        lift = 0.012 if knot else 0.0055
-        z = back + 0.0013 + lift * (1 - u * u) + 0.0007 * np.sin(7 * u + y * 55)
-        if knot:
-            # The knot sits over the points of the shirt collar.
-            z += 0.0045 * np.minimum(1, (1.189 - y) / 0.007)
-            y = y - 0.0025 * u**2
-        else:
-            # Tension in the narrow end draws a dimple just beneath the knot.
-            z -= 0.0042 * np.exp(-((u / 0.29) ** 2) - ((y - 1.129) / 0.022) ** 2)
-        front = np.stack(np.broadcast_arrays(x, y, z), axis=-1)
-        under = np.stack(np.broadcast_arrays(x, y, back), axis=-1)
-        tie.surface(np.concatenate((front, under[:, ::-1]), axis=1), "Tie", True)
-        for row in [0, -1]:
-            tie.surface(np.stack([front[row], under[row]]), "Tie")
-    return tie
 
 
 def sleeves(body, jacket, shirt_mesh):
@@ -426,16 +439,18 @@ def outfit(body):
         support = shirt(body, inner, "Blouse" if body.female else "Shirt")
         tailored_front(body, jacket, mat)
         if not body.female:
-            pieces.append(necktie(body, support))
+            pieces.append(menswear.necktie(body, support))
     sleeves(body, jacket, inner)
     if body.female:
         pieces.append(blouse(body, inner))
         skirt(body, lower)
     else:
         mat = "StaffPants" if body.crew else "Trousers"
-        garment, panel, binding, weave, air = body.trousers
-        lower.add(garment, panel, mat, uv=air, extra=binding)
+        garment, panel, binding, weave, air, hips, shading = body.trousers
+        lower.add(garment, panel, mat, uv=air, extra=binding, normal=shading)
         lower.parts[mat][-1][0]["_CLOTH"] = weave
+        if hips is not None:
+            lower.parts[mat][-1][0]["_HIP"] = hips
     for leg in body.legs.values():
         shoe(body, lower, leg[-1, :3])
     return pieces, jacket

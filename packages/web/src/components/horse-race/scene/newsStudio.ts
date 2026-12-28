@@ -44,7 +44,6 @@ export interface NewsModels {
   wardrobe: GLTF;
   equipment: GLTF;
   crew: { model: GLTF; images: PortraitImages } | null;
-  portraits: HTMLImageElement;
   wool: HTMLImageElement[];
   wall: HTMLImageElement;
   skyline: HTMLImageElement;
@@ -74,7 +73,7 @@ const loadPortrait = async (name: string): Promise<PortraitImages> => {
 
 export const loadNewsModels = async (): Promise<NewsModels> => {
   orderVolumes(NEWS_VOLUMES);
-  const [studio, anchors, wardrobe, equipment, crew, portraits, wall, skyline, main, sub, wool] = await Promise.all([
+  const [studio, anchors, wardrobe, equipment, crew, wall, skyline, main, sub, wool] = await Promise.all([
     loadModel("news-studio.glb"),
     loadModel("news-anchors.glb"),
     loadModel("news-wardrobe.glb"),
@@ -85,7 +84,6 @@ export const loadNewsModels = async (): Promise<NewsModels> => {
         console.warn("Failed to load news crew", error);
         return null;
       }),
-    loadPlate("presenters"),
     loadPlate("editorial-wall"),
     loadPlate("skyline"),
     loadPortrait("main"),
@@ -96,7 +94,7 @@ export const loadNewsModels = async (): Promise<NewsModels> => {
       )
     ),
   ]);
-  return { studio, anchors, wardrobe, equipment, crew, portraits, wall, skyline, main, sub, wool };
+  return { studio, anchors, wardrobe, equipment, crew, wall, skyline, main, sub, wool };
 };
 
 /** スタジオの画面。絵を描くのに時間がかかるので、セットとは別に、先に作れるようにする */
@@ -209,7 +207,7 @@ export class NewsStudio {
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
-    { studio, anchors, wardrobe, equipment, crew, portraits, skyline, main, sub, wool }: NewsModels,
+    { studio, anchors, wardrobe, equipment, crew, skyline, main, sub, wool }: NewsModels,
     private readonly screens: NewsScreens,
     room: THREE.Texture
   ) {
@@ -219,7 +217,6 @@ export class NewsStudio {
     const lamps = this.addLights();
 
     const city = this.track(plateTexture(skyline));
-    const mainShirt = this.track(plateTexture(portraits));
     const [albedo, normal, roughness, jacquard] = wool.map((image, index) => {
       const cloth = this.track(plateTexture(image));
       cloth.wrapS = cloth.wrapT = THREE.RepeatWrapping;
@@ -233,7 +230,7 @@ export class NewsStudio {
     const dress = (role: Person, images: PortraitImages) => {
       const views = this.track(plateTexture(images.views));
       const skin = this.track(plateTexture(images.skin));
-      const portrait = { views, skin, suiting, lamps: lamps[role], shirt: role === "AnchorM" ? mainShirt : undefined };
+      const portrait = { views, skin, suiting, lamps: lamps[role] };
       return (part: ModelPart) =>
         this.cached(
           `${role}:${part.materialName}`,

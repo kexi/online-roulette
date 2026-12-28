@@ -4,7 +4,6 @@ import presenterPoints from "../../../../../tools/news/presenter_points.json";
 import type { Person } from "../newsHead";
 import { personMaterial } from "../newsPeopleMaterials";
 
-const shirt = new THREE.Texture();
 const skin = new THREE.Texture();
 const views = new THREE.Texture();
 const suiting = {
@@ -17,36 +16,29 @@ const detail = { hair: new THREE.Data3DTexture(), skin: new THREE.Data3DTexture(
 
 function compile(role: Person, materialName: string) {
   const part = { materialName, geometry: new THREE.BufferGeometry(), color: new THREE.Color() };
-  const material = personMaterial(role, part, { skin, views, shirt, suiting }, detail)!;
+  const material = personMaterial(role, part, { skin, views, suiting }, detail)!;
   const shader = { ...THREE.ShaderLib.physical, uniforms: {} } as Parameters<typeof material.onBeforeCompile>[0];
   material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
   return { material, ...shader };
 }
 
-it("keeps the shared photo exclusive to the main anchor's shirt", () => {
-  const parts = [
-    "Face",
-    "Cornea",
-    "HairF",
-    "HairLocks",
-    "Fibers",
-    "Skin",
-    "Shirt",
-    "Blouse",
-    "StudioBlouse",
-    "JacketF",
-    "Skirt",
-  ];
-  for (const part of parts) {
-    const { uniforms, fragmentShader } = compile("AnchorF", part);
-    expect(
-      Object.values(uniforms).map(uniform => uniform.value),
-      part
-    ).not.toContain(shirt);
-    expect(fragmentShader, part).not.toContain("uShirt");
+it("uses a separate cutting pattern for the dress collar and silk knot, without the presenters photo", () => {
+  for (const name of ["Shirt", "Tie"]) {
+    const { vertexShader, fragmentShader, uniforms } = compile("AnchorM", name);
+    expect(vertexShader, name).toContain("vCut = _cloth");
+    expect(fragmentShader, name).toContain("vCut.z");
+    expect(fragmentShader, name).not.toContain("uShirt");
+    expect(uniforms.uShirt, name).toBeUndefined();
   }
-  expect(compile("AnchorM", "Shirt").uniforms.uShirt.value).toBe(shirt);
-  expect(compile("AnchorM", "ShirtSleeve").uniforms.uShirt).toBeUndefined();
+  for (const [role, name] of [
+    ["AnchorM", "ShirtSleeve"],
+    ["AnchorF", "Blouse"],
+    ["AD", "StaffShirt"],
+  ] as const) {
+    const { vertexShader, fragmentShader } = compile(role, name);
+    expect(vertexShader, name).not.toContain("_cloth");
+    expect(fragmentShader, name).not.toContain("vCut");
+  }
 });
 
 it("matches the sheen across the black tee's sleeves without borrowing the skirt's weave", () => {

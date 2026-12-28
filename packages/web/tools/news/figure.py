@@ -9,6 +9,7 @@ from functools import lru_cache
 import numpy as np
 from geometry import normals, unit
 from head import checked
+from menswear import trouser_seat, waistband
 from scipy.interpolate import PchipInterpolator
 from scipy.sparse import coo_matrix, diags
 from scipy.sparse.csgraph import connected_components
@@ -76,7 +77,7 @@ def roll_forearm(placed, along, axis, hand):
     return placed + (np.cos(angle) - 1) * r + np.sin(angle) * np.cross(direction, r)
 
 
-def relax_seated_hips(body, base, rest, hips, average, faces):
+def relax_seated_hips(body, base, rest, hips, average, faces, wool=False):
     """Relax the seated fold in an upright frame and return it to the bind pose."""
     # A second hip rotation at runtime compounds the volume loss of the seated
     # scan. Smoothing only in bind space leaves a notch when the leg straightens.
@@ -99,11 +100,14 @@ def relax_seated_hips(body, base, rest, hips, average, faces):
         inverse.append((ids, np.linalg.inv(linear)))
 
     neutral = upright.copy()
-    _, hip, depth = body.legs[1][0, :3]
-    axis_z = np.interp(y, [0.8, 0.88, 0.95, 1], [0, 0.01, 0.024, 0.036])
-    front = blend * np.clip((rest[:, 2] - 0.01) / 0.095, 0, 1)
-    neutral[:, 1] += 0.78 * front * (hip + 0.83 * (y - 0.875) - 0.019 - upright[:, 1])
-    neutral[:, 2] += 0.84 * front * (depth - 0.012 + 0.65 * (rest[:, 2] - axis_z) - upright[:, 2])
+    if wool:
+        trouser_seat(body, neutral, upright, rest, blend)
+    else:
+        _, hip, depth = body.legs[1][0, :3]
+        axis_z = np.interp(y, [0.8, 0.88, 0.95, 1], [0, 0.01, 0.024, 0.036])
+        front = blend * np.clip((rest[:, 2] - 0.01) / 0.095, 0, 1)
+        neutral[:, 1] += 0.78 * front * (hip + 0.83 * (y - 0.875) - 0.019 - upright[:, 1])
+        neutral[:, 2] += 0.84 * front * (depth - 0.012 + 0.65 * (rest[:, 2] - axis_z) - upright[:, 2])
     for _ in range(9):
         neutral += (average @ neutral - neutral) * (0.52 * blend)[:, None]
     correction = neutral - upright
@@ -603,10 +607,10 @@ def fit_figure(body):
         cut = body.origin[1] + (0.13 if body.female else 0.102)
         garment[near, 1] = np.maximum(garment[near, 1], cut + 0.005 + 0.054 * (garment[near, 2] - ankle[2]))
         garment[hem, 1] = cut + 0.054 * (garment[hem, 2] - ankle[2])
-    return trouser_pattern(body, rest, garment, panel, binding)
+    return trouser_pattern(body, rest, garment, panel, binding, blend)
 
 
-def trouser_pattern(body, rest, garment, panel, binding):
+def trouser_pattern(body, rest, garment, panel, binding, blend):
     # A single midpoint for both edges of every neighbouring pair preserves
     # the connected crotch and leg loops. Bone ownership is categorical.
     ids, faces = np.unique(panel, return_inverse=True)
@@ -653,4 +657,18 @@ def trouser_pattern(body, rest, garment, panel, binding):
     buckle += 0.0016 * np.exp(-(((y - 0.396) / 0.053) ** 2)) * np.sin(141 * y + 2.6 * grain[:, 0])
     easing = 0.004 * np.exp(-(((y - 0.25) / 0.12) ** 2))
     base += direction * ((easing + pressed + buckle) * strength)[:, None]
-    return base, panel, tags, cloth, air
+    if body.crew:
+        return base, panel, tags, cloth, air, None, None
+
+    # The midpoint belongs to the same continuous hip blend as its neighbours.
+    # Picking just one leg stretches individual edges when the legs cross.
+    hips = refine(blend)
+    for side in (-1, 1):
+        # Extend the moving leg into the smoothing stencil. Otherwise fixed
+        # vertices below the blend would pinch the cloth above each thigh.
+        full = (y < 0.722) & (y > 0.662) & (tags[:, 0] == 2 * side)
+        hips[full] = [side < 0, side > 0]
+    shading = relax_seated_hips(body, base, refine(rest), hips, average, panel, wool=True)
+    hips[y < 0.72] = 0
+    waistband(body, base, panel, y, average, cloth)
+    return base, panel, tags, cloth, air, hips, shading

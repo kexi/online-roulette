@@ -27,6 +27,10 @@ class Thigh {
     this.swing = this.axis.x;
   }
 
+  get sway() {
+    return this.swing;
+  }
+
   // 太ももの外周まで押し出し、余った丈を膝の方向に逃がす。
   project(point: Vector3, outer: number, side: number, angle: number, weight: number) {
     const { sin, cos } = this;
@@ -81,10 +85,13 @@ export class LapContact {
         continue;
       }
       const jacket = mesh.name === "SuitM" || mesh.name === "JacketF";
-      const layer = jacket || ["Blouse", "Shirt", "StaffShirt"].includes(mesh.name);
+      const tucked = mesh.name === "Shirt";
+      const split = mesh.name === "SuitM";
+      const layer = tucked || jacket || ["Blouse", "StaffShirt"].includes(mesh.name);
       if (!layer) continue;
       const { position, restPosition: rest, skinWeight, _cloth: cut } = mesh.geometry.attributes;
-      const gap = jacket ? 0.013 : crew ? 0.006 : 0;
+      // スラックスの上腿には生地のゆとりとプレス線の高さが加わる。
+      const gap = split ? 0.017 : jacket ? 0.013 : crew ? 0.006 : 0;
       const samples = [];
       const p = new Vector3();
       for (let i = 0; i < rest.count; i++) {
@@ -94,22 +101,29 @@ export class LapContact {
           z = p.z - hip.z;
         const width = crew ? 0.168 : 0.154;
         const angle = Math.atan2(Math.abs(x) / width, (z - (crew ? 0.026 : -0.014)) / 0.112);
-        const weight = (1 - smoothstep(y, 0.1, 0.182)) * (1 - smoothstep(angle, 1.54, 2.21));
+        // ウエストより下のシャツ裾まで腿に沿わせると、膝を上げるたびにズボンの表へ抜ける。
+        const free = tucked ? smoothstep(y, 0.054, 0.115) : 1;
+        const weight = free * (1 - smoothstep(y, 0.1, 0.182)) * (1 - smoothstep(angle, 1.54, 2.21));
         const hem = weight > 0 && z < 0.235;
         if (!hem) continue;
         const offset = gap - 0.004 * (cut?.getW(i) ?? 0);
-        samples.push({ i, offset, left: smoothstep(x, -0.045, 0.045), angle, weight, spine: skinWeight.getY(i) });
+        samples.push({ i, offset, x, angle, weight, spine: skinWeight.getY(i) });
       }
       const seam = new Vector3();
       const vertices = samples;
       const turned = new Vector3();
       // 裾にも胴のウェイトがある。スキニング後の布を押し出し、補正を元の座標へ戻す。
       this.panels.push(() => {
-        for (const { i, offset, left, angle, weight, spine } of vertices) {
+        // 横へ踏み出すと片膝が反対側の前裾まで届く。固定の中心線を使うと、
+        // 両膝が同じ側を向いた瞬間に外側のパネルだけが腿を突き抜ける。
+        const sway = split ? (this.legs[0].sway + this.legs[1].sway) * 0.5 : 0;
+        for (const { i, offset, x, angle, weight, spine } of vertices) {
           p.fromBufferAttribute(position, i);
           turned.copy(p).sub(hip).applyQuaternion(this.rotation).add(hip);
           p.lerp(turned, spine);
           // 両脚が前後にずれる姿勢でも、中心線で折れ線が生じないようにする。
+          const mid = sway * Math.max(0, p.z - hip.z) * 1.65;
+          const left = smoothstep(x - mid, -0.045, 0.045);
           if (left < 1) {
             seam.copy(p);
             this.legs[0].project(seam, offset, -1, angle, weight);
