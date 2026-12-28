@@ -3,7 +3,53 @@
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 
-from geometry import curve
+from geometry import curve, grid, normals
+
+
+def profile_rows(points, tolerance):
+    """Keep a whole cross section if any of its tracks veers off the chord."""
+    keep = {0, len(points) - 1}
+    intervals = [(0, len(points) - 1)]
+    while intervals:
+        a, b = intervals.pop()
+        consecutive = b <= a + 1
+        if consecutive:
+            continue
+        edge = points[b] - points[a]
+        span = np.sum(edge**2, axis=1)
+        delta = points[a + 1 : b] - points[a]
+        t = np.clip(np.sum(delta * edge, axis=2) / np.maximum(span, 1e-20), 0, 1)
+        error = np.sum((delta - edge * t[:, :, None]) ** 2, axis=2).max(axis=1)
+        i = error.argmax()
+        straight = error[i] <= tolerance**2
+        if straight:
+            continue
+        mid = a + 1 + i
+        keep.add(mid)
+        intervals.extend([(a, mid), (mid, b)])
+    return np.array(sorted(keep))
+
+
+def fit_last(mesh, panel, material, tolerance, closed=False):
+    # Simplify whole rings, not isolated triangles. Adjacent stations still
+    # share the same side edges at the toe, the heel and the bound opening.
+    rows, columns = panel.shape[:2]
+    along = profile_rows(panel, tolerance)
+    tracks = panel.transpose(1, 0, 2)
+    if closed:
+        across = profile_rows(np.concatenate([tracks, tracks[:1]]), tolerance)[:-1]
+    else:
+        across = profile_rows(tracks, tolerance)
+    ids = (along[:, None] * columns + across).ravel()
+    points = panel.reshape(-1, 3)
+    # Preserve the original normals. Long flat runs must not pull the
+    # highlight away from the rounded edge of a three-millimetre welt.
+    shading = normals(points, grid(rows, columns, closed))
+    faces = grid(len(along), len(across), closed)
+    selected = points[ids]
+    a, b, c = selected[faces].transpose(1, 0, 2)
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    mesh.add(selected, faces[area > 1e-14], material, normal=shading[ids])
 
 
 def shoe(body, lower, ankle):
@@ -72,7 +118,7 @@ def shoe(body, lower, ankle):
         yy = a[:, None] + (b - a)[:, None] * level
         shell = np.stack((xx, floor + yy, z + np.broadcast_to(length[:, None], xx.shape)), axis=2)
         shell[[0, -1], :, :] = shell[[0, -1]].mean(axis=1, keepdims=True)
-        lower.surface(shell, material, True)
+        fit_last(lower, shell, material, 0.00012, True)
 
     bottom = np.maximum(0, rise - (0.006 if pump else 0.010))
     band(bottom, rise, width + flare, "Outsole")
@@ -93,7 +139,7 @@ def shoe(body, lower, ankle):
         axis=2,
     )
     cap = np.broadcast_to(heel[0].mean(axis=0), (1, len(phi), 3))
-    lower.surface(np.concatenate([cap, heel]), "Shoes" if pump else "Outsole", True)
+    fit_last(lower, np.concatenate([cap, heel]), "Shoes" if pump else "Outsole", 0.00014, True)
     # Cut the opening into the top, leaving a visible bound edge on both sides.
     start, end = (-0.055, 0.103) if pump else (-0.058, 0.025)
     opening = np.sqrt(np.maximum(0, 1 - ((2 * length - end - start) / (end - start)) ** 2))
@@ -125,7 +171,15 @@ def shoe(body, lower, ankle):
         # Keep the back seam on the inside of the rounded heel counter.
         radius = np.exp(-(((length + 0.060) / 0.018) ** 2))[:, None]
         leather[:, :, 2] += radius * (0.014 * (height - 0.46) ** 2 - 0.002)
-    lower.surface(leather, "Shoes")
+    upper_panel = leather
+    if not pump:
+        # The rounded last still has a non-zero width at each end. Join
+        # the open cross sections so the floor cannot show through the calfskin.
+        centers = leather[[0, -1], :-1].mean(axis=1)
+        centers[:, 2] += [-0.0012, 0.00085]
+        ends = np.broadcast_to(centers[:, None], (2, leather.shape[1], 3))
+        upper_panel = np.concatenate([ends[:1], leather, ends[1:]])
+    fit_last(lower, upper_panel, "Shoes", 0.00014)
 
     def at(value):
         return int(np.argmin(np.abs(length - value)))
@@ -140,7 +194,7 @@ def shoe(body, lower, ankle):
     # below it or the two surfaces meet in a sharp, upright ring at the ankle.
     crown = -0.011 if pump else 0.004
     lining[:, :, 1] += crown * np.sin(u[0, :, 0] * np.pi) - 0.0015
-    lower.surface(lining, "Hosiery")
+    fit_last(lower, lining, "Hosiery", 0.000105)
     if pump:
         return
     # Cap-toe double seam, side panels, closed facings and five pairs of eyelets.
@@ -203,7 +257,13 @@ def sneaker(body, lower, ankle):
         mid = v.mean(1)
         ends = np.stack([np.broadcast_to(center, (1, len(angle), 3)) for center in [mid[0], mid[-1]]])
         sole = np.isscalar(top)
-        lower.surface(np.concatenate([ends[0], v, ends[1]]), "Rubber" if sole else material, True)
+        fit_last(
+            lower,
+            np.concatenate([ends[0], v, ends[1]]),
+            "Rubber" if sole else material,
+            0.000105 if sole else 0.00018,
+            True,
+        )
         if not sole:
             for row in [8, 33]:
                 lower.tube(v[row, 6:31], 0.001, "Welt", 7)

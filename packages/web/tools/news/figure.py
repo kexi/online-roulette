@@ -617,6 +617,35 @@ def fit_figure(body):
     return trouser_pattern(body, rest, garment, panel, binding, blend)
 
 
+def stitched_panel(coarse, midpoints, keep, points):
+    """Adjacent faces make the same split on every common edge."""
+    triangles = []
+    split = keep[midpoints]
+    triangles.append(coarse[~split.any(axis=1)])
+    full = split.all(axis=1)
+    triangles.append(midpoints[full])
+    for offset in range(3):
+        a, b, c = np.roll(coarse, offset, axis=1).T
+        p, q, r = np.roll(midpoints, offset, axis=1).T
+        first, second, third = np.roll(split, offset, axis=1).T
+        single = first & ~second & ~third
+        pair = first & second & ~third
+
+        def add(mask, i, j, k):
+            triangles.append(np.column_stack((i[mask], j[mask], k[mask])))
+
+        add(full | pair, b, q, p)
+        add(single, a, p, c)
+        add(single, p, b, c)
+        # A fixed diagonal makes long skinny slivers when the knee turns.
+        short = np.sum((points[a] - points[q]) ** 2, axis=1) < np.sum((points[p] - points[c]) ** 2, axis=1)
+        add(pair & short, a, p, q)
+        add(pair & short, a, q, c)
+        add(pair & ~short, a, p, c)
+        add(pair & ~short, p, q, c)
+    return np.concatenate(triangles)
+
+
 def trouser_pattern(body, rest, garment, panel, binding, blend):
     # A single midpoint for both edges of every neighbouring pair preserves
     # the connected crotch and leg loops. Bone ownership is categorical.
@@ -667,6 +696,29 @@ def trouser_pattern(body, rest, garment, panel, binding, blend):
     # The midpoint belongs to the same continuous hip blend as its neighbours.
     # Picking just one leg stretches individual edges when the legs cross.
     hips = refine(blend)
+
+    def finish(shading):
+        # Fit folds, normals and skinning at full resolution. The hem, crotch
+        # and pelvis stay exact so the seat and jacket contact charts still agree.
+        left, right = edges.T
+        mid = np.arange(len(ids), len(base))
+        error = np.linalg.norm(base[mid] - 0.5 * (base[left] + base[right]), axis=1)
+        turn = np.linalg.norm(shading[mid] - 0.5 * (shading[left] + shading[right]), axis=1)
+        closed = np.bincount(inverse.ravel()) == 2
+        # A straight edge in the bind pose can still bow under knee or ankle
+        # rotation. Keep samples where the endpoint weights differ appreciably.
+        t = tags[mid, 1]
+        hinge = 0.5 if body.crew else 22 / 36
+        flex = (np.abs(t - hinge) < 0.14) | (t > 0.80)
+        joint = flex & (np.abs(tags[left, 1] - tags[right, 1]) > 0.032)
+        flat = (error < 0.00096) & (turn < 0.081)
+        span = (y[mid] > 0.125) & (y[mid] < 0.684)
+        keep = np.ones(len(base), dtype=bool)
+        keep[mid] = ~(flat & span & closed & ~joint)
+        faces = stitched_panel(f, inverse.reshape(-1, 3) + len(ids), keep, base)
+        order = np.cumsum(keep) - 1
+        return base[keep], order[faces], tags[keep], cloth[keep], air[keep], hips[keep], shading[keep]
+
     if body.crew:
         # The crew member is cut standing. Keep the same pelvis/leg blend as
         # his base layer, or a deep step can pull the cloth inside the seat.
@@ -687,7 +739,7 @@ def trouser_pattern(body, rest, garment, panel, binding, blend):
         crease = np.exp(-(((x - 0.039) / 0.035) ** 2) - (((y - 0.819) / 0.028) ** 2)) * forward
         base[:, 0] -= 0.0065 * crease
         hips[y < 0.70] = 0
-        return base, panel, tags, cloth, air, hips, None
+        return finish(normals(base, panel))
     for side in (-1, 1):
         # Extend the moving leg into the smoothing stencil. Otherwise fixed
         # vertices below the blend would pinch the cloth above each thigh.
@@ -707,4 +759,4 @@ def trouser_pattern(body, rest, garment, panel, binding, blend):
     shading = relax_seated_hips(body, base, refine(rest), hips, average, panel, wool=True)
     hips[y < 0.72] = 0
     waistband(body, base, panel, y, average, cloth)
-    return base, panel, tags, cloth, air, hips, shading
+    return finish(shading)
