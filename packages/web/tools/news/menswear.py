@@ -13,19 +13,25 @@ def trouser_seat(body, neutral, upright, rest, blend):
     forward = np.clip((z - 0.008) / 0.082, 0, 1)
     front = blend * forward**2 * (3 - 2 * forward)
     axis = np.interp(y, [0.74, 0.8, 0.88, 0.95, 1], [0.013, 0, 0.01, 0.024, 0.036])
-    neutral[:, 0] = upright[:, 0] + front * (x * 0.772 - upright[:, 0])
+    width = 0.772 + 0.050 * np.exp(-(((y - 0.739) / 0.079) ** 2))
+    neutral[:, 0] = upright[:, 0] + front * (x * width - upright[:, 0])
     neutral[:, 1] = upright[:, 1] + front * (hip + 0.89 * (y - 0.904) - upright[:, 1])
     # Leave room over each thigh. A fitted crotch is joined at the inseam,
     # but the wool above it bridges to the fly before the first pressed fold.
     side = x / 0.100
     thigh = 1 - np.exp(-((side / 0.54) ** 2))
-    ease = (0.006 + 0.016 * thigh) * np.exp(-(((y - 0.755) / 0.070) ** 2))
+    ease = (0.009 + 0.014 * thigh) * np.exp(-(((y - 0.737) / 0.064) ** 2))
     fly = np.clip((y - 0.782) / 0.042, 0, 1) * np.exp(-(((x - 0.005) / 0.025) ** 4))
-    tension = y - 0.80 - 0.29 * np.abs(x) - 0.011 * side
-    fold = 0.0039 * np.exp(-((tension / 0.016) ** 2)) - 0.0031 * np.exp(-(((tension + 0.017) / 0.014) ** 2))
-    fold += 0.0027 * np.exp(-(((tension - 0.039) / 0.021) ** 2))
+    tension = y - 0.794 - 0.38 * np.abs(x) - 0.008 * side
+    fold = 0.0066 * np.exp(-((tension / 0.015) ** 2)) - 0.0042 * np.exp(-(((tension + 0.016) / 0.013) ** 2))
+    fold += 0.0038 * np.exp(-(((tension - 0.039) / 0.019) ** 2))
     face = depth + 0.002 + 0.67 * (z - axis) + ease + 0.0025 * fly + fold * thigh
-    neutral[:, 2] = upright[:, 2] + front * (face - upright[:, 2])
+    # The raised inseam of the body scan produces a sharp horizontal pinch.
+    # Drop the fork into the space between the two pressed creases, leaving
+    # the waist and the outside leg lengths unchanged.
+    fork = np.exp(-(((y - 0.774) / 0.054) ** 2) - (x / 0.103) ** 2)
+    neutral[:, 1] -= blend * 0.009 * fork
+    neutral[:, 2] = upright[:, 2] + front * (face + 0.006 * fork - upright[:, 2])
 
 
 def waistband(body, base, panel, y, average, cloth):
@@ -50,6 +56,49 @@ def waistband(body, base, panel, y, average, cloth):
     # Keep the woven stripe on the blocked edge, even across short triangles.
     band = np.clip((y - 0.916) / 0.036, 0, 1)
     cloth[:, 3] += band * (base[:, 1] - hip + 0.796 - cloth[:, 3])
+
+
+def belt(body, bottoms):
+    # The leather sits over the blocked waistband. The inside edge returns
+    # below the shirt so the band stays open at the top when viewed from above.
+    _, hip, depth = body.legs[1][0, :3]
+    phi = np.linspace(0, 2 * np.pi, 112, endpoint=False)
+    profile = np.array(
+        [
+            [-0.0016, 0.037],
+            [0.000, 0.036],
+            [0.0011, 0.0365],
+            [0.0017, 0.038],
+            [0.0017, 0.064],
+            [0.0011, 0.066],
+            [0.000, 0.0665],
+            [-0.0016, 0.066],
+            [-0.0016, 0.037],
+        ]
+    )
+    radius, height = profile.T[:, :, None]
+    x = (0.146 + radius) * np.sin(phi)
+    y = hip + height - 0.003 * np.cos(phi)
+    z = depth - 0.012 + (0.103 + radius) * np.cos(phi)
+    bottoms.surface(np.stack((x, y, z), axis=2), "Belt", True)
+
+    # Brushed, rounded rectangular frame. The prong turns on the left bar.
+    corners = []
+    for i in range(4):
+        a = np.linspace(i, i + 1, 6) * np.pi / 2
+        cx = 0.017 if i in (0, 3) else -0.017
+        cy = 0.014 if i in (0, 1) else -0.014
+        corners.append(np.column_stack([cx + 0.0028 * np.cos(a), cy + 0.0028 * np.sin(a), np.zeros_like(a)]))
+    center = np.array([0.002, hip + 0.048, depth + 0.094])
+    path = np.concatenate(corners + [corners[0][:1]])
+    bottoms.tube(center + path, 0.0015, "Buckle", 10, caps=False)
+    bottoms.tube(center + [[-0.019, 0, 0], [-0.006, 0, 0.001], [0.020, 0, 0.001]], 0.00087, "Buckle", 8)
+    # Zero limb ownership keeps the belt on the pelvis. Without it the rig
+    # classifies every rigid part of the bottoms as footwear.
+    for material in ("Belt", "Buckle"):
+        for attrs, _ in bottoms.parts[material]:
+            attrs["TEXCOORD_0"] = np.zeros((len(attrs["POSITION"]), 2))
+            attrs["TEXCOORD_1"] = np.zeros((len(attrs["POSITION"]), 2))
 
 
 def waist_taper(body, y, span=0.097):
@@ -89,6 +138,12 @@ def coat_front(body, shell, base, y, phi, button, width):
     overlap = np.clip((0.004 - width) / 0.007, 0, 1)
     shell[:, :, 2] += 0.0048 * overlap * (side > 0) * np.exp(-((x / 0.048) ** 4))
     taper = 0.0155 * waist_taper(body, y) * np.maximum(0, front) ** 3
+    # Leave room for the buckle and ease out the lower corners before
+    # pressing. The waistband is narrower than the thigh directly below it.
+    waist = body.legs[1][0, 1]
+    belt = np.exp(-(((y - waist - 0.047) / 0.047) ** 2) - (x / 0.066) ** 4)
+    quarter = np.exp(-(((np.abs(x) - 0.104) / 0.070) ** 2)) * np.clip((body.hip + 0.056 - y) / 0.081, 0, 1)
+    taper -= np.maximum(0, front) * (0.0053 * belt + 0.007 * quarter)
     shell[:, :, 2] -= taper
     base[:, :, 2] -= taper
     line = y - button - 0.007 - np.abs(x) * (0.59 + 0.072 * side)
@@ -267,10 +322,13 @@ def jacket_collar(body, coat, edge):
     depth = np.minimum(np.arange(len(edge)), np.arange(len(edge))[::-1])
     taper = 1 - np.exp(-(depth + 0.6) / 6)
     lip = edge[None] + (peak - edge)[None] * (p * taper)[:, :, None]
-    lip += radial[None] * (0.002 * np.sin(np.pi * p) * taper)[:, :, None]
-    turn = lip[-1] - radial * 0.0024
+    crown = (0.0038 - 0.0013 * facing) * np.sin(np.pi * p) * taper
+    lip += radial[None] * (crown + 0.0019 * taper)[:, :, None]
+    seam = edge - radial * 0.0003
+    roll = lip[-1] - radial * 0.0012 + [0, 0.001, 0]
+    turn = lip[-1] - radial * 0.0034
     lining = turn - radial * 0.002 - [0, 0.005, 0]
-    panel = np.concatenate([lip, turn[None], lining[None]])
+    panel = np.concatenate([seam[None], lip, roll[None], turn[None], lining[None]])
     arcs = np.cumsum(np.linalg.norm(np.diff(edge, axis=0), axis=1))
     cut = np.zeros((*panel.shape[:2], 4))
     cut[:, :, 0] = np.r_[0, arcs] - arcs[-1] / 2
@@ -390,11 +448,12 @@ def necktie(body, support):
     x = radius * u + 0.0014 * np.sin(17 * distance - 0.7)
     tucked = np.clip((y - 0.920) / 0.081, 0, 1)
     neck = np.exp(-(((distance - 0.048) / 0.035) ** 2))
-    dimple = np.exp(-(((u + 0.082) / 0.29) ** 2) - (((distance - 0.053) / 0.022) ** 2))
+    dimple = np.exp(-(((u + 0.106) / 0.247) ** 2) - (((distance - 0.053) / 0.022) ** 2))
     arch = 0.0044 * (1 - u**2) + 0.0009 * np.sin(6.7 * u + 22 * y)
     arch += 0.0012 * np.sin(5.2 * u + 4.5 * distance) * (1 - u**2)
-    lift = tucked * (arch + neck * (0.0074 + 0.0016 * np.cos(u * 7)) - 0.0057 * dimple)
+    lift = tucked * (arch + neck * (0.0074 + 0.0016 * np.cos(u * 7)) - 0.0089 * dimple)
     lift += 0.00125 * bevel
+    lift += 0.0015 * neck * np.exp(-(((np.abs(u + 0.106) - 0.40) / 0.22) ** 2))
     front = support(x, y) + 0.0014 + lift
     silk(x, y, front, front - 0.0009 - 0.0016 * bevel)
 
@@ -422,6 +481,7 @@ def necktie(body, support):
     front = body.center + depth - (0.007 + 0.0058 * s) * (1 - bevel)
     front += 0.0005 * np.cos(4 * s + 3 * u) - 0.0013 * u
     front -= 0.00085 * np.exp(-(((s - 0.77 + 0.07 * u) / 0.043) ** 2))
+    front -= 0.0033 * np.exp(-(((u + 0.112) / 0.266) ** 2) - ((s / 0.203) ** 2))
     back = np.minimum(front - 0.0009, body.center + 0.077 - 0.016 * s**2)
     silk(x, y, front, back, knot=True)
     return tie

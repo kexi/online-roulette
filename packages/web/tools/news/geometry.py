@@ -40,6 +40,8 @@ COLORS = {
     "StaffPants": "454f47",
     "Skirt": "4d4e58",
     "Trousers": "28334a",
+    "Belt": "241f20",
+    "Buckle": "706a62",
     "BaseLayer": "38414c",
     "Shoes": "211e20",
     "Outsole": "141316",

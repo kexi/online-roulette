@@ -670,6 +670,14 @@ def trouser_pattern(body, rest, garment, panel, binding, blend):
         # vertices below the blend would pinch the cloth above each thigh.
         full = (y < 0.722) & (y > 0.662) & (tags[:, 0] == 2 * side)
         hips[full] = [side < 0, side > 0]
+    # Ease tapers into the leg above the knee. A simple offset of the whole
+    # surface closes the inseam and makes the two legs rub through each other.
+    fullness = np.exp(-(((y - 0.634) / 0.142) ** 2))
+    outer = np.clip(np.abs(x) / 0.074, 0, 1)
+    front = np.maximum(0, grain[:, 1])
+    extra = 0.007 * fullness * (0.26 + 0.74 * outer)
+    extra += 0.0029 * np.exp(-np.abs(grain[:, 0]) * 13) * front * strength * (1 - 0.64 * bend)
+    base += direction * extra[:, None]
     shading = relax_seated_hips(body, base, refine(rest), hips, average, panel, wool=True)
     hips[y < 0.72] = 0
     waistband(body, base, panel, y, average, cloth)

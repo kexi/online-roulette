@@ -598,7 +598,7 @@ const suiting = (merino: boolean) => /* glsl */ `
   float armhole = exp(-abs(abs(p.x)-.15)*72.) * panel;
   float roll = lapel * smoothstep(.001,.012,vCut.w);
   float fleece = clamp(1.+(mottling-.18)*${merino ? "6.8" : "5.1"},.48,1.78);
-  ${merino ? "nap *= 1.32; joined *= 1.-.099*lapel-.04*sleeve;" : ""}
+  ${merino ? "nap *= 1.32; armhole *= .37; joined *= 1.-.090*lapel-.05*sleeve;" : ""}
   diffuseColor.rgb *= fleece * (1.+nap+.075*fine)*joined*(1.-.17*armhole-.32*rim+.145*roll+.28*pick);
   if(vCut.z<-.5){
     float holes=1.-smoothstep(.00062,.00128,length(abs(vCut.xy)-.0017));
@@ -674,7 +674,7 @@ const dressShirt = /* glsl */ `
     float fold = exp(-abs(y-.151-x*1.19)*114.) * smoothstep(.012,.025,x)*(1.-smoothstep(.037,.049,x));
     float shade = (1.-smoothstep(.038,.079,x))*smoothstep(.104,.17,y)*(1.-smoothstep(.345,.445,y));
     diffuseColor.rgb *= (1.-.23*stand-.17*hem-.14*stitch) * (1.-front*(.43*fold+.14*shade));
-    diffuseColor.rgb *= vec3(1.12,1.161,1.218);
+    diffuseColor.rgb *= vec3(1.45,1.5,1.66);
     detail.a += .074*stitch-.12*hem;
     if (vCut.z<-.5) {
       float holes = 1.-smoothstep(.00024,.00061,length(abs(vCut.xy)-.00092));
@@ -695,7 +695,7 @@ const silkTie = /* glsl */ `
     float thread = (1.-smoothstep(.009,.022+width,line))*(1.-smoothstep(.05,.24,width));
     float edge = exp(-abs(vCut.w)*520.);
     float shade = exp(-abs(vCut.y-.049)*154.)*(1.-knot);
-    diffuseColor.rgb *= mix(vec3(.58,.70,.859),vec3(.99,1.125,1.41),knot);
+    diffuseColor.rgb *= mix(vec3(.655,.858,1.19),vec3(1.13,1.39,1.94),knot);
     diffuseColor.rgb *= 1.-.28*shade-.21*edge;
     diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.69,.548,.442),thread*.68);
     detail.a += .18*thread-.1*edge;
@@ -765,15 +765,15 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
   const suit = kind === 1;
   const merino = role === "AnchorM" && suit;
   const shirt = name === "Shirt";
-  const tint = merino ? new THREE.Color("#3c3e4e") : cotton && !female ? new THREE.Color("#fbf9ff") : color;
+  const tint = merino ? new THREE.Color("#424454") : cotton && !female ? new THREE.Color("#fbf9ff") : color;
   const material = new THREE.MeshPhysicalMaterial({
     color: tint,
-    anisotropy: silk ? 0.48 : 0,
-    roughness: silk ? 0.42 : cotton ? 0.69 : 0.87,
-    sheen: silk ? 0.42 : cotton ? 0.25 : 0.23,
-    sheenRoughness: silk ? 0.39 : 0.74,
-    sheenColor: tint.clone().lerp(new THREE.Color("#cfdbed"), silk ? 0.42 : 0.075),
-    specularIntensity: silk ? 0.51 : cotton ? 0.32 : 0.22,
+    anisotropy: silk ? 0.68 : 0,
+    roughness: silk ? 0.36 : cotton ? 0.69 : 0.87,
+    sheen: silk ? 0.58 : cotton ? 0.25 : 0.23,
+    sheenRoughness: silk ? 0.34 : 0.74,
+    sheenColor: tint.clone().lerp(new THREE.Color("#cfdbed"), silk ? 0.57 : merino ? 0.085 : 0.075),
+    specularIntensity: silk ? 0.67 : cotton ? 0.32 : 0.22,
     side: THREE.DoubleSide,
   });
   // 暗いニットの面を一律に明るくすると袖下の陰影が消える。毛羽の反射は斜面に残す。
@@ -1045,7 +1045,7 @@ export function personMaterial(
   if (name === "Clip") {
     const lapel = role === "AnchorM";
     return new THREE.MeshStandardMaterial({
-      color: lapel ? "#303037" : color,
+      color: lapel ? "#39383e" : color,
       metalness: 0.72,
       roughness: lapel ? 0.41 : 0.28,
     });
@@ -1135,6 +1135,20 @@ export function personMaterial(
       roughness: 0.92,
       side: THREE.DoubleSide,
     });
+  const buckle = name === "Buckle";
+  if (buckle) return new THREE.MeshStandardMaterial({ color, metalness: 0.8, roughness: 0.35 });
+  const belt = name === "Belt";
+  if (belt)
+    return addDetail(
+      new THREE.MeshPhysicalMaterial({ color, roughness: 0.48, clearcoat: 0.21, clearcoatRoughness: 0.44 }),
+      {
+        texture: detail.wool,
+        period: 0.024,
+        space: "object",
+        color: "diffuseColor.rgb *= .94 + .47*(detail.r-.48);",
+        bump: 0.00013,
+      }
+    );
   if (name === "Welt" || name === "Lace" || name === "Outsole")
     return new THREE.MeshStandardMaterial({
       color: role === "AnchorF" ? (name === "Welt" ? "#b7927d" : "#725042") : color,

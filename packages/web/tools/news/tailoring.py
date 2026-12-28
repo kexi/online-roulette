@@ -75,7 +75,7 @@ def tailored_front(body, coat, mat):
         # pass each other, leaving a real overlap beneath the fastening.
         width = PchipInterpolator(
             [0.583, 0.618, 0.682, 0.769, 0.826, button, 0.944, 0.99, 1.046, 1.109, 1.162, top + 0.018],
-            [0.052, 0.026, 0.009, -0.0005, -0.003, -0.0135, 0.0015, 0.013, 0.0275, 0.0375, 0.047, 0.054],
+            [0.052, 0.025, 0.0055, -0.0024, -0.001, -0.0135, 0.0015, 0.013, 0.0275, 0.0375, 0.047, 0.054],
         )(y)
     radius = body.form(np.clip(y, body.hip, top + 0.023))[..., 2]
     opening = np.arcsin(np.clip(width / (radius + 0.012), -0.98, 0.98))
@@ -451,6 +451,7 @@ def outfit(body):
         lower.parts[mat][-1][0]["_CLOTH"] = weave
         if hips is not None:
             lower.parts[mat][-1][0]["_HIP"] = hips
+            menswear.belt(body, lower)
     for leg in body.legs.values():
         shoe(body, lower, leg[-1, :3])
     return pieces, jacket
