@@ -51,6 +51,31 @@ class Scalp:
         return samples[np.arange(len(p)), nearest].reshape(points.shape)
 
 
+def guide_samples(points, tolerance=0.00050):
+    """Keep both ends and any bend more than half a millimetre off its chord."""
+    span = points[2:] - points[:-2]
+    delta = points[1:-1] - points[:-2]
+    u = np.sum(span * delta, axis=1) / np.maximum(1e-15, np.sum(span * span, axis=1))
+    deviation = np.linalg.norm(delta - span * u[:, None], axis=1)
+    # 隣り合う2点を落とすと長い弦になり誤差の上限を守れない。
+    candidates = np.flatnonzero((u > 0.23) & (u < 0.77) & (deviation <= tolerance)) + 1
+    keep = np.ones(len(points), bool)
+    for i in candidates:
+        if keep[i - 1]:
+            keep[i] = False
+    return keep
+
+
+def trim_fibers(strands):
+    ribbons = strands.parts["Fibers"]
+    for index, (attributes, _) in enumerate(ribbons):
+        keep = guide_samples(attributes["POSITION"][::2])
+        selected = np.repeat(keep, 2)
+        # 毛束の接線と先端までの距離は元の密なカーブから引き継ぐ。
+        reduced = {name: values[selected] for name, values in attributes.items()}
+        ribbons[index] = reduced, faces_for_grid(keep.sum(), 2)
+
+
 def bind_head_contact(head, *layers):
     """Store the local skin plane beneath each hair sample, including the pinna."""
     data, faces = head.parts["Face"][0]
@@ -71,7 +96,11 @@ def bind_head_contact(head, *layers):
             # Preserve roots under the hairline. Motion tangent to skin
             # stays free, and only the inward displacement is restricted.
             gap = np.maximum(0, np.sum((points - base) * axis, axis=1) - 0.0012)
-            contact = np.column_stack([axis, gap])
+            # 頭皮へのめり込みを許さない向きに丸める。法線は僅かに長く、
+            # 余白は最大約 4 µm だけ短くし、接触の閾値を保つ。
+            direction = np.sign(axis) * (np.ceil(np.abs(axis) * 1024) / 1024)
+            margin = np.floor(gap * 262144) / 262144
+            contact = np.column_stack([direction, margin]) + 0.0
             # The solver limits excursions to 21 mm. Constant records for
             # distant samples avoid encoding unrelated face normals.
             contact[gap > 0.025] = [0, 0, 0, 0.03]
@@ -1356,4 +1385,5 @@ def build_hair(role, joint, eye_y, head):
         strands.add(points, faces_for_grid(rows, 2), "Fibers", uv, params, normal=direction)
     if not female:
         fit_sideburns(head, offset, cap_mesh, strands)
+    trim_fibers(strands)
     return cap_mesh, strands
