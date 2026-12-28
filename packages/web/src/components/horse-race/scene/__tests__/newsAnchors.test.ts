@@ -118,7 +118,7 @@ function checkRig(group: THREE.Group, role: (typeof cast)[number]) {
     humerus: joint("Shoulder" + side).distanceTo(joint("Elbow" + side)),
     forearm: joint("Elbow" + side).distanceTo(joint("Wrist" + side)),
   }));
-  expect(skeleton.bones).toHaveLength(role === "sub" ? 53 : 52);
+  expect(skeleton.bones).toHaveLength(role === "sub" ? 53 : 54);
   expect(!!skeleton.getBoneByName("Waist")).toBe(role === "sub");
   expect(mesh(group, "BaseLayer").userData.layer).toBe("body");
   expect(connected(mesh(group, "BaseLayer").geometry)).toBe(true);
@@ -670,6 +670,61 @@ it("杉浦の上腿のインナーは着衣時のみ隠れ、膝から靴下ま�
   actor.dispose();
 });
 
+it.each(["main", "AD"] as const)("%sのスラックスが屈伸でも膝の前後の厚みを保つ", async role => {
+  const actor = await buildActor(role);
+  const crew = role === "AD";
+  const pants = mesh(actor.group, crew ? "StaffPants" : "Trousers") as THREE.SkinnedMesh;
+  (pants.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  const joint = (name: string) => actor.group.getObjectByName(name)!.getWorldPosition(new THREE.Vector3());
+  const poses = [
+    sampleAction("stand", 1.3, crew),
+    sampleAction("sit", 2.6, crew),
+    sampleFrame(dance, 365).actors[crew ? 2 : 0],
+  ];
+  for (const pose of poses) {
+    actor.update(1 / 30, pose);
+    actor.group.updateMatrixWorld(true);
+    const across = new THREE.Vector3(1, 0, 0).transformDirection(actor.group.matrixWorld);
+    const knee = joint("KneeL");
+    const axis = knee.clone().sub(joint("HipL")).normalize().add(joint("AnkleL").sub(knee).normalize());
+    const front = new THREE.Vector3().crossVectors(axis, across).normalize();
+    // 膝中心を挟む前後の布を測る。断面積だけでは細い横溝を見逃す。
+    const radius = (sign: number) =>
+      new THREE.Raycaster(knee, front.clone().multiplyScalar(sign)).intersectObject(pants, false)[0].distance;
+    const patella = radius(1);
+    const thickness = patella + radius(-1);
+    expect(patella).toBeGreaterThan(0.05);
+    expect(thickness).toBeGreaterThan(0.115);
+    expect(thickness).toBeLessThan(0.169);
+  }
+  actor.dispose();
+});
+
+it("ADの座位で股下中央だけが両腿より垂れ下がらない", async () => {
+  const actor = await buildActor("AD");
+  const pants = mesh(actor.group, "StaffPants") as THREE.SkinnedMesh;
+  const pelvis = actor.group.getObjectByName("Pelvis")!;
+  const cut = pants.geometry.attributes._cloth;
+  for (const frame of [76, 120]) {
+    actor.update(1 / 30, sampleAction("sit", frame / 30, true));
+    actor.group.updateMatrixWorld(true);
+    const local = actor.group.matrixWorld.clone().invert().multiply(pants.matrixWorld);
+    const hip = actor.group.worldToLocal(pelvis.getWorldPosition(new THREE.Vector3()));
+    const point = new THREE.Vector3();
+    let bottom = Infinity;
+    for (let i = 0; i < cut.count; i++) {
+      const seat = cut.getW(i) > 0.61 && cut.getW(i) < 0.715;
+      if (!seat) continue;
+      pants.getVertexPosition(i, point).applyMatrix4(local).sub(hip);
+      const bridge = Math.abs(point.x) < 0.046 && Math.abs(point.z) < 0.085;
+      if (bridge) bottom = Math.min(bottom, point.y);
+    }
+    expect(bottom).toBeGreaterThan(-0.126);
+    expect(bottom).toBeLessThan(-0.095);
+  }
+  actor.dispose();
+});
+
 it("ADが踏み込んで腰をひねるとき、ズボンが左右の腿に沿ってインナーの後ろまで回る", async () => {
   const actor = await buildActor("AD");
   const layer = mesh(actor.group, "BaseLayer") as THREE.SkinnedMesh;
@@ -684,7 +739,9 @@ it("ADが踏み込んで腰をひねるとき、ズボンが左右の腿に沿�
   for (const cloth of [layer, trousers]) (cloth.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
   for (const [frame, x, y] of [
     [365, -0.056, -0.117],
-    [455, -0.04, -0.142],
+    // 股下を持ち上げた後も両方の面を通るよう、腿の内縁の接線を避ける。
+    [455, -0.046, -0.142],
+    [455, -0.043, -0.142],
   ]) {
     actor.update(1 / 30, sampleFrame(dance, frame).actors[2]);
     actor.group.updateMatrixWorld(true);

@@ -128,6 +128,7 @@ class Side {
   readonly clavicle: THREE.Bone;
   readonly deltoid: THREE.Bone;
   readonly fold: THREE.Bone;
+  readonly kneeFold?: THREE.Bone;
   private readonly shoulderFrame = new THREE.Quaternion();
   private readonly pivot = new THREE.Vector3();
   private readonly humerus = new THREE.Vector3();
@@ -153,6 +154,7 @@ class Side {
     this.deltoid = bone(this.clavicle, "Deltoid" + side, this.arm.first.position);
     this.fold = bone(this.arm.first, "ElbowFold" + side, this.arm.hinge.position);
     this.leg = new Limb(pose.leg, ["Hip", "Knee", "Ankle"], side, pelvis, pelvis.position);
+    if (!this.skirted) this.kneeFold = bone(this.leg.first, "KneeFold" + side, this.leg.hinge.position);
     this.offset = this.arm.first.position.clone().add(sternum);
     this.open = pose.open.map(q => new THREE.Quaternion(...q));
     this.palm = new THREE.Quaternion(...pose.palm);
@@ -197,9 +199,10 @@ class Side {
   }
 
   private volume() {
-    // 補助骨で回転を二段に分け、上腕や肘を深く曲げたときの断面の潰れを抑える。
+    // 上腕・肘の屈曲と、着席姿勢から膝を伸ばしたときの断面の潰れを抑える。
     this.deltoid.quaternion.identity().slerp(this.arm.first.quaternion, 0.43);
     this.fold.quaternion.identity().slerp(this.arm.hinge.quaternion, 0.5);
+    this.kneeFold?.quaternion.identity().slerp(this.leg.hinge.quaternion, 0.5);
   }
 
   // 正面で観測できる足首の座標を地面へ固定し、膝の横移動はIKの曲げ方向に使う。
@@ -730,8 +733,17 @@ export class NewsSkeleton {
         const { first: hip, hinge: knee, tip: ankle } = side.leg;
         const t = shoe ? 1 : uv1.getY(i);
         const pivot = role === "AD" ? 0.5 : 22 / 36;
-        if (t > 0.8) set(knee, ankle, smoothstep(t, 0.82, 1));
-        else set(hip, knee, smoothstep(t, pivot - 0.12, pivot + 0.12));
+        const foot = t > 0.8;
+        if (foot) {
+          set(knee, ankle, smoothstep(t, 0.82, 1));
+          continue;
+        }
+        const weight = smoothstep(t, pivot - 0.12, pivot + 0.12);
+        // 太腿とすねを直に補間すると膝裏が潰れる。インナーとズボンに同じ中間骨を使う。
+        const upper = weight < 0.5;
+        if (!side.kneeFold) set(hip, knee, weight);
+        else if (upper) set(hip, side.kneeFold, weight * 2);
+        else set(side.kneeFold, knee, 2 * weight - 1);
         continue;
       }
       if (uv1 && part === 0 && mesh.name !== "Skin") {

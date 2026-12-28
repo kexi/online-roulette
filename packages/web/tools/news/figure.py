@@ -307,6 +307,30 @@ def fit_presenter_trunk(body, base, trunk, blend, shading, faces):
     shading[ids] = unit(shading[ids] + delta[ids])
 
 
+def ease_seat(body, points, rest, hips, drop):
+    """Fit the crew's inseam in the seated pose and transfer the lift back."""
+    # The centre line has very little thigh influence. Shifting the whole
+    # crotch up in the bind pose only moves the point to a neighbouring row.
+    x, y, z = rest.T
+    band = np.clip((0.059 - np.abs(x)) / 0.042, 0, 1)
+    band *= np.clip((0.057 - np.abs(y - 0.775)) / 0.029, 0, 1)
+    band *= np.clip((0.114 - np.abs(z - 0.012)) / 0.045, 0, 1)
+    ids = np.flatnonzero(band > 0)
+    mid = np.stack([body.legs[side][0, 1:3] for side in (-1, 1)])
+    pivot = mid[hips[ids].argmax(axis=1)]
+    weight = hips[ids].max(axis=1)
+    h, depth = (points[ids, 1:3] - pivot).T
+    # A thigh falls 110 mm across the 441 mm link at the low point of the seat.
+    angle = 1.255
+    scale = 1 + (np.cos(angle) - 1) * weight
+    sitting = scale * h + np.sin(angle) * depth * weight
+    front = np.clip((z[ids] - 0.010) / 0.047, 0, 1)
+    fly = 0.009 * front**2 * np.exp(-((x[ids] / 0.026) ** 2))
+    excess = -drop - sitting + fly
+    lift = 0.5 * (excess + np.hypot(excess, 0.005))
+    points[ids, 1] += lift / scale * band[ids] ** 2 * (3 - 2 * band[ids])
+
+
 def fit_base_layer(body, posed, rest, weights, names, average, binding, skin):
     """Keep the shared hand edges and the tailoring form at their original positions."""
     base = posed.copy()
@@ -342,6 +366,12 @@ def fit_base_layer(body, posed, rest, weights, names, average, binding, skin):
     amount = np.clip(np.minimum((y - 0.68) / 0.085, (1.01 - y) / 0.09), 0, 1) * pelvic
     for _ in range(6):
         base += (average @ base - base) * (0.46 * amount)[:, None]
+    if body.crew:
+        x, y, z = rest.T
+        inseam = np.exp(-((x / 0.048) ** 2) - (((y - 0.778) / 0.068) ** 2))
+        base[:, 0] += 0.009 * np.tanh(x / 0.013) * inseam
+        base[:, 2] -= 0.008 * inseam * np.clip((z - 0.010) / 0.047, 0, 1)
+        ease_seat(body, base, rest, hips, 0.090)
     faces, shoulder_normals, amount = fit_shoulders(body, base, binding, hips, skin)
     shading = normals(base, faces) if body.crew else relax_seated_hips(body, base, rest, hips, average, faces)
     # Normals on both sides of the armpit point into the fold at rest. They
@@ -638,6 +668,44 @@ def fit_figure(body):
     return trouser_pattern(body, rest, garment, panel, binding, blend)
 
 
+def ease_knee(body, base, tags, y, grain):
+    # A folded knee is the rest pose of the presenter. Offsetting that shape
+    # along its normals also bakes a deep crease into the *straight* shin.
+    # Cut the leg in its unfolded frame, then wrap it around the hinge.
+    pivot = 18 if body.crew else 22
+    bend = pivot / 36
+    decay = np.clip((0.177 - np.abs(y - 0.465)) / 0.115, 0, 1)
+    for side in (-1, 1):
+        part = (tags[:, 0] == side * 2) & (decay > 0)
+        hip, knee, ankle = body.legs[side][[0, pivot, 36], :3]
+        up, down = unit(knee - hip), unit(ankle - knee)
+        axes = np.array([up, down])
+        angle = np.arctan2(axes[:, 2], -axes[:, 1])
+        d = 0.465 - y[part]
+        axial = d * np.where(d < 0, bend / 0.43, (1 - bend) / 0.40)
+        t = np.clip((axial + 0.126) / 0.252, 0, 1)
+        pitch = angle[0] + (angle[1] - angle[0]) * t**2 * (3 - 2 * t)
+        c, s = np.cos(pitch), np.sin(pitch)
+        shin = np.clip((d + 0.024) / 0.085, 0, 1)
+        shin = shin**2 * (3 - 2 * shin)
+        width = 0.063 - 0.023 * d + 0.007 * np.clip(-d / 0.127, 0, 1) ** 2
+        depth = 0.067 - 0.030 * d + 0.008 * np.clip(-d / 0.136, 0, 1) ** 2
+        gx, gz = grain[part].T
+        press = np.exp(-np.abs(gx) * 7.1) * gz
+        fold = 0.0017 * np.sin(107 * d + 1.7 * gx) * np.maximum(0, -gz)
+        fold += 0.0011 * np.sin(153 * d + 2.5 * gx - 0.6) * np.exp(-(((d + 0.008) / 0.044) ** 2))
+        if not body.crew:
+            fold += 0.004 * np.maximum(0, -gz) * np.exp(-(((d + 0.008) / 0.039) ** 2))
+            fold += 0.007 * np.maximum(0, -gz) * np.exp(-(((d - 0.071) / 0.047) ** 2))
+        side_seam = np.where(d < 0, up[0], down[0]) * d
+        x = side_seam + (0.004 * shin - 0.002) * side + gx * (width + fold)
+        z = gz * (depth + fold) - 0.045 * d + (0.0014 if body.crew else 0.0035) * press
+        z -= shin * ((0.005 if body.crew else 0.012) - 0.002 * gz)
+        target = knee + np.column_stack([x, -c * d + s * z, s * d + c * z])
+        w = decay[part, None]
+        base[part] += (target - base[part]) * w**2 * (3 - 2 * w)
+
+
 def stitched_panel(coarse, midpoints, keep, points):
     """Adjacent faces make the same split on every common edge."""
     triangles = []
@@ -759,6 +827,8 @@ def trouser_pattern(body, rest, garment, panel, binding, blend):
         base[:, 2] += 0.005 * press - 0.009 * gusset
         crease = np.exp(-(((x - 0.039) / 0.035) ** 2) - (((y - 0.819) / 0.028) ** 2)) * forward
         base[:, 0] -= 0.0065 * crease
+        ease_knee(body, base, tags, y, grain)
+        ease_seat(body, base, refine(rest), hips, 0.105)
         hips[y < 0.70] = 0
         return finish(normals(base, panel))
     for side in (-1, 1):
@@ -777,6 +847,7 @@ def trouser_pattern(body, rest, garment, panel, binding, blend):
     # flat under a resting hand instead of swelling into the palm.
     extra += 0.009 * fullness * outer * grain[:, 0] ** 2
     base += direction * extra[:, None]
+    ease_knee(body, base, tags, y, grain)
     shading = relax_seated_hips(body, base, refine(rest), hips, average, panel, wool=True)
     hips[y < 0.72] = 0
     waistband(body, base, panel, y, average, cloth)
