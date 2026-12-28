@@ -1,4 +1,4 @@
-import { Bone, Group, MathUtils, Matrix4, SkinnedMesh, Vector3 } from "three";
+import { Bone, BufferAttribute, Group, MathUtils, Matrix4, SkinnedMesh, Vector3 } from "three";
 import { jacketFit } from "./newsJacketFit";
 import { changedClothNormals } from "./newsClothNormals";
 import type { Person } from "./newsHead";
@@ -17,6 +17,11 @@ function isCuff(mesh: SkinnedMesh, i: number) {
   return shirt && mesh.geometry.attributes.restPosition.getZ(i) > 0.25;
 }
 
+// 頂点ごとに最大 3 層の半径と重みを読むので、補間関数をループ内で作らない。
+function interpolate(data: Float32Array, a: number, b: number, s: number, t: number) {
+  return (data[a] * (1 - s) + data[b] * s) * (1 - t) + (data[a + cols] * (1 - s) + data[b + cols] * s) * t;
+}
+
 class ContactSurface {
   private readonly radius = new Float32Array(rows * cols);
   private readonly weight = new Float32Array(rows * cols);
@@ -24,45 +29,115 @@ class ContactSurface {
     this.radius.fill(0);
     this.weight.fill(0);
   }
-  add(x: number, y: number, z: number, loose: boolean) {
-    const v = (y + 0.126) / step;
-    const u = (Math.atan2(x, z) / (Math.PI * 2) + 1) * cols;
-    const r = Math.hypot(x, z);
-    const valid = v >= 1 && v < rows - 1 && r > 0.06 && r < 0.26 && z < 0.144;
-    if (!valid) return;
+  private accumulate(index: number, r: number, bias: number, distance: number) {
+    const w = bias * Math.max(0, 1 - distance * 0.44);
+    this.radius[index] += w * r;
+    this.weight[index] += w;
+  }
+  add(r: number, u: number, v: number, fold: number) {
     // ベルト下には折り返した布が重なる。半径の単純平均では奥の面に
     // 引かれるので、ポロシャツの下だけ手前の面ほど重くする。
-    const fold = loose ? smoothstep(z, -0.046, 0.005) * (1 - smoothstep(y, 0.002, 0.05)) : 0;
     const bias = fold ? Math.exp(96 * fold * (r - 0.11)) : 1;
-    for (let j = Math.round(v) - 1; j <= Math.round(v) + 1; j++) {
-      for (let i = Math.round(u) - 1; i <= Math.round(u) + 1; i++) {
-        const w = bias * Math.max(0, 1 - ((i - u) ** 2 + (j - v) ** 2) * 0.44);
-        const k = j * cols + (i % cols);
-        this.radius[k] += w * r;
-        this.weight[k] += w;
-      }
+    const x = Math.round(u),
+      y = Math.round(v);
+    const a = (x - 1) % cols,
+      b = x % cols,
+      c = (x + 1) % cols;
+    const left = (x - 1 - u) ** 2,
+      center = (x - u) ** 2,
+      right = (x + 1 - u) ** 2;
+    for (let j = y - 1; j <= y + 1; j++) {
+      const offset = j * cols,
+        d = (j - v) ** 2;
+      this.accumulate(offset + a, r, bias, left + d);
+      this.accumulate(offset + b, r, bias, center + d);
+      this.accumulate(offset + c, r, bias, right + d);
     }
   }
-  at(u: number, v: number) {
-    const x = Math.floor(u),
-      y = Math.floor(v);
-    const a = y * cols + (x % cols),
-      b = y * cols + ((x + 1) % cols);
-    const s = u - x,
-      t = v - y;
-    const sample = (data: Float32Array) =>
-      (data[a] * (1 - s) + data[b] * s) * (1 - t) + (data[a + cols] * (1 - s) + data[b + cols] * s) * t;
-    return sample(this.radius) / Math.max(0.01, sample(this.weight));
+  at(a: number, b: number, s: number, t: number) {
+    return interpolate(this.radius, a, b, s, t) / Math.max(0.01, interpolate(this.weight, a, b, s, t));
+  }
+}
+
+// ボーン番号と重みは NewsSkeleton の各 4 要素。姿勢ごとに変わる座標は
+// glTF で属性を交互配置する場合もあるため、連続した Float32 だけ直接読む。
+class ContactPose {
+  readonly local = new Vector3();
+  private readonly inverse = new Matrix4();
+  private readonly direct;
+  private readonly position;
+  private readonly indices;
+  private readonly weights;
+  private first!: Matrix4;
+  private second!: Matrix4;
+  private blend = 0;
+  constructor(mesh: SkinnedMesh) {
+    const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
+    this.position = position;
+    const packed = (attr: typeof position, size: number) =>
+      attr instanceof BufferAttribute && attr.itemSize === size && !attr.normalized;
+    this.direct =
+      packed(position, 3) &&
+      position.array instanceof Float32Array &&
+      packed(skinIndex, 4) &&
+      skinIndex.array instanceof Uint16Array &&
+      packed(skinWeight, 4) &&
+      skinWeight.array instanceof Float32Array;
+    this.indices = skinIndex;
+    this.weights = skinWeight;
+  }
+  read(target: Vector3, i: number, palette: Matrix4[]) {
+    if (this.direct) {
+      const j = i * 4;
+      this.first = palette[this.indices.array[j]];
+      this.second = palette[this.indices.array[j + 1]];
+      this.blend = this.weights.array[j + 1];
+      this.local.fromArray(this.position.array, 3 * i);
+    } else {
+      this.first = palette[this.indices.getX(i)];
+      this.second = palette[this.indices.getY(i)];
+      this.blend = this.weights.getY(i);
+      this.local.fromBufferAttribute(this.position, i);
+    }
+    // ボーンはアフィン変換なので射影用の内積が要らない。逆行列の丸めも
+    // applyMatrix4 と揃えるため、同次座標の w は残してから補間する。
+    const { x, y, z } = this.local;
+    const a = this.first.elements;
+    const scale = 1 / a[15];
+    target.set(
+      (a[0] * x + a[4] * y + a[8] * z + a[12]) * scale,
+      (a[1] * x + a[5] * y + a[9] * z + a[13]) * scale,
+      (a[2] * x + a[6] * y + a[10] * z + a[14]) * scale
+    );
+    const t = this.blend;
+    const rigid = t === 0 || this.first === this.second;
+    if (rigid) return target;
+    const b = this.second.elements;
+    const nextScale = 1 / b[15];
+    target.x += ((b[0] * x + b[4] * y + b[8] * z + b[12]) * nextScale - target.x) * t;
+    target.y += ((b[1] * x + b[5] * y + b[9] * z + b[13]) * nextScale - target.y) * t;
+    target.z += ((b[2] * x + b[6] * y + b[10] * z + b[14]) * nextScale - target.z) * t;
+    return target;
+  }
+  toPattern() {
+    const m = this.inverse.elements;
+    const t = this.blend;
+    for (let j = 0; j < 16; j++) m[j] = this.first.elements[j] * (1 - t) + this.second.elements[j] * t;
+    return this.inverse.invert();
   }
 }
 
 class Layer {
+  private readonly pose: ContactPose;
+  private readonly point = new Vector3();
+  private readonly direction = new Vector3();
   private readonly ids: number[] = [];
   readonly bounds = new ContactSurface();
   constructor(
     private readonly mesh: SkinnedMesh,
     center: Vector3
   ) {
+    this.pose = new ContactPose(mesh);
     const { restPosition, position, uv1 } = mesh.geometry.attributes;
     const rest = restPosition ?? position;
     const body = mesh.name === "BaseLayer";
@@ -77,28 +152,24 @@ class Layer {
   }
 
   resolve(center: Vector3, palette: Matrix4[], inner: ContactSurface[], outer: boolean) {
-    const { position, skinWeight, skinIndex, uv } = this.mesh.geometry.attributes;
+    const { position, uv } = this.mesh.geometry.attributes;
     const belted = this.mesh.name === "Skirt";
     const tucked = this.mesh.name === "Shirt";
     const tailored = this.mesh.name === "SuitM";
     const polo = this.mesh.name === "StaffShirt";
-    const a = new Vector3(),
-      b = new Vector3(),
-      p = new Vector3(),
-      n = new Vector3();
-    const normal = new Matrix4();
+    const a = this.point,
+      p = this.pose.local,
+      n = this.direction;
     let moved = false;
-    this.bounds.clear();
+    const loose = this.mesh.name === "StaffPants";
+    if (!outer) this.bounds.clear();
     for (const i of this.ids) {
-      const base = palette[skinIndex.getX(i)],
-        next = palette[skinIndex.getY(i)],
-        t = skinWeight.getY(i);
-      p.fromBufferAttribute(position, i);
-      a.copy(p).applyMatrix4(base);
-      b.copy(p).applyMatrix4(next);
-      a.lerp(b, t).sub(center);
+      this.pose.read(a, i, palette).sub(center);
       const { x, y, z } = a;
-      if (y < -0.12 || y > 0.252) continue;
+      const outside = y < -0.12 || y > 0.252;
+      if (outside) continue;
+      let r = Math.sqrt(x * x + z * z);
+      const measure = !outer && r > 0.06 && r < 0.26 && z < 0.144;
       // 腿の上面は独立した膝の接触面で扱う。膝を腰の半径に含めると前裾が水平に浮く。
       const waistband = belted ? smoothstep(uv.getY(i), 0.08, 0.17) : 1;
       const flank =
@@ -111,30 +182,42 @@ class Layer {
         ? smoothstep(Math.abs(x), 0.018, 0.061) * (1 - smoothstep(z, 0.137, 0.172)) * (1 - smoothstep(y, 0.006, 0.055))
         : 0;
       const gain = Math.max(flank, quarter, sideHem);
-      const r = Math.hypot(x, z);
-      if (inner.length && gain > 0 && r > 0.073) {
-        const u = (Math.atan2(x, z) / (2 * Math.PI) + 1) * cols;
-        const v = (y + 0.126) / step;
+      const contact = inner.length > 0 && r > 0.073 && gain > 0;
+      const inactive = !measure && !contact;
+      if (inactive) continue;
+      // 押し戻しは半径方向だけ。外の層へ渡すときも角度と高さは変わらない。
+      const u = (Math.atan2(x, z) / (2 * Math.PI) + 1) * cols;
+      const v = (y + 0.126) / step;
+      if (contact) {
+        const left = Math.floor(u),
+          bottom = Math.floor(v);
+        const i0 = bottom * cols + (left % cols),
+          i1 = bottom * cols + ((left + 1) % cols);
+        const du = u - left,
+          dv = v - bottom;
         let reach = 0;
         // ズボンへ入れたシャツの裾は腰の内側で下地に接触する。
         const layers = tucked && y < 0.07 ? 1 : inner.length;
-        for (let j = 0; j < layers; j++) reach = Math.max(reach, inner[j].at(u, v));
+        for (let j = 0; j < layers; j++) reach = Math.max(reach, inner[j].at(i0, i1, du, dv));
         const clearance = outer ? 0.005 * (1 + quarter + 0.24 * sideHem) : 0.002;
         const overlap = reach + clearance - r;
         const push = Math.min(polo ? 0.054 : 0.041, Math.max(0, overlap)) * gain;
-        if (push > 0) {
+        const overlapping = push > 0;
+        if (overlapping) {
           n.set(x / r, 0, z / r);
           a.addScaledVector(n, push);
+          r = Math.sqrt(a.x * a.x + a.z * a.z);
           // 補正を骨盤から型紙の座標へ移す。曲げた胴の回転もここで打ち消す。
-          const m = normal.elements;
-          for (let j = 0; j < 16; j++) m[j] = base.elements[j] * (1 - t) + next.elements[j] * t;
-          n.transformDirection(normal.invert());
+          n.transformDirection(this.pose.toPattern());
           p.addScaledVector(n, push);
           position.setXYZ(i, p.x, p.y, p.z);
           moved = true;
         }
       }
-      if (!outer) this.bounds.add(a.x, a.y, a.z, this.mesh.name === "StaffPants");
+      const support = measure && r < 0.26 && a.z < 0.144;
+      if (!support) continue;
+      const fold = loose ? smoothstep(a.z, -0.046, 0.005) * (1 - smoothstep(y, 0.002, 0.05)) : 0;
+      this.bounds.add(r, u, v, fold);
     }
     if (moved) position.needsUpdate = true;
   }
@@ -160,8 +243,15 @@ function sampleDepth(surface: Float32Array, k: number, u: number, v: number) {
 
 function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
   const inner = nodes.find(mesh => mesh.name === "BaseLayer")!;
-  const { position, skinIndex, skinWeight, uv1 } = inner.geometry.attributes;
-  const points = Array.from({ length: position.count }, (_, i) => (uv1.getX(i) === 0 ? new Vector3() : null));
+  const { position, uv1 } = inner.geometry.attributes;
+  const bodyPose = new ContactPose(inner);
+  const trunkIds: number[] = [];
+  const points = Array.from({ length: position.count }, (_, i) => {
+    const trunk = uv1.getX(i) === 0;
+    if (!trunk) return null;
+    trunkIds.push(i);
+    return new Vector3();
+  });
   const triangles: Vector3[] = [];
   const index = inner.geometry.index!.array;
   for (let j = 0; j < index.length; j += 3) {
@@ -182,24 +272,17 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
         const torso = !sleeve && rest.getY(i) > (tucked ? 0.752 : hip.y + 0.025);
         if (torso) ids.push(i);
       }
-      return { mesh, ids, tucked, rest };
+      return { mesh, ids, tucked, rest, pose: new ContactPose(mesh) };
     });
   const front = new Float32Array(width * height),
     back = new Float32Array(width * height);
-  const next = new Vector3(),
-    p = new Vector3(),
-    local = new Vector3();
-  const inverse = new Matrix4();
+  const p = new Vector3();
   return (palette: Matrix4[]) => {
     front.fill(-Infinity);
     back.fill(Infinity);
-    for (let i = 0; i < points.length; i++) {
-      const v = points[i];
-      if (!v) continue;
-      local.fromBufferAttribute(position, i);
-      v.copy(local)
-        .applyMatrix4(palette[skinIndex.getX(i)])
-        .lerp(next.copy(local).applyMatrix4(palette[skinIndex.getY(i)]), skinWeight.getY(i));
+    for (const i of trunkIds) {
+      const v = points[i]!;
+      bodyPose.read(v, i, palette);
       v.x = projectX(v.x);
       v.y = projectY(v.y);
     }
@@ -216,6 +299,8 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
       if (edgeOn) continue;
       const x0 = Math.max(0, Math.ceil(Math.min(a.x, b.x, c.x))),
         x1 = Math.min(width - 1, Math.max(a.x, b.x, c.x));
+      const noColumn = x0 > x1;
+      if (noColumn) continue;
       const y0 = Math.max(0, Math.ceil(Math.min(a.y, b.y, c.y))),
         y1 = Math.min(height - 1, Math.max(a.y, b.y, c.y));
       for (let y = y0; y <= y1; y++)
@@ -230,16 +315,12 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
           back[k] = Math.min(back[k], z);
         }
     }
-    for (const { mesh, ids, tucked, rest } of panels) {
+    for (const { mesh, ids, tucked, rest, pose } of panels) {
       if (!mesh.visible) continue;
-      const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
+      const { position } = mesh.geometry.attributes;
       let moved = false;
       for (const i of ids) {
-        const base = palette[skinIndex.getX(i)],
-          tip = palette[skinIndex.getY(i)],
-          t = skinWeight.getY(i);
-        local.fromBufferAttribute(position, i);
-        p.copy(local).applyMatrix4(base).lerp(next.copy(local).applyMatrix4(tip), t);
+        pose.read(p, i, palette);
         const x = projectX(p.x),
           y = projectY(p.y);
         const outside = x < 0 || x >= width - 1 || y < 0 || y >= height - 1;
@@ -247,12 +328,14 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
         const k = Math.floor(y) * width + Math.floor(x),
           u = x - Math.floor(x),
           v = y - Math.floor(y);
-        const f = sampleDepth(front, k, u, v),
-          b = sampleDepth(back, k, u, v);
         // 6 mm 格子と描画三角形の補間差を吸収する。厚み以上の空隙は残す。
         const thickness = 0.0005;
-        const inside = p.z > b - thickness && p.z < f + thickness;
-        if (!inside) continue;
+        const f = sampleDepth(front, k, u, v);
+        const behindFront = p.z < f + thickness;
+        if (!behindFront) continue;
+        const b = sampleDepth(back, k, u, v);
+        const inFrontOfBack = p.z > b - thickness;
+        if (!inFrontOfBack) continue;
         // 首周り・腰の屈曲・真横の輪郭へは押し戻しを伝えない。
         const waist = tucked ? smoothstep(rest.getY(i), 0.752, 0.775) : smoothstep(p.y, -0.45, -0.375);
         // 襟ぐりと同じ高さで接触を切ると、挙手で鎖骨、お辞儀で肩甲骨が布を通り抜ける。
@@ -263,9 +346,8 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
         const d = f - p.z < p.z - b ? f + thickness - p.z : b - thickness - p.z;
         const push = Math.sign(d) * Math.min(0.018, Math.abs(d) + 0.0005 * smoothstep(Math.abs(d), 0, 0.001)) * gain;
         if (!push) continue;
-        const m = inverse.elements;
-        for (let j = 0; j < 16; j++) m[j] = base.elements[j] * (1 - t) + tip.elements[j] * t;
-        inverse.invert();
+        const { local } = pose;
+        const m = pose.toPattern().elements;
         position.setXYZ(i, local.x + push * m[8], local.y + push * m[9], local.z + push * m[10]);
         moved = true;
       }
