@@ -93,11 +93,7 @@ export const loadNewsModels = async ({ read = loadModel, deferCrew = false } = {
     loadPlate("skyline"),
     loadPortrait("main"),
     loadPortrait("sub"),
-    Promise.all(
-      ["wool-diff", "wool-nor_gl", "wool-rough", "jacquard"].map(name =>
-        new THREE.ImageLoader().loadAsync(`${import.meta.env.BASE_URL}models/news/${name}.jpg`)
-      )
-    ),
+    Promise.all(["wool-diff", "wool-nor_gl", "wool-rough", "jacquard"].map(loadPlate)),
   ]);
   const desk = { studio, anchors, wardrobe, equipment, wall, skyline, main, sub, wool };
   const pendingCrew = loadCrew(read);

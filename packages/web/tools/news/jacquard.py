@@ -20,7 +20,7 @@ from video_landmarks import FRAME_COUNT, VIDEO_SHA256
 VIEWS = (0, 64, 108, 161, 216, 272, 324, 378)
 RADIUS = 4
 WIDTH, HEIGHT = 2048, 1280
-TARGET = Path(__file__).parents[2] / "public/models/news/jacquard.jpg"
+TARGET = Path(__file__).parents[2] / "public/models/news/jacquard.webp"
 
 
 def samples(path):
@@ -148,7 +148,7 @@ def main():
     parser.add_argument("--output", type=Path, default=TARGET)
     args = parser.parse_args()
     result = weave(unwrap(samples(args.video)))
-    saved = cv.imwrite(str(args.output), result, [cv.IMWRITE_JPEG_QUALITY, 94, cv.IMWRITE_JPEG_OPTIMIZE, 1])
+    saved = cv.imwrite(str(args.output), result, [cv.IMWRITE_WEBP_QUALITY, 85])
     if not saved:
         raise OSError(args.output)
 
