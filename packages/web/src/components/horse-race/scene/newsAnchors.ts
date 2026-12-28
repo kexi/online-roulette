@@ -7,6 +7,7 @@ import { NewsTissue } from "./newsTissue";
 import * as THREE from "three";
 import type { Direction } from "./newsDirection";
 import { newsCast } from "./newsCast";
+import { handCloth } from "./newsHandCloth";
 import { stillAir, type NewsWind } from "./newsWind";
 import { dressBody, pinToLapel, type CastAssets } from "./newsWardrobe";
 import { blinkWeight, NewsHead, type PersonMaterial } from "./newsHead";
@@ -36,6 +37,7 @@ export class NewsAnchor {
   private readonly tissue: NewsTissue;
   private readonly rig: NewsSkeleton;
   private readonly followLapel: () => void;
+  private readonly handCloth?: ReturnType<typeof handCloth>;
   private readonly body = new THREE.Group();
   private readonly random: () => number;
   private speaking = false;
@@ -71,6 +73,8 @@ export class NewsAnchor {
     this.followLapel = pinToLapel(this.body);
     this.rig = new NewsSkeleton(files, person, this.body, this.head);
     this.tissue = new NewsTissue(this.body, person);
+    const skirted = role === "sub";
+    if (skirted) this.handCloth = handCloth(this.body);
     this.card = new NewsCueCard(files, person, material);
     this.body.add(this.card);
     this.group.position.copy(origin);
@@ -152,6 +156,7 @@ export class NewsAnchor {
     if (simulate) {
       this.tissue.update(step);
       this.dynamics.update(step, breath, pose.raise + pose.reach, wind);
+      this.handCloth?.(pose, wind.speed);
       this.rig.settleHem();
     }
     this.followLapel();

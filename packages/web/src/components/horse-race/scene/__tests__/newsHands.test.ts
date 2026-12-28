@@ -13,6 +13,7 @@ import {
 } from "three";
 import { Octree } from "three/examples/jsm/math/Octree.js";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { handCloth } from "../newsHandCloth";
 import { sampleActors } from "../../../../../tools/newsSampleActors";
 import { neutral, sampleAction, type NewsPose } from "../newsActions";
 
@@ -361,6 +362,56 @@ it("ADがカンペを支える両肘の内側は体積を保ち、深い折り�
     expect(middle, side).toBeLessThan(0.075);
     expect((start + end) * 0.5 - middle, side).toBeLessThan(0.026);
   }
+});
+
+it("通常風や手の届かない姿勢ではスカートの風による変形を変えない", () => {
+  const actor = cast.actors[1];
+  const seated = sampleAction("sit", 2.74);
+  skinAt(actor, seated);
+  const mesh = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const positions = mesh.geometry.attributes.position.array;
+  const before = positions.slice();
+  const press = handCloth(actor.group)!;
+  press(seated, 0.6);
+  press(sampleAction("walk", 0.24), 0.6);
+  press(sampleAction("sit", 1.28), 8);
+  press(sampleAction("tpose", 1), 8);
+  press(neutral, 8);
+  expect(positions).toEqual(before);
+});
+
+it("強風下でも、スカートは膝の上の指腹を抜けず、手の重さで留まる", () => {
+  const actor = cast.actors[1];
+  const pose = sampleAction("sit", 2.74);
+  for (let k = 0; k < 5; ++k) actor.update(1 / 30, pose, { speed: 8, direction: 225, gusts: true });
+  actor.group.updateMatrixWorld(true);
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const skin = actor.group.getObjectByName("Skin") as SkinnedMesh;
+  const { uv1 } = skin.geometry.attributes;
+  const upper = new Octree();
+  const points = Array.from({ length: skirt.geometry.attributes.position.count }, (_, i) =>
+    skirt.getVertexPosition(i, new Vector3()).applyMatrix4(skirt.matrixWorld)
+  );
+  const indices = skirt.geometry.index!.array;
+  for (let k = 0; k < indices.length; k += 3) {
+    upper.addTriangle(new Triangle(points[indices[k]], points[indices[k + 1]], points[indices[k + 2]]));
+  }
+  upper.build();
+  const ray = new Ray(new Vector3(), new Vector3(0, -1, 0));
+  const gaps = [Infinity, Infinity],
+    p = new Vector3();
+  for (let i = 0; i < uv1.count; ++i) {
+    const digit = uv1.getX(i);
+    if (!digit) continue;
+    skin.getVertexPosition(i, p).applyMatrix4(skin.matrixWorld);
+    ray.origin.set(p.x, 1.1, p.z);
+    const hit = upper.rayIntersect(ray);
+    if (!hit) continue;
+    const hand = digit > 0 ? 1 : 0;
+    gaps[hand] = Math.min(gaps[hand], p.y - hit.position.y);
+  }
+  expect(Math.min(...gaps)).toBeGreaterThanOrEqual(0);
+  expect(Math.max(...gaps)).toBeLessThan(0.002);
 });
 
 it("女性が膝に手を置いて座るときも、スカートの左右端は鋭く折り返さない", () => {
