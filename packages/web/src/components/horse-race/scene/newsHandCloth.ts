@@ -44,8 +44,10 @@ export function handCloth(body: Group) {
       const dx = x - rest.getX(i);
       if (side) {
         // 歩行中は手へ向かう横方向だけを抑え、裾の上下・前後の揺れを残す。
-        const blowingOut = sign * dx > 0;
-        if (blowingOut) position.setX(i, x - amount * dx);
+        // 後段で膝の輪郭へ押し出される幅と、指先の丸みを確保する。
+        const over = sign * dx + 0.003;
+        const blowingOut = over > 0;
+        if (blowingOut) position.setX(i, x - sign * amount * over);
         continue;
       }
       // 膝の上では掌の重みで動きが止まる。着席時の変位は
