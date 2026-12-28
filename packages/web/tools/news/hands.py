@@ -3,7 +3,7 @@
 from functools import lru_cache
 
 import numpy as np
-from geometry import normals, unit
+from geometry import cubic_midpoints, normals, split_patch, unit
 from head import checked
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
@@ -137,6 +137,40 @@ def pose_hand(side, wrist, forward, across, *, grip=False, scale=1):
     return indices, points, masks, binding, grip_points, weight, opened, wave
 
 
+def restore_elbow(p, t, upper, lower, side):
+    bend = unit(lower - upper)
+    across = unit(np.cross(lower, upper))
+    # A deeply flexed elbow has lost most of its outer pad in the
+    # original skinned pose. Restore its volume before shaping the inner crease.
+    local = np.exp(-(((t - 0.57) / 0.117) ** 2))
+    pad = local * np.clip((0.040 - p @ bend) / 0.038, 0, 1)
+    p -= (0.0185 * pad)[:, None] * bend
+    p += (0.166 * local * (p @ across))[:, None] * across
+    # Keep the rounded tip just distal to the hinge as it rolls out from the upper arm.
+    along = unit(upper + lower)
+    tip = np.exp(-(((p @ along - 0.020) / 0.018) ** 2) - ((p @ across + 0.004 * side) / 0.018) ** 2)
+    tip *= np.clip((0.015 - p @ bend) / 0.021, 0, 1)
+    p -= (0.010 * tip)[:, None] * bend
+    lateral = np.clip((side * (p @ across) - 0.002) / 0.014, 0, 1)
+    radius = np.exp(-(((p @ along - 0.002) / 0.022) ** 2)) * np.clip((0.011 - p @ bend) / 0.020, 0, 1)
+    p -= (0.003 * radius * lateral * side)[:, None] * across
+    roll = np.clip((side * (p @ across) + 0.009) / 0.025, 0, 1)
+    roll = roll * roll * (3 - 2 * roll)
+    p += (0.0085 * radius * roll)[:, None] * bend
+
+    # When the board is held high, the biceps press against the flexors.
+    # Space the rings along the fold before restoring the inner volume,
+    # otherwise the crease is replaced by two sharp edges.
+    x, y, z = p @ along + 0.003, side * (p @ across), p @ bend
+    lift = np.exp(-((x / 0.019) ** 2) - ((z - 0.036) / 0.033) ** 2)
+    release = np.clip((z - 0.005) / 0.033, 0, 1)
+    spread = np.exp(-((x / 0.029) ** 2) - ((z - 0.061) / 0.053) ** 2)
+    target = (0.20 + 0.095 * (y / 0.040) ** 2) * (t - 32 / 56)
+    spacing = 0.60 * (target - x) * spread * release**2 * (3 - 2 * release)
+    p += spacing[:, None] * along
+    p += lift[:, None] * (0.024 * bend + (0.004 * side * roll)[:, None] * across)
+
+
 def fit_forearms(body, points, binding, fingers, average):
     """Restore the flexor volume lost to smoothing the scan at the elbow and wrist."""
     # The original pose is a firm grip. Enlarging the ring at the wrist alone
@@ -204,7 +238,7 @@ def fit_forearms(body, points, binding, fingers, average):
         points += (average @ points - points) * (0.6 * area + 0.4 * wrist_band)[:, None]
         t += (average @ t - t) * 0.67 * area
     fingers[elbow, 1] = t[elbow]
-    for _ in range(22):
+    for _ in range(16):
         points += (average @ points - points) * ease[:, None]
 
     for side in (-1, 1):
@@ -212,22 +246,15 @@ def fit_forearms(body, points, binding, fingers, average):
         shoulder, elbow, wrist = body.arms[side][[8, 32, 56], :3]
         upper = unit(elbow - shoulder)
         lower = unit(wrist - elbow)
-        bend = unit(lower - upper)
-        across = unit(np.cross(lower, upper))
         p = points[region] - elbow
-        # A deeply flexed elbow has lost most of its outer pad in the
-        # original skinned pose. Keep the crease on the inside unchanged.
-        local = np.exp(-(((binding[region, 1] - 0.57) / 0.105) ** 2))
-        pad = local * np.clip((0.040 - p @ bend) / 0.038, 0, 1)
-        p -= (0.017 * pad)[:, None] * bend
-        p += (0.166 * local * (p @ across))[:, None] * across
+        restore_elbow(p, binding[region, 1], upper, lower, side)
         # The scan and the detailed palm meet just behind the wrist.
         d = p + elbow - wrist
         axial = d @ lower
         width = np.exp(-(((axial + 0.019) / 0.022) ** 2)) * np.clip(
             (0.06 - np.linalg.norm(d, axis=1)) / 0.02, 0, 1
         )
-        p += (0.20 * width)[:, None] * (d - axial[:, None] * lower)
+        p += (0.222 * width)[:, None] * (d - axial[:, None] * lower)
         # After rolling the forearm its centre moves 6-7 mm towards the
         # thumb at the seam. Shift just the base back towards the ulna,
         # fading out before the metacarpals so the pinch still fits the pad.
@@ -241,5 +268,41 @@ def fit_forearms(body, points, binding, fingers, average):
         ulna = unit(0.5 * side * cross - 0.86 * up)
         underside = np.clip(((p + elbow - wrist) @ ulna - 0.004) / 0.012, 0, 1)
         support = np.exp(-(((axial + 0.028) / 0.0105) ** 2))
-        p += (0.0067 * support * underside)[:, None] * ulna
+        p += (0.0064 * support * underside)[:, None] * ulna
         points[region] = elbow + p
+        # Preserve the fleshy hypothenar transition below the little finger.
+        ids, _, _, _, pivots, *_ = body.hands[side]
+        x, y, _ = hand_template(side)[1].T
+        mound = np.exp(-(((x - 0.053) / 0.024) ** 2) - ((y + 0.040) / 0.014) ** 2)
+        toward_little = unit(pivots[12] - pivots[3])
+        points[ids] += (0.00245 * mound)[:, None] * toward_little
+
+    # Redistribute the medial triangles after the rings have moved. In
+    # that narrow patch a few nearly collinear edges would crease on lift.
+    for _ in range(12):
+        points += (average @ points - points) * ease[:, None]
+
+    # Straight averaging here collapses the wrist. A reverse pass preserves
+    # its cross-section while rounding the change of curvature at the seam.
+    band = np.maximum(area, wrist_band)
+    for _ in range(14):
+        points += (average @ points - points) * (0.67 * band)[:, None]
+        points -= (average @ points - points) * (0.44 * band)[:, None]
+
+
+def add_exposed_skin(body, points, faces, masks, joints, shading):
+    if not body.crew:
+        body.mesh.add(points, faces, "Skin", masks, joints, normal=shading)
+        return
+
+    # Keep the original finger ownership where the forearm meets the palm.
+    t = joints[:, 1]
+    active = (joints[:, 0] == 0) & (((0.475 < t) & (t < 0.68)) | ((0.891 < t) & (t < 0.985)))
+    surface, edges = split_patch(faces, active)
+    vertices = np.vstack([points, cubic_midpoints(points, edges, shading)])
+    detail = np.vstack([masks, masks[edges].mean(1)])
+    bones = np.vstack([joints, joints[edges].mean(1)])
+    n = normals(vertices, surface)
+    unchanged = np.flatnonzero(~active)
+    n[unchanged] = shading[unchanged]
+    body.mesh.add(vertices, surface, "Skin", detail, bones, normal=n)

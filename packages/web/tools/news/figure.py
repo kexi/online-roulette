@@ -8,7 +8,7 @@ from functools import lru_cache
 
 import numpy as np
 from geometry import normals, unit
-from hands import fit_forearms
+from hands import add_exposed_skin, fit_forearms
 from head import checked
 from menswear import trouser_seat, waistband
 from scipy.interpolate import PchipInterpolator
@@ -563,7 +563,7 @@ def fit_figure(body):
         body, posed, rest, weights, names, average, binding, skin
     )
     body.mesh.add(base, inner, "BaseLayer", uv=blend, extra=binding, normal=layer_normals)
-    body.mesh.add(posed, faces[exposed], "Skin", shading, fingers, normal=n)
+    add_exposed_skin(body, posed, faces[exposed], shading, fingers, n)
 
     if body.female:
         return None

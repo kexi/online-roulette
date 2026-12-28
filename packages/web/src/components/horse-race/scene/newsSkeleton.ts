@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { layerContact } from "./newsContact";
 import { deskContact } from "./newsDeskContact";
 import { bindPalms } from "./newsPalm";
-import { fingerFit } from "./newsFingerFit";
+import { fingerFit, wristNormals } from "./newsFingerFit";
 import { gripCueCard } from "./newsCardGrip";
 import { deskPose } from "./newsHandPose";
 import { SleeveFit } from "./newsSleeves";
@@ -138,7 +138,7 @@ class Side {
   readonly open: THREE.Quaternion[];
   private readonly grip = new THREE.Quaternion();
   private readonly desk?: ReturnType<typeof deskPose>;
-  private readonly holdCard: ReturnType<typeof gripCueCard>;
+  readonly cardGrip: ReturnType<typeof gripCueCard>;
   private readonly skirted: boolean;
   private readonly target = new THREE.Vector3();
   private readonly turn = new THREE.Quaternion();
@@ -158,7 +158,7 @@ class Side {
     this.palm = new THREE.Quaternion(...pose.palm);
     this.palm.y *= this.sign;
     this.palm.z *= this.sign;
-    this.holdCard = gripCueCard(this, role);
+    this.cardGrip = gripCueCard(this, role);
     const presenter = role !== "AD";
     if (presenter) this.desk = deskPose(this, this.skirted);
     for (const [id, name] of ["Thumb", "Index", "Middle", "Ring", "Little"].entries()) {
@@ -220,6 +220,7 @@ class Side {
   }
 
   dance(dance: DancePose, pelvis: THREE.Bone, chest: THREE.Vector3, rotation: THREE.Quaternion) {
+    this.cardGrip.pressure = 0;
     const side = this.sign;
     const k = side > 0 ? 2 : 0;
     const { arm, leg } = this;
@@ -354,7 +355,10 @@ class Side {
     const left = side === 1;
     const presenterCard = card && this.desk && !pose.tpose;
     const raise = left && !presenterCard ? pose.raise : 0;
-    const gesture = left && !presenterCard ? pose.reach : 0;
+    const reach = left && !presenterCard ? pose.reach : 0;
+    const gesture = card ? smoothstep(reach, 0.3, 1) : reach;
+    const release = Math.max(raise, reach);
+    this.cardGrip.pressure = card && !pose.tpose ? 1 - smoothstep(release, 0, 0.055) : 0;
     const standing = pose.stand >= 0;
     let gripFingers: THREE.Quaternion[] | undefined;
     if (pose.tpose) {
@@ -373,7 +377,7 @@ class Side {
         this.grip.premultiply(this.rest.setFromAxisAngle(up, side * 0.126));
       }
     } else if (card) {
-      gripFingers = this.holdCard(card, arm.goal, this.grip);
+      gripFingers = this.cardGrip.hold(card, arm.goal, this.grip);
     } else if (standing) {
       // 立位では腕を体側へ下ろし、歩行時は反対脚に合わせて振る。
       const swing = pose.walking
@@ -419,6 +423,13 @@ class Side {
       arm.goal.copy(this.desk.goal);
       this.grip.copy(this.desk.wrist);
       gripFingers = this.desk.fingers;
+    }
+    const slideOff = card && reach > 0;
+    if (slideOff) {
+      // 先に紙に沿って外へ滑らせる。腕のひねりと指を開く動作が
+      // 同時に始まると、カンペの角に小指が引っ掛かる。
+      const slide = 0.072 * smoothstep(reach, 0, 0.37) * (1 - gesture);
+      arm.goal.addScaledVector(this.target.copy(lateral).applyQuaternion(card.quaternion), slide);
     }
     if (gesture > 0) {
       arm.goal.x += 0.106 * gesture;
@@ -566,6 +577,8 @@ export class NewsSkeleton {
         for (const side of this.sides) this.palms.push(fingerFit(object.geometry, side));
       }
       this.attach(object, role);
+      const uncovered = hands && role === "AD";
+      if (uncovered) for (const side of this.sides) this.palms.push(wristNormals(object, side));
     });
     // バインド前に頭だけ移すと襟に埋まり、首の下端まで一緒に動く。
     // 胸側の頂点を残して首の両節で詰め、髪やヘッドセットは頭ごと下げる。

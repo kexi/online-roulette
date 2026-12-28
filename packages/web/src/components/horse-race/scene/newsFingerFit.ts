@@ -1,9 +1,12 @@
-import { Bone, BufferGeometry, MathUtils, Matrix4, Quaternion, Vector3 } from "three";
+import { Bone, BufferGeometry, MathUtils, Matrix3, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
+
+import type { gripCueCard } from "./newsCardGrip";
 
 interface Hand {
+  cardGrip: ReturnType<typeof gripCueCard>;
   sign: number;
   fingers: Bone[];
-  arm: { end: Vector3 };
+  arm: { end: Vector3; tip: Bone };
 }
 
 const { smoothstep } = MathUtils;
@@ -16,6 +19,98 @@ function mobility(x: number, y: number) {
   const knuckle =
     smoothstep(y, base - 29, base - 10) * (1 - smoothstep(y, base + 31, base + 45)) * (1 - smoothstep(x, 33, 49));
   return 0.64 * Math.max(thumb, knuckle);
+}
+
+// 変形する頂点を先頭に、法線を求めるために必要な隣の1列を末尾にまとめる。
+// GLB全体の走査は装着時だけ。三角形の順番は元のメッシュと同じに保つ。
+function patch(geometry: BufferGeometry, select: (i: number) => boolean) {
+  const indices = geometry.index!.array;
+  const sites: number[] = [];
+  const map = new Int32Array(geometry.attributes.position.count).fill(-1);
+  for (let i = 0; i < map.length; i++) {
+    const active = select(i);
+    if (active) map[i] = sites.push(i) - 1;
+  }
+  const count = sites.length;
+  const faces: number[] = [];
+  const connected = (i: number) => map[i] >= 0 && map[i] < count;
+  for (let k = 0; k < indices.length; k += 3) {
+    const active = connected(indices[k]) || connected(indices[k + 1]) || connected(indices[k + 2]);
+    if (!active) continue;
+    for (let j = k; j < k + 3; ++j) {
+      const i = indices[j];
+      const border = map[i] < 0;
+      if (border) map[i] = sites.push(i) - 1;
+      faces.push(map[i]);
+    }
+  }
+  const outward = sites.map(() => new Vector3());
+  const e = new Vector3(),
+    f = new Vector3();
+  function normals(points: Vector3[]) {
+    for (const n of outward) n.set(0, 0, 0);
+    for (let k = 0; k < faces.length; k += 3) {
+      const a = faces[k],
+        b = faces[k + 1],
+        c = faces[k + 2];
+      e.subVectors(points[b], points[a]).cross(f.subVectors(points[c], points[a]));
+      outward[a].add(e);
+      outward[b].add(e);
+      outward[c].add(e);
+    }
+    return outward;
+  }
+  return { sites, count, faces, normals };
+}
+
+// 紙に触れた指腹は中央が平らになり、左右へ少し広がる。紙の裏は
+// 親指の腹だけが当たる。側面では掌の縁を台紙の外側に残す。
+function cardPressure(hand: Hand, pads: { index: number; finger: number; distal: boolean }[]) {
+  const { cardGrip, sign } = hand;
+  const centers = Array.from({ length: 5 }, () => new Vector3());
+  const inverse = new Matrix4();
+  const p = new Vector3();
+  return (points: Vector3[]) => {
+    const { plane, pressure, size } = cardGrip;
+    if (!pressure) return;
+    inverse.copy(plane).invert();
+    for (const c of centers) c.z = Infinity;
+    for (const { index, finger, distal } of pads) {
+      if (!distal) continue;
+      p.subVectors(points[index], hand.arm.end).applyMatrix4(plane);
+      const c = centers[finger];
+      const d = finger === 0 ? -0.0155 * size - p.z : p.z;
+      const near = d >= 0 && d < c.z && Math.abs(p.x) < 0.2 * size;
+      if (near) c.set(p.x, p.y, d);
+    }
+    for (const { index, finger, distal } of pads) {
+      const v = points[index];
+      p.subVectors(v, hand.arm.end).applyMatrix4(plane);
+      if (distal) {
+        const c = centers[finger];
+        const thumb = finger === 0;
+        const d = (thumb ? -0.0155 * size - p.z : p.z) - c.z;
+        const clear = d < 0 || d > 0.005 || Math.abs(p.x) > 0.2 * size;
+        if (clear) continue;
+        const radius = Math.hypot(p.x - c.x, p.y - c.y);
+        const stress = pressure * (1 - smoothstep(d, 0.0008, 0.0046)) * (1 - smoothstep(radius, 0.0035, 0.009));
+        p.z += (thumb ? 1 : -1) * 0.965 * d * stress;
+        p.x += (p.x - c.x) * 0.065 * stress;
+        p.y += (p.y - c.y) * 0.065 * stress;
+      } else {
+        // 台紙の角をまたぐ辺も食い込まないよう、手が当たる部分を
+        // 裏側の角に接する斜面に沿わせる。
+        const depth = Math.abs(p.z + 0.0155 * size);
+        const surface = 0.203 * size + 0.0001 + 0.065 * (p.z + 0.0155 * size);
+        const distance = p.x * sign - surface;
+        const clear = depth > 0.012 || distance > 0.005 || distance < -0.003;
+        if (clear) continue;
+        const stress = pressure * (1 - smoothstep(distance, 0.0009, 0.0048)) * (1 - smoothstep(depth, 0.005, 0.012));
+        p.x -= sign * stress * distance;
+      }
+      v.copy(p).applyMatrix4(inverse).add(hand.arm.end);
+    }
+  };
 }
 
 // 関節ごとに別の方向へ引かれる頂点を、曲げた後の座標でならす。
@@ -32,35 +127,29 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
   const previous = fingers.map(() => new Quaternion(0, 0, 0, 0));
   const wrist = new Matrix4();
   const root = (id: number) => (id % 3 === 0 ? wrist : frame[id - 1]);
-  const sites: number[] = [];
-  const labels = new Map<number, number>();
+
   const movable: number[] = [];
-  for (let i = 0; i < position.count; i++) {
+  const pads: { index: number; finger: number; distal: boolean }[] = [];
+  const { sites, count, faces, normals } = patch(geometry, i => {
     const sameHand = uv1.getX(i) * sign > 0;
-    if (!sameHand) continue;
+    if (!sameHand) return false;
     const amount = mobility(palmMap.getX(i), palmMap.getY(i));
-    if (!amount) continue;
-    labels.set(i, sites.length);
-    sites.push(i);
+    const finger = Math.ceil(Math.abs(uv1.getX(i)) / 3) - 1;
+    const distal = palmMap.getW(i) > 1.79;
+    const face = palmMap.getZ(i) * (distal && finger === 0 ? -1 : 1);
+    const heel = palmMap.getX(i) < -10 && palmMap.getY(i) > 31 && palmMap.getY(i) < 88;
+    const edge = heel && palmMap.getW(i) < 0.45;
+    const pressing = face > 0.1 && (distal || edge);
+    const active = amount > 0 || pressing;
+    if (!active) return false;
+    if (pressing) pads.push({ index: movable.length, finger, distal });
     movable.push(amount);
-  }
-  const count = sites.length;
-  const site = (i: number) => {
-    const id = labels.get(i);
-    if (id !== undefined) return id;
-    labels.set(i, sites.length);
-    return sites.push(i) - 1;
-  };
+    return true;
+  });
   const adjacent = Array.from({ length: count }, () => [] as number[]);
-  const faces: number[] = [];
-  const triangles = geometry.index!.array;
-  for (let i = 0; i < triangles.length; i += 3) {
-    const tri = [triangles[i], triangles[i + 1], triangles[i + 2]];
-    const near = tri.some(i => (labels.get(i) ?? count) < count);
-    if (!near) continue;
-    const indices = tri.map(site);
-    faces.push(...indices);
-    for (let k = 0; k < 3; k++) adjacent[indices[k]]?.push(indices[(k + 1) % 3]);
+  for (let k = 0; k < faces.length; ++k) {
+    const next = k % 3 === 2 ? k - 2 : k + 1;
+    adjacent[faces[k]]?.push(faces[next]);
   }
   const samples = sites.map(i => {
     const id = Math.round(uv1.getX(i) * sign) - 1;
@@ -69,19 +158,22 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
   });
   const points = samples.map(() => new Vector3());
   const buffer = samples.map(() => new Vector3());
-  const outward = samples.map(() => new Vector3());
-  const rows = adjacent.map((ids, i) => {
+  const rows = adjacent.flatMap((ids, i) => {
+    const amount = movable[i];
+    if (!amount) return [];
     const weight = ids.map(j => 1 / Math.max(0.0007, samples[i].point.distanceTo(samples[j].point)));
     const sum = weight.reduce((a, b) => a + b, 0);
-    return { ids, weights: weight.map(w => (w * movable[i]) / sum), keep: 1 - movable[i] };
+    return [{ index: i, ids, weights: weight.map(w => (w * amount) / sum), keep: 1 - amount }];
   });
+  const press = cardPressure(hand, pads);
+  let wasPressed = 0;
   const matrix = new Matrix4();
   const v = new Vector3();
-  const e = new Vector3();
-  const f = new Vector3();
   return () => {
-    const changed = fingers.some((joint, i) => !previous[i].equals(joint.quaternion));
+    const changed =
+      wasPressed !== hand.cardGrip.pressure || fingers.some((joint, i) => !previous[i].equals(joint.quaternion));
     if (!changed) return;
+    wasPressed = hand.cardGrip.pressure;
     for (let j = 0; j < fingers.length; ++j) {
       const q = previous[j].copy(fingers[j].quaternion);
       const pivot = pivots[j];
@@ -92,27 +184,19 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
       const { point, a, b, t } = samples[j];
       points[j].copy(point).applyMatrix4(a).lerp(v.copy(point).applyMatrix4(b), t);
       buffer[j].copy(points[j]);
-      outward[j].set(0, 0, 0);
     }
     // 偶数回で元のバッファに戻る。周囲1列は動かさず爪先との境界を保つ。
     for (let pass = 0; pass < 8; pass++) {
       const src = pass % 2 ? buffer : points;
       const dst = pass % 2 ? points : buffer;
-      for (let j = 0; j < count; ++j) {
-        const { ids, weights, keep } = rows[j];
-        const target = dst[j].copy(src[j]).multiplyScalar(keep);
+      for (let j = 0; j < rows.length; ++j) {
+        const { index, ids, weights, keep } = rows[j];
+        const target = dst[index].copy(src[index]).multiplyScalar(keep);
         for (let k = 0; k < ids.length; ++k) target.addScaledVector(src[ids[k]], weights[k]);
       }
     }
-    for (let j = 0; j < faces.length; j += 3) {
-      const a = faces[j],
-        b = faces[j + 1],
-        c = faces[j + 2];
-      e.subVectors(points[b], points[a]).cross(f.subVectors(points[c], points[a]));
-      outward[a].add(e);
-      outward[b].add(e);
-      outward[c].add(e);
-    }
+    press(points);
+    const outward = normals(points);
     // three.js が位置と法線に再度スキニングを掛けるため、同じ混合行列で逆変換する。
     for (let j = 0; j < count; ++j) {
       const { i, a, b, t } = samples[j];
@@ -124,5 +208,53 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
       normal.setXYZ(i, n.x, n.y, n.z);
     }
     position.needsUpdate = normal.needsUpdate = true;
+  };
+}
+
+// 手首を捻ると、骨の回転を混ぜた法線が実際の面から外れる。
+// 袖口がないADでは前腕と掌にまたがる部分だけを実際の向きに直す。
+export function wristNormals(mesh: SkinnedMesh, hand: Hand) {
+  const { position, normal, skinWeight, skinIndex } = mesh.geometry.attributes;
+  const wrist = hand.arm.tip;
+  const joint = mesh.skeleton.bones.indexOf(wrist);
+  const { sites, count, normals } = patch(mesh.geometry, i => {
+    const t = skinWeight.getY(i);
+    return skinIndex.getY(i) === joint && t > 0 && t < 1;
+  });
+  const vertices = sites.map(i => {
+    const start = new Vector3().fromBufferAttribute(position, i).sub(hand.arm.end);
+    const t = skinIndex.getY(i) === joint ? skinWeight.getY(i) : skinIndex.getX(i) === joint ? 1 : 0;
+    const source = new Vector3().fromBufferAttribute(normal, i);
+    const influence = smoothstep(t, 0, 0.1) * smoothstep(1 - t, 0, 0.1);
+    return { i, t, start, source, influence };
+  });
+  const points = sites.map(() => new Vector3());
+  const previous = new Quaternion(0, 0, 0, 0),
+    p = new Vector3();
+  const rotation = new Matrix4(),
+    basis = new Matrix3(),
+    inverse = new Matrix3();
+  return () => {
+    const unchanged = Math.abs(wrist.quaternion.dot(previous)) > 0.9999995;
+    if (unchanged) return;
+    previous.copy(wrist.quaternion);
+    basis.setFromMatrix4(rotation.makeRotationFromQuaternion(previous));
+    for (let k = 0; k < vertices.length; k++) {
+      const { start, t } = vertices[k];
+      points[k].copy(start).lerp(p.copy(start).applyMatrix3(basis), t);
+    }
+    const outward = normals(points);
+    for (let k = 0; k < count; k++) {
+      const { i, t, source, influence } = vertices[k];
+      inverse.copy(basis).multiplyScalar(t);
+      const m = inverse.elements;
+      m[0] += 1 - t;
+      m[4] += 1 - t;
+      m[8] += 1 - t;
+      const n = outward[k].applyMatrix3(inverse.invert()).normalize();
+      p.copy(source).lerp(n, influence).normalize();
+      normal.setXYZ(i, p.x, p.y, p.z);
+    }
+    normal.needsUpdate = true;
   };
 }

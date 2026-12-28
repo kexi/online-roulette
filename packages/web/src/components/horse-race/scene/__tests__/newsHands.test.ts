@@ -104,15 +104,19 @@ it("男性の左親指と人差し指が右手の甲に沿い、挙手の始め�
   }
 });
 
-function cardGaps(actor: Actor, pose: NewsPose) {
-  const skin = skinAt(actor, pose);
-  const { uv1 } = skin.geometry.attributes;
+function cardFrame(actor: Actor, skin: SkinnedMesh) {
   const card = actor.group.getObjectByName(actor.group.name + "_Card")!;
   const crew = actor.group.name === "AD";
-  const frame = new Matrix4()
+  return new Matrix4()
     .makeRotationX(crew ? Math.PI / 18 : 0)
     .multiply(card.matrixWorld.clone().invert())
     .multiply(skin.matrixWorld);
+}
+
+function cardGaps(actor: Actor, pose: NewsPose) {
+  const skin = skinAt(actor, pose);
+  const { uv1 } = skin.geometry.attributes;
+  const frame = cardFrame(actor, skin);
   const p = new Vector3();
   const gaps = Array<number>(10).fill(Infinity);
   for (let k = 0; k < uv1.count; k++) {
@@ -139,12 +143,65 @@ it("3人ともカンペを上下しても両親指は裏表紙、ほかの8指�
   }
 });
 
+it("3人ともカンペを点ではなく指腹で支え、掌の三角形が紙や台紙の端に食い込まない", () => {
+  for (const actor of cast.actors) {
+    const skin = skinAt(actor, sampleAction("cue", 1.34));
+    const { uv1, palmMap } = skin.geometry.attributes;
+    const frame = cardFrame(actor, skin);
+    const points = Array.from({ length: uv1.count }, (_, i) =>
+      skin.getVertexPosition(i, new Vector3()).applyMatrix4(frame)
+    );
+    const contacts = Array<number>(10).fill(0);
+    let heel = 0;
+    for (const [i, p] of points.entries()) {
+      const digit = uv1.getX(i);
+      if (!digit) continue;
+      const besideCover = digit > 0 && Math.abs(p.x - 0.203) < 0.0004 && p.z > -0.0155 && p.z < -0.0095;
+      if (besideCover && palmMap.getW(i) < 0.45) heel++;
+      const pad = palmMap.getW(i) > 1.79 && Math.abs(p.x) < 0.2 && Math.abs(p.y) < 0.15;
+      if (!pad) continue;
+      const finger = Math.ceil(Math.abs(digit) / 3) - 1;
+      const distance = finger === 0 ? -0.0155 - p.z : p.z;
+      const touching = distance >= 0 && distance < 0.00035;
+      if (touching) contacts[(digit > 0 ? 5 : 0) + finger]++;
+    }
+    expect(Math.min(...contacts), actor.group.name).toBeGreaterThanOrEqual(6);
+    const crew = actor.group.name === "AD";
+    if (crew) expect(heel).toBeGreaterThanOrEqual(3);
+
+    const faces = skin.geometry.index!.array;
+    for (const [width, back, front] of [
+      [0.2, -0.008, 0],
+      [0.203, -0.0155, -0.0095],
+    ]) {
+      let closest = Infinity;
+      for (let k = 0; k < faces.length; k++) {
+        const i = faces[k],
+          j = faces[k % 3 === 2 ? k - 2 : k + 1];
+        const hand = uv1.getX(i) * uv1.getX(j) > 0;
+        if (!hand) continue;
+        const a = points[i],
+          b = points[j];
+        const x = Math.abs(a.x),
+          y = Math.abs(b.x);
+        const crossing = x > width && y <= width;
+        if (!crossing) continue;
+        const z = a.z + ((b.z - a.z) * (x - width)) / (x - y);
+        closest = Math.min(closest, Math.max(back - z, z - front));
+      }
+      expect(closest, actor.group.name).toBeGreaterThanOrEqual(0);
+    }
+  }
+});
+
 it("ADが左手を離す途中でカンペに指がめり込まず、右手は残る", () => {
   const crew = cast.actors[2];
-  for (const raise of [0.04, 0.11, 0.16, 0.25, 0.73]) {
-    const gaps = cardGaps(crew, { ...neutral, raise });
-    expect(Math.min(...gaps), String(raise)).toBeGreaterThanOrEqual(0);
-    expect(Math.max(...gaps.slice(0, 5))).toBeLessThan(0.0004);
+  for (const action of ["raise", "reach"] as const) {
+    for (const amount of [0.04, 0.11, 0.16, 0.24, 0.28, 0.32, 0.73]) {
+      const gaps = cardGaps(crew, { ...neutral, [action]: amount });
+      expect(Math.min(...gaps), action + amount).toBeGreaterThanOrEqual(0);
+      expect(Math.max(...gaps.slice(0, 5))).toBeLessThan(0.0004);
+    }
   }
 });
 
@@ -176,22 +233,16 @@ it("着席、カンペ、挙手、水平挙上で親指の付け根とADの肘�
   }
 });
 
-it("ADの小指球から前腕へ続く輪郭に深いV字のくぼみがない", () => {
-  const actor = cast.actors[2];
-  const skin = skinAt(actor, sampleAction("program", 1.32, true));
+function armSection(skin: SkinnedMesh) {
   const points = Array.from({ length: skin.geometry.attributes.position.count }, (_, i) =>
     skin.getVertexPosition(i, new Vector3()).applyMatrix4(skin.matrixWorld)
   );
   const faces = skin.geometry.index!.array;
-  for (const side of ["L", "R"]) {
-    const joint = (name: string) => skin.skeleton.getBoneByName(name + side)!.getWorldPosition(new Vector3());
-    const wrist = joint("Wrist");
-    const forearm = joint("Elbow").sub(wrist).normalize();
-    const outward = joint("Little1").sub(wrist).projectOnPlane(forearm).normalize();
-    const ray = new Ray(new Vector3(), outward);
-    const hit = new Vector3();
-    function radius(mm: number) {
-      ray.origin.copy(wrist).addScaledVector(forearm, mm / 1000);
+  const hit = new Vector3();
+  return (center: Vector3, along: Vector3, out: Vector3) => {
+    const ray = new Ray(new Vector3(), out);
+    return (mm: number) => {
+      ray.origin.copy(center).addScaledVector(along, mm / 1000);
       let nearest = Infinity;
       for (let i = 0; i < faces.length; i += 3) {
         const a = points[faces[i]],
@@ -200,11 +251,40 @@ it("ADの小指球から前腕へ続く輪郭に深いV字のくぼみがない"
         const crossing = ray.intersectTriangle(a, b, c, false, hit);
         if (crossing) nearest = Math.min(nearest, ray.origin.distanceTo(hit));
       }
-      expect(nearest).toBeLessThan(0.045);
       return nearest;
-    }
-    const chord = (radius(5) + radius(35)) * 0.5;
-    expect(chord - radius(20), side).toBeLessThan(0.002);
+    };
+  };
+}
+
+it("ADの小指球から前腕へ続く輪郭に深いV字のくぼみがない", () => {
+  const actor = cast.actors[2];
+  const skin = skinAt(actor, sampleAction("program", 1.32, true));
+  const section = armSection(skin);
+  for (const side of ["L", "R"]) {
+    const joint = (name: string) => skin.skeleton.getBoneByName(name + side)!.getWorldPosition(new Vector3());
+    const wrist = joint("Wrist");
+    const forearm = joint("Elbow").sub(wrist).normalize();
+    const outward = joint("Little1").sub(wrist).projectOnPlane(forearm).normalize();
+    const [start, middle, end] = [5, 20, 35].map(section(wrist, forearm, outward));
+    expect(Math.max(start, middle, end), side).toBeLessThan(0.045);
+    expect((start + end) * 0.5 - middle, side).toBeLessThan(0.002);
+  }
+});
+
+it("ADがカンペを支える両肘の内側は体積を保ち、深い折り目ができない", () => {
+  const skin = skinAt(cast.actors[2], sampleAction("program", 1.32, true));
+  const section = armSection(skin);
+  for (const side of ["L", "R"]) {
+    const joint = (name: string) => skin.skeleton.getBoneByName(name + side)!.getWorldPosition(new Vector3());
+    const elbow = joint("Elbow");
+    const towardShoulder = joint("Shoulder").sub(elbow).normalize();
+    const towardWrist = joint("Wrist").sub(elbow).normalize();
+    const inside = towardShoulder.clone().add(towardWrist).normalize();
+    const along = towardWrist.sub(towardShoulder).normalize();
+    const [start, middle, end] = [-15, 0, 15].map(section(elbow, along, inside));
+    expect(middle, side).toBeGreaterThan(0.05);
+    expect(middle, side).toBeLessThan(0.075);
+    expect((start + end) * 0.5 - middle, side).toBeLessThan(0.026);
   }
 });
 
