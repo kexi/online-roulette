@@ -4,6 +4,7 @@ import type { Person, PersonMaterial } from "./newsHead";
 import type { CastAssets } from "./newsWardrobe";
 import { createCueCardTexture } from "./newsCueCardTextures";
 import { createCuePaperBump } from "./newsCuePaper";
+import { bindCueShadow } from "./newsCueShadow";
 
 export interface CueCardText {
   lines: string[];
@@ -22,6 +23,7 @@ export class NewsCueCard extends THREE.Group {
     emissiveIntensity: 0.32,
   });
   private readonly restTilt: number;
+  private readonly cover: THREE.Material;
   private pageKey = "";
   private flip = 0;
 
@@ -49,6 +51,7 @@ export class NewsCueCard extends THREE.Group {
     }
     this.visible = crew;
     this.scale.setScalar(crew ? 1 : person === "AnchorF" ? 0.82 : 0.89);
+    this.cover = bindCueShadow(this, this.page, crew);
   }
 
   setText(text: CueCardText) {
@@ -82,5 +85,6 @@ export class NewsCueCard extends THREE.Group {
     this.page.map?.dispose();
     this.page.bumpMap?.dispose();
     this.page.dispose();
+    this.cover.dispose();
   }
 }

@@ -1,4 +1,16 @@
-import { Matrix4, Ray, SkinnedMesh, Triangle, Vector3 } from "three";
+import {
+  Camera,
+  Material,
+  Mesh,
+  Scene,
+  ShaderLib,
+  type WebGLRenderer,
+  Matrix4,
+  Ray,
+  SkinnedMesh,
+  Triangle,
+  Vector3,
+} from "three";
 import { Octree } from "three/examples/jsm/math/Octree.js";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { sampleActors } from "../../../../../tools/newsSampleActors";
@@ -193,5 +205,30 @@ it("ADの小指球から前腕へ続く輪郭に深いV字のくぼみがない"
     }
     const chord = (radius(5) + radius(35)) * 0.5;
     expect(chord - radius(20), side).toBeLessThan(0.002);
+  }
+});
+
+it("カンペの表紙と裏表紙の影は3人それぞれの実際の指腹に追従する", () => {
+  const renderer = {} as WebGLRenderer;
+  const scene = new Scene(),
+    camera = new Camera();
+  for (const actor of cast.actors) {
+    const cue = sampleAction("cue", 1.31);
+    const distances = cardGaps(actor, cue);
+    const card = actor.group.getObjectByName(actor.group.name + "_Card")!;
+    for (const side of ["CuePage", "CueCover"]) {
+      const mesh = card.getObjectByName(side) as Mesh;
+      const mat = mesh.material as Material;
+      const shader = { ...ShaderLib.standard, uniforms: {} } as Parameters<typeof mat.onBeforeCompile>[0];
+      mat.onBeforeCompile(shader, renderer);
+      mat.onBeforeRender(renderer, scene, camera, mesh.geometry, mesh, actor.group);
+      const pads = shader.uniforms.uPads.value as Vector3[];
+      const thumb = side === "CueCover";
+      const expected = distances.filter((_, i) => (i % 5 === 0) === thumb);
+      expect(pads).toHaveLength(expected.length);
+      for (const [i, pad] of pads.entries()) {
+        expect(pad.z).toBeCloseTo(1000 * card.scale.x * expected[i], 3);
+      }
+    }
   }
 });
