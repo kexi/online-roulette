@@ -1435,14 +1435,14 @@ export class RaceScene {
   private prepareNewsStep() {
     const afterFinish = this.winnerCrossed || this.news;
     if (!afterFinish) return;
-    if (!this.studio?.shaders.step()) this.newsroom.step();
+    if (!this.studio?.prepareStep()) this.newsroom.step();
   }
 
   private async loadNews() {
     const { NewsStudio, StudioRoom, createNewsScreens, loadNewsModels } = await import("./newsStudio");
     // 画面を閉じた後に読み込むと、スタジオの 3D テクスチャの中身を片付ける機会がもうない
     if (this.disposed) return null;
-    const models = await loadNewsModels(file => this.fetchNewsModel(file));
+    const models = await loadNewsModels({ read: file => this.fetchNewsModel(file), deferCrew: true });
     if (this.disposed) return null;
     this.studioRoom ??= new StudioRoom(this.renderer, this.finishWarmTarget);
     while (!this.disposed && !this.studioRoom.isReady) await pause(20);

@@ -1,0 +1,91 @@
+import * as THREE from "three";
+import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { loadNewsModels, NewsStudio } from "../newsStudio";
+vi.mock("../volumeStore", () => ({ NEWS_VOLUMES: [], orderVolumes: vi.fn() }));
+
+afterEach(() => vi.restoreAllMocks());
+
+function setup() {
+  const plate = {} as HTMLImageElement;
+  const images = vi.spyOn(THREE.ImageLoader.prototype, "loadAsync").mockResolvedValue(plate);
+  const model = {} as GLTF;
+  const ad = {} as GLTF;
+  let deliver!: (value: GLTF) => void;
+  const late = new Promise<GLTF>(resolve => (deliver = resolve));
+  const read = vi.fn(async (file: string) => (file === "news-ad.glb" ? late : model));
+  return { read, images, model, plate, deliver: () => deliver(ad), ad };
+}
+
+it("放送ではADを待たずに開始し、ダウンロードの終わったADを後から使う", async () => {
+  const { read, model, images, plate, deliver, ad } = setup();
+  const news = await loadNewsModels({ read, deferCrew: true });
+  expect(news.anchors).toBe(model);
+  expect(news.crew).toBeNull();
+  expect(images.mock.calls.filter(([url]) => url.includes("/news/ad-"))).toHaveLength(2);
+  deliver();
+  expect(await news.pendingCrew).toEqual({ model: ad, images: { skin: plate, views: plate } });
+  expect(read.mock.calls.filter(([file]) => file === "news-ad.glb")).toHaveLength(1);
+});
+
+it("ADの3Dモデルが届いても写真の遅延が本編を止めない", async () => {
+  const { read, model, plate, images, deliver } = setup();
+  let complete!: (image: HTMLImageElement) => void;
+  const portrait = new Promise<HTMLImageElement>(resolve => (complete = resolve));
+  images.mockImplementation(async url => (url.includes("/ad-skin.") ? portrait : plate));
+  deliver();
+  const news = await loadNewsModels({ read, deferCrew: true });
+  expect(news.studio).toBe(model);
+  expect(news.crew).toBeNull();
+  complete(plate);
+  expect((await news.pendingCrew)?.images.skin).toBe(plate);
+});
+
+it("試着とダンスのプレイヤーは最初のカットで3人とも揃う", async () => {
+  const { read, deliver, ad } = setup();
+  const loading = loadNewsModels({ read });
+  deliver();
+  const news = await loading;
+  expect(news.crew?.model).toBe(ad);
+  expect(news.pendingCrew).toBeUndefined();
+});
+
+it("ADだけ取得に失敗しても結果画面と通常の締めを使える", async () => {
+  const { read, model } = setup();
+  const fail = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const news = await loadNewsModels({
+    read: file => (file === "news-ad.glb" ? Promise.reject(new Error("missing")) : read(file)),
+    deferCrew: true,
+  });
+  expect(news.anchors).toBe(model);
+  expect(news.crew).toBeNull();
+  expect(await news.pendingCrew).toBeNull();
+  expect(fail).toHaveBeenCalledOnce();
+});
+
+it("シェーダー準備中や結果を表示中のADを画面に出さず、次のカットで合流させる", () => {
+  const candidate = { group: new THREE.Group() };
+  const shaders = { step: vi.fn(() => false), isIdle: true, add: vi.fn() };
+  const assembleCrew = vi.fn(() => candidate);
+  const studio = Object.assign(Object.create(NewsStudio.prototype), {
+    shaders,
+    assembleCrew,
+    onAir: true,
+    segment: { shot: "blooper" },
+    crew: null,
+  });
+  studio.prepareStep();
+  expect(shaders.add).toHaveBeenCalledWith(candidate.group);
+  expect(candidate.group.visible).toBe(false);
+  shaders.isIdle = false;
+  studio.prepareStep();
+  expect(studio.crew).toBeNull();
+  shaders.isIdle = true;
+  studio.prepareStep();
+  expect(studio.crew).toBeNull();
+  studio.segment = { shot: "twoShot" };
+  studio.prepareStep();
+  expect(studio.crew).toBe(candidate);
+  expect(candidate.group.visible).toBe(true);
+  expect(assembleCrew).toHaveBeenCalledOnce();
+});

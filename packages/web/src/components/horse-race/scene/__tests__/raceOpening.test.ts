@@ -261,7 +261,7 @@ function rehearsal() {
   const news = vi.fn(() => true);
   const quality = { isDeciding: false };
   const shaders = { step: vi.fn(() => false), finish: vi.fn(), isInTheWay: false };
-  Object.assign(race, { quality, shaders, studio: { shaders: { step: news, isInTheWay: false } } });
+  Object.assign(race, { quality, shaders, studio: { prepareStep: news, shaders: { isInTheWay: false } } });
   race["backstage"].add("racecourse", function* () {
     yield;
     yield;

@@ -44,6 +44,7 @@ export interface NewsModels {
   wardrobe: GLTF;
   equipment: GLTF;
   crew: { model: GLTF; images: PortraitImages } | null;
+  pendingCrew?: Promise<NewsModels["crew"]>;
   wool: HTMLImageElement[];
   wall: HTMLImageElement;
   skyline: HTMLImageElement;
@@ -65,25 +66,29 @@ const plateTexture = (image: HTMLImageElement) => {
   return texture;
 };
 
-/** スタジオのモデルを読み込む（レースが始まったら先に読み始めておく）。AD は読めなくてもニュースは流す */
 const loadPortrait = async (name: string): Promise<PortraitImages> => {
   const [skin, views] = await Promise.all([loadPlate(`${name}-skin`), loadPlate(`${name}-views`)]);
   return { skin, views };
 };
 
-export const loadNewsModels = async (read = loadModel): Promise<NewsModels> => {
+async function loadCrew(read: typeof loadModel) {
+  try {
+    const [model, images] = await Promise.all([read("news-ad.glb"), loadPortrait("ad")]);
+    return { model, images };
+  } catch (error) {
+    console.warn("Failed to load news crew", error);
+    return null;
+  }
+}
+
+/** 放送ではキャスターを先に返す。ダンスプレイヤーと試着用ビューアーは最初から3人を使う。 */
+export const loadNewsModels = async ({ read = loadModel, deferCrew = false } = {}): Promise<NewsModels> => {
   orderVolumes(NEWS_VOLUMES);
-  const [studio, anchors, wardrobe, equipment, crew, wall, skyline, main, sub, wool] = await Promise.all([
+  const [studio, anchors, wardrobe, equipment, wall, skyline, main, sub, wool] = await Promise.all([
     read("news-studio.glb"),
     read("news-anchors.glb"),
     read("news-wardrobe.glb"),
     read("news-equipment.glb"),
-    Promise.all([read("news-ad.glb"), loadPortrait("ad")])
-      .then(([model, images]) => ({ model, images }))
-      .catch(error => {
-        console.warn("Failed to load news crew", error);
-        return null;
-      }),
     loadPlate("editorial-wall"),
     loadPlate("skyline"),
     loadPortrait("main"),
@@ -94,7 +99,10 @@ export const loadNewsModels = async (read = loadModel): Promise<NewsModels> => {
       )
     ),
   ]);
-  return { studio, anchors, wardrobe, equipment, crew, wall, skyline, main, sub, wool };
+  const desk = { studio, anchors, wardrobe, equipment, wall, skyline, main, sub, wool };
+  const pendingCrew = loadCrew(read);
+  if (deferCrew) return { ...desk, crew: null, pendingCrew };
+  return { ...desk, crew: await pendingCrew };
 };
 
 /** スタジオの画面。絵を描くのに時間がかかるので、セットとは別に、先に作れるようにする */
@@ -181,7 +189,10 @@ export class NewsStudio {
   private depth = -0.55;
   private readonly reflection = new PlanarReflection(STAGE_TOP);
   private readonly anchors: Record<AnchorRole, NewsAnchor>;
-  private readonly crew: NewsCrew | null;
+  private crew: NewsCrew | null = null;
+  private standby: NewsCrew | null = null;
+  private assembleCrew?: () => NewsCrew;
+  private disposed = false;
   private info: NewsWallInfo | null = null;
   /** カットの始まりの時点の、番組の残り時間（秒） */
   private remainingAtStart = 0;
@@ -207,7 +218,7 @@ export class NewsStudio {
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
-    { studio, anchors, wardrobe, equipment, crew, skyline, main, sub, wool }: NewsModels,
+    { studio, anchors, wardrobe, equipment, crew, pendingCrew, skyline, main, sub, wool }: NewsModels,
     private readonly screens: NewsScreens,
     room: THREE.Texture
   ) {
@@ -258,14 +269,21 @@ export class NewsStudio {
     this.contacts = Object.values(this.anchors).flatMap(actor =>
       ["L", "R"].flatMap(side => armJoints.map(name => actor.group.getObjectByName(name + side)!))
     );
-    this.crew = crew ? new NewsCrew({ ...cast, human: crew.model }, dress("AD", crew.images)) : null;
-    if (this.crew) {
-      this.crew.group.position.copy(CREW_POSITION);
-      // モデルは +Z を向いているので、キャスター（-Z）の方へ回す
-      this.crew.group.rotation.y = Math.PI;
-      this.scene.add(this.crew.group);
-    }
-    for (const actor of this.performers) if (actor) this.feet.push(shoeContacts(actor.group, actor === this.crew));
+    for (const anchor of Object.values(this.anchors)) this.feet.push(shoeContacts(anchor.group, false));
+    const makeCrew = ({ model, images }: NonNullable<NewsModels["crew"]>) => {
+      const actor = new NewsCrew({ human: model, wardrobe, equipment }, dress("AD", images));
+      actor.group.position.copy(CREW_POSITION);
+      actor.group.rotation.y = Math.PI;
+      this.scene.add(actor.group);
+      this.feet.push(shoeContacts(actor.group, true));
+      return actor;
+    };
+    if (crew) this.crew = makeCrew(crew);
+    // ネットワークの完了通知で重い組み立てを始めると、その瞬間のカットが止まる。
+    void pendingCrew?.then(data => {
+      if (!data || this.disposed) return;
+      this.assembleCrew = () => makeCrew(data);
+    });
 
     const target = new THREE.WebGLRenderTarget(1, 1, {
       type: THREE.HalfFloatType,
@@ -321,6 +339,32 @@ export class NewsStudio {
   /** 引っかからずに映せるか */
   get isReady() {
     return this.shaders.isIdle;
+  }
+
+  /** 画面外のADにも先にシェーダーを用意し、コンパイル中は出演者に含めない。 */
+  prepareStep() {
+    if (this.shaders.step()) return true;
+    const next = this.assembleCrew;
+    if (!this.standby && !next) return false;
+    if (!this.shaders.isIdle) return false;
+    if (next) {
+      this.assembleCrew = undefined;
+      try {
+        this.standby = next();
+        this.standby.group.visible = false;
+        this.shaders.add(this.standby.group);
+      } catch (error) {
+        console.warn("Failed to prepare news crew", error);
+      }
+      return true;
+    }
+    // ADが間に合わず結果画面で始めたカットの途中で、映像をすり替えない。
+    const inFallback = this.onAir && this.segment?.shot === "blooper";
+    if (!this.standby || inFallback) return false;
+    this.crew = this.standby;
+    this.standby = null;
+    this.crew.group.visible = true;
+    return true;
   }
 
   /** 大型ビジョンに出す写真・結果 */
@@ -478,6 +522,11 @@ export class NewsStudio {
   }
 
   dispose() {
+    this.disposed = true;
+    this.assembleCrew = undefined;
+    this.standby?.dispose();
+    this.standby?.group.removeFromParent();
+    this.standby = null;
     this.clearDance();
     this.shaders.dispose();
     for (const foot of this.feet) foot.dispose();
