@@ -23,6 +23,7 @@ export class HairContact {
   private readonly neckRadius: number;
   private readonly back: number;
   private collarTop = 0;
+  private readonly collar = new THREE.Vector4();
   private equipment = false;
 
   constructor(
@@ -34,6 +35,38 @@ export class HairContact {
     this.back = person === "AD" ? -0.004 : -0.008;
     this.earphone = head.children.find(child => child.name === "Headset");
     this.pads = fitEarPads(head);
+  }
+
+  // 複数の毛で共有する格子の変位だけを送る。表と裏の2頂点は必ず同じ
+  // 格子点を参照させる。動的な耳当て形状を持つADは従来のCPU判定を使う。
+  bindGuides(
+    material: THREE.ShaderMaterial,
+    geometry: THREE.BufferGeometry,
+    particles: THREE.Vector3[],
+    indices: Uint16Array,
+    weights: Float32Array
+  ) {
+    const count = indices.length * 2;
+    const ids = new Uint8Array(count);
+    const gains = new Float32Array(count);
+    for (let i = 0; i < indices.length; i += 4) {
+      for (let k = 0; k < 4; k++) {
+        const a = i * 2 + k;
+        ids[a] = ids[a + 4] = indices[i + k];
+        gains[a] = gains[a + 4] = weights[i + k];
+      }
+    }
+    geometry.setAttribute("hairIndices", new THREE.BufferAttribute(ids, 4));
+    geometry.setAttribute("hairWeights", new THREE.BufferAttribute(gains, 4));
+    material.defines.HAIR_PARTICLES = particles.length;
+    Object.assign(material.uniforms, {
+      guideOffset: { value: particles },
+      intoChest: { value: this.intoChest },
+      intoHead: { value: this.intoHead },
+      shoulderL: { value: this.left },
+      shoulderR: { value: this.right },
+      collar: { value: this.collar },
+    });
   }
 
   update() {
@@ -55,6 +88,7 @@ export class HairContact {
     const blouse = this.body.children.find(child => child.name === "StudioBlouse");
     const covered = this.body.children.some(child => child.userData.layer === "clothes" && child.visible);
     this.collarTop = !covered ? 0 : blouse?.visible ? 0.082 : this.person === "AD" ? 0.059 : 0.073;
+    this.collar.set(this.collarTop, this.neckRadius, this.back, this.person === "AnchorF" ? 0.058 : 0.063);
   }
 
   // ヘッドバンドは頭に固定。外へ押し出すと髪が機材を覆うので、

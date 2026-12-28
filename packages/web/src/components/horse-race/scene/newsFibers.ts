@@ -35,6 +35,45 @@ export function fibers(role: Person, lamps?: HairLights) {
     vertexShader: /* glsl */ `
       attribute vec3 restPosition;
       attribute vec4 _contact;
+      #ifdef HAIR_PARTICLES
+        attribute vec4 hairIndices;
+        attribute vec4 hairWeights;
+        uniform vec3 guideOffset[HAIR_PARTICLES];
+        uniform mat4 intoChest, intoHead;
+        uniform vec3 shoulderL, shoulderR;
+        uniform vec4 collar;
+        // HairContactと同じ肩・襟・首。耳当てのあるADはCPUで解く。
+        vec3 fitGuide(vec3 p) {
+          if (uv.y <= 0. || p.y > .118) return p;
+          vec3 q = (intoChest * vec4(p, 1.)).xyz;
+          if (q.y > .143) return p;
+          vec3 axis = q.x > 0. ? shoulderL : shoulderR;
+          vec3 joint = axis * clamp(dot(q,axis) / max(1e-6,dot(axis,axis)),0.,1.);
+          vec3 d = q - joint;
+          float radius = collar.w + .0028;
+          if (dot(d,d) < radius*radius) {
+            d.y = max(.001,d.y);
+            q = joint + radius*normalize(d);
+          }
+          float fabric = collar.x > 0. ? 1.-smoothstep(collar.x-.005,collar.x+.006,q.y) : 0.;
+          float neck = collar.y + .0125*fabric + .0028;
+          vec2 fromSpine = q.xz-vec2(0.,collar.z);
+          float r = length(fromSpine);
+          if (r < neck && q.y < .129) {
+            float reach = mix(neck/max(r,.0001),1.,smoothstep(.102,.129,q.y));
+            q.xz = vec2(0.,collar.z) + fromSpine*reach;
+          }
+          return (intoHead * vec4(q,1.)).xyz;
+        }
+        vec3 guideCenter() {
+          ivec4 pair = ivec4(hairIndices);
+          vec3 offset = guideOffset[pair.x]*hairWeights.x + guideOffset[pair.y]*hairWeights.y
+                      + guideOffset[pair.z]*hairWeights.z + guideOffset[pair.w]*hairWeights.w;
+          vec3 strand = fitGuide(restPosition + offset);
+          float gap = _contact.w+dot(strand-restPosition,_contact.xyz);
+          return strand + _contact.xyz*max(0.,-gap);
+        }
+      #endif
       #if !BOB && !MAIN_ANCHOR
         uniform bool wearingHeadset;
       #endif
@@ -47,6 +86,11 @@ export function fibers(role: Person, lamps?: HairLights) {
       varying float edge;
       float rand(float i){return fract(sin(i*729.417)*4375.321);}
       void main(){
+        #ifdef HAIR_PARTICLES
+          vec3 strandPosition = guideCenter();
+        #else
+          vec3 strandPosition = position;
+        #endif
         float id=uv1.x*191.+float(gl_InstanceID);
         float t=uv.y;
         float seed=rand(id);
@@ -67,16 +111,16 @@ export function fibers(role: Person, lamps?: HairLights) {
         #if !BOB && !MAIN_ANCHOR
           // 首を振ると外にあった毛束もパッドの下へ滑る。静止時のマスクでは判定が遅れる。
           if (wearingHeadset) {
-            bool cup = position.x > 0.;
+            bool cup = strandPosition.x > 0.;
             vec2 pad = cup ? vec2(.1025,.0015) : vec2(.151,.015);
             vec2 size = cup ? vec2(.0362,.027) : vec2(.0138,.0195);
             float reach = cup ? 1.50 : 1.85;
-            float seal = 1. - smoothstep(reach - .38, reach, length((position.yz - pad) / size));
-            float band = smoothstep(.115, .130, position.y) * (1.-smoothstep(.017,.026,abs(position.z-.008)));
+            float seal = 1. - smoothstep(reach - .38, reach, length((strandPosition.yz - pad) / size));
+            float band = smoothstep(.115, .130, strandPosition.y) * (1.-smoothstep(.017,.026,abs(strandPosition.z-.008)));
             spread = mix(spread, min(spread,.00037), max(seal,band));
           }
         #endif
-        vec3 center=position+(cos(phi)*lateral+sin(phi)*radial)*spread;
+        vec3 center=strandPosition+(cos(phi)*lateral+sin(phi)*radial)*spread;
         // 中心線だけ止めても、そこから広がる細い毛が頬や耳に入る。
         float gap=_contact.w+dot(center-restPosition,_contact.xyz);
         center+=_contact.xyz*max(0.,-gap);
@@ -102,7 +146,7 @@ export function fibers(role: Person, lamps?: HairLights) {
           vec3 mm=1000.*restPosition-vec3(0.,95.,0.);
           float closeHair=1.-smoothstep(.0007,.0021,projected);
           float variation=closeHair*(rand(uv1.x*113.)-.5);
-          float fringe=smoothstep(.05,.09,position.z)*smoothstep(.071,.135,position.y);
+          float fringe=smoothstep(.05,.09,strandPosition.z)*smoothstep(.071,.135,strandPosition.y);
           float rootX=mm.x-17.;
           float sweep=mm.y+.88*abs(rootX)-.003*rootX*rootX-5.;
           // 頭を一周する位相を整数周期にして、後頭部の継ぎ目でもつなぐ。
@@ -125,7 +169,7 @@ export function fibers(role: Person, lamps?: HairLights) {
           // 頭皮が奥の毛を隠し始める位置で、分け目に沿って光沢が途切れる。
           vec3 outward=normalize(normalMatrix*(restPosition-vec3(0.,.108,.006)));
           float facing=dot(view,outward);
-          float upper=smoothstep(.032,.068,position.z)*smoothstep(.118,.166,position.y);
+          float upper=smoothstep(.032,.068,strandPosition.z)*smoothstep(.118,.166,strandPosition.y);
           coverage*=1.-.91*upper*(1.-smoothstep(-.32,.32,facing));
           // 額に沿う産毛は密集しても黒い輪郭線にならないよう、細い束だけ被覆を落とす。
           float down=(1.-smoothstep(.0003,.00045,uv1.y))*smoothstep(.06,.081,restPosition.z);
@@ -138,8 +182,8 @@ export function fibers(role: Person, lamps?: HairLights) {
           float part=fringe*(1.-smoothstep(6.,32.,abs(rootX)))*(1.-smoothstep(61.,74.,sweep+3.*bundle));
           coverage*=1.-part*(.31+.42*down);
           // 眉の付近まで同じ密度を保つと、こめかみをまたぐ板のように見える。
-          float margin=position.x-.70*(position.y-.155);
-          float wisps=smoothstep(-.026,.003,margin)*(1.-smoothstep(.121,.161,position.y));
+          float margin=strandPosition.x-.70*(strandPosition.y-.155);
+          float wisps=smoothstep(-.026,.003,margin)*(1.-smoothstep(.121,.161,strandPosition.y));
           coverage*=1.-fringe*wisps*smoothstep(.41,.83,t)*(.39+.42*seed);
           float soft=dot(along,normalize(view+vec3(.09,.42,.58)));
           float broad=.63*exp(-mu*mu*18.)+.23*exp(-soft*soft*6.)+.10;
@@ -159,29 +203,29 @@ export function fibers(role: Person, lamps?: HairLights) {
           float roll=.16*bodyWave+.08*(seed-.5);
           float wrap=dot(along,normalize(view+normalize(vec3(.36,-.55,.71))))+roll;
           float fill=dot(along,normalize(view+normalize(vec3(-.52,-.63,.63))))+roll;
-          float curl=(1.-smoothstep(.001,.057,position.y))*smoothstep(.063,.09,length(position.xz));
-          float temple=smoothstep(.025,.086,abs(position.x));
+          float curl=(1.-smoothstep(.001,.057,strandPosition.y))*smoothstep(.063,.09,length(strandPosition.xz));
+          float temple=smoothstep(.025,.086,abs(strandPosition.x));
           float around=smoothstep(.15,.78,dot(view,normalize(normalMatrix[2])));
           float widthFactor=1.+.39*bodyWave+.24*(seed-.5);
           float bounce=exp(-wrap*wrap*26.*widthFactor)+.84*exp(-fill*fill*43.*widthFactor);
           shine+=mix(.24,.68,temple)*curl*bounce*mix(.20,.76,around);
           shine*=1.06+(.51-.21*closeHair)*bundle+.19*variation;
-          float inner=(1.-smoothstep(.051,.083,abs(position.x)))*(1.-smoothstep(.025,.074,position.y));
+          float inner=(1.-smoothstep(.051,.083,abs(strandPosition.x)))*(1.-smoothstep(.025,.074,strandPosition.y));
           // 後頭部の内側に入るほど隣の毛の遮蔽が増える。光源側の表層には反射を残す。
-          float back=1.-smoothstep(-.05,.07,position.z);
-          float shade=(1.-smoothstep(.086,.164,position.y))*back;
-          float tip=smoothstep(.002,.055,position.y);
-          float buried=(1.-smoothstep(.058,.081,abs(position.x)))*(1.-smoothstep(.028,.061,position.z));
-          float ear=buried*(1.-smoothstep(.045,.101,position.y))*tip;
-          float transverse=smoothstep(.61,.92,abs(axis.x))*smoothstep(.044,.068,abs(position.x));
+          float back=1.-smoothstep(-.05,.07,strandPosition.z);
+          float shade=(1.-smoothstep(.086,.164,strandPosition.y))*back;
+          float tip=smoothstep(.002,.055,strandPosition.y);
+          float buried=(1.-smoothstep(.058,.081,abs(strandPosition.x)))*(1.-smoothstep(.028,.061,strandPosition.z));
+          float ear=buried*(1.-smoothstep(.045,.101,strandPosition.y))*tip;
+          float transverse=smoothstep(.61,.92,abs(axis.x))*smoothstep(.044,.068,abs(strandPosition.x));
           shine*=(1.-.93*max(ear,inner))*(1.-.32*shade)*(1.-.70*transverse);
           // 顎の前へ出る短い毛先は首の影を抜け、下からの光を拾う。
-          float jaw=smoothstep(.039,.064,position.z)*(1.-smoothstep(.014,.058,position.y));
+          float jaw=smoothstep(.039,.064,strandPosition.z)*(1.-smoothstep(.014,.058,strandPosition.y));
           shine+=.31*jaw*smoothstep(.08,.51,axis.z);
           // 突風で接線が急に曲がると、下側にも頭頂と同じ強さの反射が出る。
           // 毛先ほど反射の強い部分だけを圧縮する。
           float lower=1.-smoothstep(21.,62.,mm.y);
-          shine/=1.+lower*shine*(.89+.64*curl+1.8*temple*smoothstep(.086,.127,position.y));
+          shine/=1.+lower*shine*(.89+.64*curl+1.8*temple*smoothstep(.086,.127,strandPosition.y));
           // 動画では内巻きの折り返しと頭頂の細い束だけが白く光る。
           // 毛先全体の明るさを上げると襟足まで水平な光の帯が回る。
           float crest=smoothstep(46.,96.,mm.y)*exp(-mu*mu*74.);

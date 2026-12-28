@@ -253,7 +253,7 @@ class Lattice {
     shoulder: number,
     center: number,
     right?: Lattice,
-    hair?: { obstacle: HairContact; eyeY: number; cap: boolean; sideburns: boolean }
+    hair?: { obstacle: HairContact; eyeY: number; cap: boolean; sideburns: boolean; fibers?: THREE.ShaderMaterial }
   ) {
     const tucked = this.sleeves.length === 2;
     const particles = right ? this.points.concat(right.points) : this.points.concat(...this.sleeves.map(s => s.points));
@@ -353,6 +353,17 @@ class Lattice {
     if (simulated) geometry.getAttribute("position").array.set(position.array);
     geometry.computeBoundingSphere();
     if (geometry.boundingSphere) geometry.boundingSphere.radius += tucked ? 0.04 : 0.025;
+    const shader = paired && hair?.fibers;
+    if (shader) {
+      hair.obstacle.bindGuides(
+        shader,
+        geometry,
+        particles.map(point => point.offset),
+        indices,
+        weights
+      );
+      return;
+    }
     this.deform.push(() => {
       for (let i = 0, index = 0; i < rest.count; i += step, index += stride) {
         const p = i * 3;
@@ -673,6 +684,8 @@ export class NewsDynamics {
         eyeY,
         cap,
         sideburns: !female,
+        fibers:
+          !crew && mesh.name === "Fibers" && mesh.material instanceof THREE.ShaderMaterial ? mesh.material : undefined,
       });
     }
     for (const mesh of body.children) {

@@ -7,6 +7,7 @@ import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.j
 import { Octree } from "three/examples/jsm/math/Octree.js";
 import { expect, it } from "vitest";
 import { cycleSeconds, sampleAction, stride } from "../newsActions";
+import { fibers } from "../newsFibers";
 import { HairContact } from "../newsHairContact";
 import { blinkWeight, NewsHead } from "../newsHead";
 import { reelSeconds, sampleExpression } from "../../../../../tools/newsExpressions";
@@ -1724,6 +1725,43 @@ function headSurface(group: THREE.Group) {
   scalp.build();
   return scalp;
 }
+
+it("キャスターの髪では毛の両端に同じ変位を与え、首の回転で変わるのは格子の値だけ", async () => {
+  const [human, wardrobe, equipment] = await Promise.all([
+    asset("news-anchors"),
+    asset("news-wardrobe"),
+    asset("news-equipment"),
+  ]);
+  const hair = fibers("AnchorF");
+  const actor = new NewsAnchor({ human, wardrobe, equipment }, "sub", part =>
+    part.materialName === "Fibers" ? hair : shader()
+  );
+  const { position, hairWeights, hairIndices, uv } = mesh(actor.group, "Fibers").geometry.attributes;
+  const offsets = hair.uniforms.guideOffset.value as THREE.Vector3[];
+  expect(hair.defines.HAIR_PARTICLES).toBe(offsets.length);
+  expect(hairIndices.count).toBe(position.count);
+  expect(hairWeights.count).toBe(position.count);
+  let mismatch = 0;
+  for (let i = 0; i < position.count; i++) {
+    for (let j = 0; j < 4; j++) {
+      const index = i * 4 + j;
+      const other = (i ^ 1) * 4 + j;
+      const drift =
+        hairIndices.array[index] >= offsets.length ||
+        hairIndices.array[index] !== hairIndices.array[other] ||
+        hairWeights.array[index] !== hairWeights.array[other] ||
+        (uv.getY(i) === 0 && hairWeights.array[index] !== 0);
+      if (drift) mismatch++;
+    }
+  }
+  expect(mismatch).toBe(0);
+  const version = (position as THREE.BufferAttribute).version;
+  actor.update(1 / 30, sampleAction("turn", 1));
+  expect(offsets.some(v => v.lengthSq() > 0)).toBe(true);
+  expect((position as THREE.BufferAttribute).version).toBe(version);
+  actor.dispose();
+  hair.dispose();
+});
 
 it.each(cast)("%sの髪の全レイヤーで毛根が頭皮の三角形から0.10mm以内にある", async role => {
   const actor = await buildActor(role);
