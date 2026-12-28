@@ -609,6 +609,36 @@ it("杉浦の上腿のインナーは着衣時のみ隠れ、膝から靴下ま�
   actor.dispose();
 });
 
+it("ADが踏み込んで腰をひねるとき、ズボンが左右の腿に沿ってインナーの後ろまで回る", async () => {
+  const actor = await buildActor("AD");
+  const layer = mesh(actor.group, "BaseLayer") as THREE.SkinnedMesh;
+  const trousers = mesh(actor.group, "StaffPants") as THREE.SkinnedMesh;
+  const pelvis = actor.group.getObjectByName("Pelvis")!;
+  const { attributes, index, drawRange } = layer.geometry;
+  const visible = new Set(index!.array.subarray(0, drawRange.count));
+  const innerLeg = [...visible].some(i => Math.abs(attributes.uv1.getX(i)) === 2 && attributes.uv1.getY(i) < 0.19);
+  expect(innerLeg).toBe(false);
+  // 着衣中に省く内側の三角形も戻し、描画範囲とは独立に重なり順を検証する。
+  layer.geometry.setDrawRange(0, Infinity);
+  for (const cloth of [layer, trousers]) (cloth.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  for (const [frame, x, y] of [
+    [365, -0.056, -0.117],
+    [455, -0.04, -0.142],
+  ]) {
+    actor.update(1 / 30, sampleFrame(dance, frame).actors[2]);
+    actor.group.updateMatrixWorld(true);
+    const from = pelvis.localToWorld(new THREE.Vector3(x, y, -0.42));
+    const direction = new THREE.Vector3(0, 0, 1).transformDirection(pelvis.matrixWorld);
+    const ray = new THREE.Raycaster(from, direction);
+    const outside = ray.intersectObject(trousers, false)[0].distance;
+    const inside = ray.intersectObject(layer, false)[0].distance;
+    expect(inside - outside).toBeGreaterThan(0.005);
+    expect(inside - outside).toBeLessThan(0.047);
+  }
+  layer.geometry.setDrawRange(0, layer.userData.dressed);
+  actor.dispose();
+});
+
 it.each(cast)("keeps both sides of the %s hem over the clothed lap", async role => {
   const actor = await buildActor(role);
   const { group } = actor;

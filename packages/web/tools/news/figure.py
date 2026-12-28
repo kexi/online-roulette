@@ -659,12 +659,30 @@ def trouser_pattern(body, rest, garment, panel, binding, blend):
     buckle += 0.0016 * np.exp(-(((y - 0.396) / 0.053) ** 2)) * np.sin(141 * y + 2.6 * grain[:, 0])
     easing = 0.004 * np.exp(-(((y - 0.25) / 0.12) ** 2))
     base += direction * ((easing + pressed + buckle) * strength)[:, None]
-    if body.crew:
-        return base, panel, tags, cloth, air, None, None
-
     # The midpoint belongs to the same continuous hip blend as its neighbours.
     # Picking just one leg stretches individual edges when the legs cross.
     hips = refine(blend)
+    if body.crew:
+        # The crew member is cut standing. Keep the same pelvis/leg blend as
+        # his base layer, or a deep step can pull the cloth inside the seat.
+        # The cloth turns under the seat before running between the thighs.
+        # Carry the back seam to the midline without pressing the front fold
+        # into the moving leg when the two thighs twist in opposite directions.
+        gusset = np.exp(-((x / 0.038) ** 2) - (((y - 0.772) / 0.035) ** 2))
+        forward = np.clip((z - 0.010) / 0.057, 0, 1)
+        mid = 0.5 * (body.legs[1][0, 0] + body.legs[-1][0, 0])
+        press = np.exp(-((x / 0.051) ** 2) - (((y - 0.780) / 0.045) ** 2)) * forward
+        base[:, 0] += gusset * (1 - forward) * (mid - 0.005 + 1.12 * x - base[:, 0])
+        # The left thigh is forward of the right in this standing form.
+        # Spread the crease onto that side instead of pinching the fly.
+        turning = np.clip((x + 0.005) / 0.024, 0, 1)
+        base[:, 0] -= (0.006 + 0.010 * turning) * press * np.tanh(x / 0.020)
+        base[:, 1] += (0.009 + 0.011 * turning) * press - 0.006 * gusset
+        base[:, 2] += 0.005 * press - 0.009 * gusset
+        crease = np.exp(-(((x - 0.039) / 0.035) ** 2) - (((y - 0.819) / 0.028) ** 2)) * forward
+        base[:, 0] -= 0.0065 * crease
+        hips[y < 0.70] = 0
+        return base, panel, tags, cloth, air, hips, None
     for side in (-1, 1):
         # Extend the moving leg into the smoothing stencil. Otherwise fixed
         # vertices below the blend would pinch the cloth above each thigh.

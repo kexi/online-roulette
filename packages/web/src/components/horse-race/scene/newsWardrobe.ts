@@ -60,20 +60,20 @@ export function dressBody(files: CastAssets, person: Person, body: THREE.Group, 
       const alternate = person === "AnchorF" && ["Jacket", "Blouse"].includes(name);
       mesh.visible = !mesh.userData.underJacket && !alternate;
       if (mesh.name === "BaseLayer") {
-        // 両キャスターの腰から上腿は着衣時に常に隠れる。骨盤の曲げで布を
-        // 突き抜けるため、脇と同様に描画だけ省き、衝突判定と試着用に全て残す。
+        // 腰から上腿は着衣中の描画だけ省き、衝突判定と試着用に全て残す。
+        // AD は立位の型紙なので、椅子に座った二人より内股の範囲が短い。
         const geometry = mesh.geometry;
         const part = geometry.getAttribute("uv1");
         const rest = geometry.getAttribute("position");
         const waist = person === "AD" ? 0.88 : 0.55;
+        const thigh = person === "AD" ? 0.24 : 0.602;
         const indices = geometry.index!.array;
         const covered: number[] = [],
           exposed: number[] = [];
         for (let i = 0; i < indices.length; i += 3) {
           const triangle = [indices[i], indices[i + 1], indices[i + 2]];
           const underarm = triangle.some(j => Math.abs(part.getX(j)) < 2 && rest.getY(j) > waist);
-          const underBottoms =
-            person !== "AD" && triangle.every(j => Math.abs(part.getX(j)) !== 2 || part.getY(j) < 0.602);
+          const underBottoms = triangle.every(j => Math.abs(part.getX(j)) !== 2 || part.getY(j) < thigh);
           (underarm || underBottoms ? covered : exposed).push(...triangle);
         }
         geometry.setIndex(exposed.concat(covered));

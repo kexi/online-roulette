@@ -451,6 +451,7 @@ def outfit(body):
         lower.parts[mat][-1][0]["_CLOTH"] = weave
         if hips is not None:
             lower.parts[mat][-1][0]["_HIP"] = hips
+        if not body.crew:
             menswear.belt(body, lower)
     for leg in body.legs.values():
         shoe(body, lower, leg[-1, :3])
