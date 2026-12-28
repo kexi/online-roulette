@@ -611,9 +611,30 @@ def fit_figure(body):
         offset = unit(radius) * [0.053 if body.female else 0.059, 0.063]
         garment[near, 0] += bias * (offset[:, 0] - radius[:, 0])
         garment[near, 2] += bias * (offset[:, 1] - radius[:, 1])
-        cut = body.origin[1] + (0.13 if body.female else 0.102)
-        garment[near, 1] = np.maximum(garment[near, 1], cut + 0.005 + 0.054 * (garment[near, 2] - ankle[2]))
-        garment[hem, 1] = cut + 0.054 * (garment[hem, 2] - ankle[2])
+        # A level hem floats above the heel and collides with the instep.
+        # Ease the front over the laces and allow the back to hang lower.
+        def cuffs(ids):
+            u = unit(garment[ids][:, [0, 2]] - ankle[[0, 2]])
+            face, flank = u[:, 1], side * u[:, 0]
+            if body.crew:
+                drape = 0.096 + 0.0066 * face + 0.0105 * face**2
+            else:
+                drape = 0.092 + 0.0119 * face**2 + 0.0057 * face**3
+            return body.origin[1] + drape + 0.002 * flank * (1 - 1.5 * face)
+
+        cut = cuffs(near)
+        old = body.origin[1] + 0.102 + 0.054 * (garment[near, 2] - ankle[2])
+        garment[near, 1] += bias**2 * (cut - old)
+        garment[near, 1] = np.maximum(garment[near, 1], cut + 0.005)
+        garment[hem, 1] = cuffs(hem)
+        # Compression over the laces turns into a short, oblique fold.
+        direction = unit(radius)
+        rise = garment[near, 1] - cut - 0.011 * side * direction[:, 0]
+        fold = 0.005 * np.exp(-(((rise - 0.038) / 0.015) ** 2))
+        fold -= 0.002 * np.exp(-(((rise - 0.060) / 0.012) ** 2))
+        relief = fold * np.clip(1.25 * direction[:, 1], 0, 1)
+        garment[near, 0] += relief * direction[:, 0]
+        garment[near, 2] += relief * direction[:, 1]
     return trouser_pattern(body, rest, garment, panel, binding, blend)
 
 

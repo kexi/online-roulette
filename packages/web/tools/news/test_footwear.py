@@ -35,6 +35,10 @@ def test_reduced_shoes_keep_ground_contact_and_stitching(role, sole, upper, lace
     assert lower.parts[upper] and lower.parts["Welt"]
     assert len(lower.parts.get("Lace", [])) == laces
     assert min(part["POSITION"][:, 1].min() for part, _ in lower.parts[sole]) == pytest.approx(0)
+    # 靴底のつま先・かかとでゴムや革がV字の一点につぶれない。
+    bottom = lower.parts[sole][0][0]["POSITION"]
+    for end in [bottom[:, 2].min(), bottom[:, 2].max()]:
+        assert np.ptp(bottom[bottom[:, 2] == end, 1]) > 0.005
     total = 0
     for parts in lower.parts.values():
         for data, faces in parts:
@@ -42,3 +46,32 @@ def test_reduced_shoes_keep_ground_contact_and_stitching(role, sole, upper, lace
             assert np.isfinite(data["POSITION"]).all()
             np.testing.assert_allclose(np.linalg.norm(data["NORMAL"], axis=1), 1)
     assert total <= limit
+
+
+def test_pump_heel_block_is_inside_the_back_of_the_sole():
+    # 後ろから見てヒール付け根の角が靴底の外周にはみ出さない。
+    body = SimpleNamespace(origin=(0, 0, 0), female=True, crew=False)
+    lower = Mesh("Bottoms")
+    shoe(body, lower, np.array([0.1, 0.08, 0]))
+    sole = lower.parts["Outsole"][0][0]["POSITION"]
+    heel = lower.parts["Shoes"][0][0]["POSITION"]
+    stations = np.unique(sole[:, 2])
+    width = [np.max(np.abs(sole[sole[:, 2] == z, 0] - 0.1)) for z in stations]
+    assert heel[:, 2].min() > stations.min()
+    assert (np.abs(heel[:, 0] - 0.1) < np.interp(heel[:, 2], stations, width)).all()
+
+
+def test_cap_toe_shares_normals_across_the_centre_line():
+    body = SimpleNamespace(origin=(0, 0, 0), female=False, crew=False)
+    lower = Mesh("Bottoms")
+    shoe(body, lower, np.array([0.1, 0.08, 0]))
+    upper = lower.parts["Shoes"][0][0]
+    points = upper["POSITION"]
+    land = (points[:, 2] > 0.15) & (points[:, 1] > 0.034)
+    # 面が同じ位置を覆っていても、左右の法線が違えば反射光で継ぎ目が割れる。
+    _, group, counts = np.unique(points[land].round(8), axis=0, return_inverse=True, return_counts=True)
+    shared = np.flatnonzero(counts == 2)
+    assert len(shared) > 3
+    for index in shared:
+        left, right = upper["NORMAL"][land][group.ravel() == index]
+        np.testing.assert_allclose(left, right, atol=1e-8)

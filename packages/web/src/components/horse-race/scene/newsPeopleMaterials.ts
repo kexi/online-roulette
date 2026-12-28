@@ -1125,7 +1125,23 @@ export function personMaterial(
       bump: 0.00015,
     });
   }
-  if (name === "Rubber") return new THREE.MeshStandardMaterial({ color, roughness: 0.86 });
+  if (name === "Rubber")
+    return addDetail(new THREE.MeshStandardMaterial({ color, roughness: 0.86 }), {
+      texture: detail.wool,
+      period: 0.028,
+      space: "object",
+      color: /* glsl */ `
+        vec3 sole = vDetailPos*.028;
+        float arc = 1.-smoothstep(.008,.015,sole.y);
+        float tread = .5+.5*cos(sole.z*706.+120.*abs(sole.x));
+        float grip = 1.-smoothstep(.002,.008,fwidth(sole.z));
+        float groove = 1.-smoothstep(.0004,.0012,abs(sole.y-.0054));
+        diffuseColor.rgb *= .88+.24*(detail.r-.5)-arc*(.29+.104*grip*tread)-.26*groove;
+        detail.a += .19*groove - .22*arc*tread*grip;`,
+      bump: 0.00024,
+    });
+  const binding = role === "AD" && name === "Welt";
+  if (binding) return new THREE.MeshStandardMaterial({ color: "#47494d", roughness: 0.78 });
   if (name === "Sneakers")
     return addDetail(new THREE.MeshPhysicalMaterial({ color, roughness: 0.78, sheen: 0.28, sheenColor: color }), {
       texture: detail.wool,
@@ -1138,8 +1154,8 @@ export function personMaterial(
     return addDetail(
       new THREE.MeshPhysicalMaterial({
         color: role === "AnchorF" ? "#b99786" : color,
-        roughness: role === "AnchorF" ? 0.4 : 0.39,
-        clearcoat: role === "AnchorF" ? 0.435 : 0.26,
+        roughness: role === "AnchorF" ? 0.41 : 0.415,
+        clearcoat: role === "AnchorF" ? 0.39 : 0.22,
         clearcoatRoughness: role === "AnchorF" ? 0.287 : 0.31,
         side: THREE.DoubleSide,
       }),
@@ -1154,10 +1170,20 @@ export function personMaterial(
           vec3 leather = vDetailPos*.022;
           float back = 1.-smoothstep(.352,.418,leather.z);
           float shine = 1.-abs(dot(normalize(vNormal),normalize(vViewPosition)));
+          float lift = back*(1.-smoothstep(.0031,.00365,leather.y));
           diffuseColor.rgb *= .849+.247*smoothstep(.017,.072,leather.y)+.353*back+.157*shine;
+          diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.071,.046,.034),lift);
         `
-            : undefined,
-        roughness: "roughnessFactor+=.14*(detail.g-.5);",
+            : `
+          vec3 leather = vDetailPos*.022;
+          float vamp = smoothstep(.458,.50,leather.z)*(1.-smoothstep(.515,.54,leather.z));
+          float cap = smoothstep(.537,.546,leather.z);
+          float grain = .3*detail.g+.7*detail.b-.48;
+          diffuseColor.rgb *= .89+.32*grain+.19*cap+.11*vamp;`,
+        roughness:
+          role === "AnchorF"
+            ? "roughnessFactor += .14*(detail.g-.5);"
+            : "roughnessFactor += .21*(detail.g-.5)+.07*vamp-.083*cap;",
       }
     );
   }
@@ -1194,6 +1220,14 @@ export function personMaterial(
         bump: 0.00013,
       }
     );
+  const edging = role === "AnchorM" && (name === "Welt" || name === "Outsole");
+  if (edging)
+    return new THREE.MeshPhysicalMaterial({
+      color: name === "Welt" ? "#221c19" : "#17161a",
+      roughness: name === "Welt" ? 0.56 : 0.78,
+      specularIntensity: name === "Welt" ? 0.41 : 0.25,
+      side: THREE.DoubleSide,
+    });
   if (name === "Welt" || name === "Lace" || name === "Outsole")
     return new THREE.MeshStandardMaterial({
       color: role === "AnchorF" ? (name === "Welt" ? "#b7927d" : "#725042") : color,
