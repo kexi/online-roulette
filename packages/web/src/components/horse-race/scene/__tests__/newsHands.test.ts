@@ -461,6 +461,41 @@ it("女性が膝に手を置いて座るときも、スカートの左右端は�
   }
 });
 
+it("着席しても裾の折り返しは表側へ出ず、前と両脇に厚みがある", () => {
+  const actor = cast.actors[1];
+  skinAt(actor, sampleAction("sit", 2.74));
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const { uv, _cloth: seam } = skirt.geometry.attributes;
+  const columns = new Map<number, number[]>();
+  for (let i = 0; i < uv.count; ++i) {
+    const u = uv.getX(i) - Math.round(uv.getX(i));
+    const side = Math.abs(u) < 0.36;
+    if (!side) continue;
+    const ids = columns.get(u) ?? [];
+    ids.push(i);
+    columns.set(u, ids);
+  }
+  const samples = [...columns.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, ids]) =>
+      ids
+        .sort((a, b) => seam.getW(a) - seam.getW(b))
+        .slice(0, 4)
+        .map(i => skirt.getVertexPosition(i, new Vector3()))
+    );
+  expect(samples.length).toBeGreaterThan(48);
+  for (let j = 1; j + 1 < samples.length; ++j) {
+    const [inside, fold, edge, top] = samples[j];
+    const across = samples[j + 1][2].clone().sub(samples[j - 1][2]);
+    const outward = edge.clone().sub(top).cross(across).normalize();
+    for (const point of [inside, fold]) {
+      const thickness = edge.clone().sub(point).dot(outward);
+      expect(thickness).toBeGreaterThan(0.0014);
+      expect(thickness).toBeLessThan(0.0022);
+    }
+  }
+});
+
 it("カンペの両端は指腹の接する面に残り、束の上で中央と下端がたわむ", () => {
   for (const actor of cast.actors) {
     skinAt(actor, sampleAction("cue", 1.3));
