@@ -24,15 +24,19 @@ class ContactSurface {
     this.radius.fill(0);
     this.weight.fill(0);
   }
-  add(x: number, y: number, z: number) {
+  add(x: number, y: number, z: number, loose: boolean) {
     const v = (y + 0.126) / step;
     const u = (Math.atan2(x, z) / (Math.PI * 2) + 1) * cols;
     const r = Math.hypot(x, z);
     const valid = v >= 1 && v < rows - 1 && r > 0.06 && r < 0.26 && z < 0.144;
     if (!valid) return;
+    // ベルト下には折り返した布が重なる。半径の単純平均では奥の面に
+    // 引かれるので、ポロシャツの下だけ手前の面ほど重くする。
+    const fold = loose ? smoothstep(z, -0.046, 0.005) * (1 - smoothstep(y, 0.002, 0.05)) : 0;
+    const bias = fold ? Math.exp(96 * fold * (r - 0.11)) : 1;
     for (let j = Math.round(v) - 1; j <= Math.round(v) + 1; j++) {
       for (let i = Math.round(u) - 1; i <= Math.round(u) + 1; i++) {
-        const w = Math.max(0, 1 - ((i - u) ** 2 + (j - v) ** 2) * 0.44);
+        const w = bias * Math.max(0, 1 - ((i - u) ** 2 + (j - v) ** 2) * 0.44);
         const k = j * cols + (i % cols);
         this.radius[k] += w * r;
         this.weight[k] += w;
@@ -77,6 +81,7 @@ class Layer {
     const belted = this.mesh.name === "Skirt";
     const tucked = this.mesh.name === "Shirt";
     const tailored = this.mesh.name === "SuitM";
+    const polo = this.mesh.name === "StaffShirt";
     const a = new Vector3(),
       b = new Vector3(),
       p = new Vector3(),
@@ -100,7 +105,11 @@ class Layer {
       // 立位と小さな歩幅では膝が下がり、前裾の下にも大腿の立体が残る。
       // 座位でこの帯を越えたら、太ももの接平面への投影で回り込みを解く。
       const quarter = tailored ? smoothstep(z, 0.025, 0.072) * (1 - smoothstep(y, 0.006, 0.056)) : 0;
-      const gain = Math.max(flank, quarter);
+      // ポロシャツの脇はベルトの下まで続き、深い踏み込みで腰の横から前へ出る腿に当たる。
+      const sideHem = polo
+        ? smoothstep(Math.abs(x), 0.018, 0.061) * (1 - smoothstep(z, 0.137, 0.172)) * (1 - smoothstep(y, 0.006, 0.055))
+        : 0;
+      const gain = Math.max(flank, quarter, sideHem);
       const r = Math.hypot(x, z);
       if (inner.length && gain > 0 && r > 0.073) {
         const u = (Math.atan2(x, z) / (2 * Math.PI) + 1) * cols;
@@ -109,9 +118,9 @@ class Layer {
         // ズボンへ入れたシャツの裾は腰の内側で下地に接触する。
         const layers = tucked && y < 0.07 ? 1 : inner.length;
         for (let j = 0; j < layers; j++) reach = Math.max(reach, inner[j].at(u, v));
-        const clearance = outer ? 0.005 * (1 + quarter) : 0.002;
+        const clearance = outer ? 0.005 * (1 + quarter + 0.24 * sideHem) : 0.002;
         const overlap = reach + clearance - r;
-        const push = Math.min(0.041, Math.max(0, overlap)) * gain;
+        const push = Math.min(polo ? 0.054 : 0.041, Math.max(0, overlap)) * gain;
         if (push > 0) {
           n.set(x / r, 0, z / r);
           a.addScaledVector(n, push);
@@ -123,7 +132,7 @@ class Layer {
           position.setXYZ(i, p.x, p.y, p.z);
         }
       }
-      if (!outer) this.bounds.add(a.x, a.y, a.z);
+      if (!outer) this.bounds.add(a.x, a.y, a.z, this.mesh.name === "StaffPants");
     }
     if (inner.length) {
       position.needsUpdate = true;

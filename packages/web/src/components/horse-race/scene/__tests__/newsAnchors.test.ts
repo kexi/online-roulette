@@ -654,6 +654,33 @@ it("ADが踏み込んで腰をひねるとき、ズボンが左右の腿に沿�
   actor.dispose();
 });
 
+it("ADの深い踏み込みで、ベルト下のポロシャツがズボンの脇から前まで覆う", async () => {
+  const actor = await buildActor("AD");
+  const pelvis = actor.group.getObjectByName("Pelvis")!;
+  const shirt = mesh(actor.group, "StaffShirt"),
+    pants = mesh(actor.group, "StaffPants");
+  for (const cloth of [shirt, pants]) (cloth.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  for (const [frame, angle, y] of [
+    [189, 61, -0.039],
+    [364, 74, -0.027],
+    [379, 42, -0.03],
+  ]) {
+    actor.update(1 / 30, sampleFrame(dance, frame).actors[2]);
+    actor.group.updateMatrixWorld(true);
+    const theta = THREE.MathUtils.degToRad(angle);
+    const outward = new THREE.Vector3(Math.sin(theta), 0, Math.cos(theta));
+    const point = new THREE.Vector3(0, y, 0.026).addScaledVector(outward, 0.32);
+    const ray = new THREE.Raycaster(
+      pelvis.localToWorld(point),
+      outward.negate().transformDirection(pelvis.matrixWorld)
+    );
+    const gap = ray.intersectObject(pants, false)[0].distance - ray.intersectObject(shirt, false)[0].distance;
+    expect(gap).toBeGreaterThan(0.002);
+    expect(gap).toBeLessThan(0.024);
+  }
+  actor.dispose();
+});
+
 it.each(cast)("keeps both sides of the %s hem over the clothed lap", async role => {
   const actor = await buildActor(role);
   const { group } = actor;

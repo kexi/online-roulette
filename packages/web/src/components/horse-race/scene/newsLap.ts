@@ -120,7 +120,7 @@ export class LapContact {
       if (!layer) continue;
       const { position, restPosition: rest, skinWeight, _cloth: cut } = mesh.geometry.attributes;
       // スラックスの上腿には生地のゆとりとプレス線の高さが加わる。
-      const gap = split ? 0.0195 : jacket ? 0.013 : crew ? 0.006 : 0;
+      const gap = split ? 0.0195 : jacket ? 0.013 : crew ? 0.0075 : 0;
       const samples = [];
       const p = new Vector3();
       for (let i = 0; i < rest.count; i++) {
