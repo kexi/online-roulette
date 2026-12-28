@@ -74,6 +74,7 @@ import { panBroadcast, primeBroadcast, zoomBroadcast } from "./broadcastTracking
 import { cutAt, frameBroadcast, planBroadcast, type BroadcastCut, type RaceShot } from "../../../utils/raceCamera";
 import { liveRaceStep, MAX_POST_FINISH_SECONDS, replayStartTime } from "../../../utils/raceTiming";
 import { planNewsEnding } from "./newsEnding";
+import { fetchModel } from "./models";
 import type { NewsStudio, StudioRoom } from "./newsStudio";
 import type { NewsScreens, NewsWallInfo } from "./newsScreens";
 import { loadPaddockModels, Paddock, PADDOCK_CENTER, type PaddockBoardLabels, type PaddockEntry } from "./paddock";
@@ -1170,7 +1171,7 @@ export class RaceScene {
       this.environment.vision.copyBroadcast(this.renderer, this.finishWarmTarget);
       // Three uploads the geometry on first draw. Keep that out of the recording.
       // Drawing a half-made studio would link all the rest of its shaders while
-      // the screen is black. prepareNext() completes it during the race.
+      // the screen is black. The first race defers assembly until the finish.
       if (this.studio?.isReady) {
         this.renderer.setRenderTarget(this.finishWarmTarget);
         this.renderer.render(this.studio.scene, this.studio.camera);
@@ -1407,6 +1408,7 @@ export class RaceScene {
   /** 出走操作までニュース専用の素材は要求しない。遅れて届いた一式は次のレースでも使う。 */
   prepareNews(): Promise<NewsStudio | null> {
     this.studioLoading ??= this.loadNews().catch(error => {
+      if (this.disposed) return null;
       console.warn("Failed to load news studio", error);
       // 次のレースでもう一度読み込めるようにする
       this.studioLoading = null;
@@ -1415,11 +1417,32 @@ export class RaceScene {
     return this.studioLoading;
   }
 
+  private async fetchNewsModel(file: string) {
+    const unpack = await fetchModel(file);
+    if (this.disposed) throw new Error("Scene disposed while fetching " + file);
+    // ここで展開すると騎乗やレースの中継を止める。各ファイルを一歩ずつ処理する。
+    return new Promise<Awaited<ReturnType<typeof unpack>>>((resolve, reject) => {
+      this.newsroom.add(file, () => {
+        try {
+          resolve(unpack());
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
+  }
+
+  private prepareNewsStep() {
+    const afterFinish = this.winnerCrossed || this.news;
+    if (!afterFinish) return;
+    if (!this.studio?.shaders.step()) this.newsroom.step();
+  }
+
   private async loadNews() {
     const { NewsStudio, StudioRoom, createNewsScreens, loadNewsModels } = await import("./newsStudio");
     // 画面を閉じた後に読み込むと、スタジオの 3D テクスチャの中身を片付ける機会がもうない
     if (this.disposed) return null;
-    const models = await loadNewsModels();
+    const models = await loadNewsModels(file => this.fetchNewsModel(file));
     if (this.disposed) return null;
     this.studioRoom ??= new StudioRoom(this.renderer, this.finishWarmTarget);
     while (!this.disposed && !this.studioRoom.isReady) await pause(20);
@@ -2007,7 +2030,7 @@ export class RaceScene {
       if (this.shaders.isLinked) this.field.step();
     } else if (!this.quality.isDeciding && !this.shaders.step()) {
       if (!this.backstage.isEmpty) this.backstage.step();
-      else if (!this.studio?.shaders.step()) this.newsroom.step();
+      else this.prepareNewsStep();
     }
     this.wasHeldUp =
       performance.now() - from > NOTICEABLE_MS || this.shaders.isInTheWay || !!this.studio?.shaders.isInTheWay;

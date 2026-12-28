@@ -1,6 +1,14 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { loadNewsModels } from "../newsStudio";
 import { RaceScene } from "../RaceScene";
+import { StepQueue } from "../stepQueue";
+import { fetchModel } from "../models";
+import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+
+vi.mock("../models", async importOriginal => ({
+  ...(await importOriginal<typeof import("../models")>()),
+  fetchModel: vi.fn(),
+}));
 
 vi.mock("../newsEnding", () => ({ planNewsEnding: () => () => undefined }));
 vi.mock("../newsStudio", () => ({ NewsStudio: vi.fn(), StudioRoom: vi.fn(), loadNewsModels: vi.fn() }));
@@ -87,4 +95,26 @@ it("画面を閉じた後の到着やタイムアウトで画面を操作しな�
   await vi.advanceTimersByTimeAsync(5000);
   expect(onEnd).not.toHaveBeenCalled();
   expect(studio.setInfo).not.toHaveBeenCalled();
+});
+
+it("出走時は取得だけを始め、入線後は一度に一つずつ展開する", async () => {
+  const scene = Object.assign(Object.create(RaceScene.prototype), {
+    newsroom: new StepQueue(),
+    winnerCrossed: false,
+    news: null,
+  });
+  const unpack = vi.fn(async () => ({}) as GLTF);
+  vi.mocked(fetchModel).mockResolvedValue(unpack);
+  const anchors = scene.fetchNewsModel("news-anchors.glb");
+  const studio = scene.fetchNewsModel("news-studio.glb");
+  expect(fetchModel).toHaveBeenCalledTimes(2);
+  await Promise.resolve();
+  scene.prepareNewsStep();
+  expect(unpack).not.toHaveBeenCalled();
+  scene.winnerCrossed = true;
+  scene.prepareNewsStep();
+  expect(unpack).toHaveBeenCalledOnce();
+  scene.prepareNewsStep();
+  await Promise.all([anchors, studio]);
+  expect(unpack).toHaveBeenCalledTimes(2);
 });

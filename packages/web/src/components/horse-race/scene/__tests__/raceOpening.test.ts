@@ -280,7 +280,7 @@ it("画質を見極めている間は、計測を乱さないよう用意を休�
   expect(race["backstage"].isEmpty).toBe(true);
 });
 
-it("騎乗合図の間は残りのコースを急いで組み、済んだらニュースのスタジオの用意を続ける", () => {
+it("騎乗合図の間は残りのコースを急いで組み、入線するまでスタジオの組み立てを待つ", () => {
   const { race, news, quality, shaders } = rehearsal();
   // 出走は、画質の見極めより急ぐ
   Object.assign(race, { mounting: true });
@@ -290,6 +290,9 @@ it("騎乗合図の間は残りのコースを急いで組み、済んだらニ�
   expect(shaders.finish).toHaveBeenCalled();
   expect(news).not.toHaveBeenCalled();
   quality.isDeciding = false;
+  race["prepareNext"]();
+  expect(news).not.toHaveBeenCalled();
+  Object.assign(race, { winnerCrossed: true });
   race["prepareNext"]();
   expect(news).toHaveBeenCalledTimes(1);
 });

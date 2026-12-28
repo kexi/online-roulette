@@ -71,14 +71,14 @@ const loadPortrait = async (name: string): Promise<PortraitImages> => {
   return { skin, views };
 };
 
-export const loadNewsModels = async (): Promise<NewsModels> => {
+export const loadNewsModels = async (read = loadModel): Promise<NewsModels> => {
   orderVolumes(NEWS_VOLUMES);
   const [studio, anchors, wardrobe, equipment, crew, wall, skyline, main, sub, wool] = await Promise.all([
-    loadModel("news-studio.glb"),
-    loadModel("news-anchors.glb"),
-    loadModel("news-wardrobe.glb"),
-    loadModel("news-equipment.glb"),
-    Promise.all([loadModel("news-ad.glb"), loadPortrait("ad")])
+    read("news-studio.glb"),
+    read("news-anchors.glb"),
+    read("news-wardrobe.glb"),
+    read("news-equipment.glb"),
+    Promise.all([read("news-ad.glb"), loadPortrait("ad")])
       .then(([model, images]) => ({ model, images }))
       .catch(error => {
         console.warn("Failed to load news crew", error);
