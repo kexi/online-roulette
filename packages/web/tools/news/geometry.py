@@ -88,6 +88,39 @@ def normals(v, f):
     return n
 
 
+def split_patch(faces, active):
+    """Split edges between active vertices, preserving all original indices."""
+    # An edge predicate based on both endpoints allows only 0, 1 or 3
+    # cuts per triangle. Reuse the same midpoint on both sides of each cut.
+    pairs = np.stack((faces, np.roll(faces, -1, axis=1)), axis=2)
+    split = active[pairs].all(2)
+    edges, labels = np.unique(np.sort(pairs[split], axis=1), axis=0, return_inverse=True)
+    mid = np.full_like(faces, -1)
+    mid[split] = labels.ravel() + len(active)
+    outside = ~split.any(1)
+    inside = split.all(1)
+    border = ~outside & ~inside
+    i, j = np.nonzero(split & border[:, None])
+    a, b, c = (faces[i, (j + k) % 3] for k in range(3))
+    m = mid[i, j]
+    rim = np.vstack([np.c_[a, m, c], np.c_[m, b, c]])
+    a, b, c = faces[inside].T
+    p, q, r = mid[inside].T
+    patch = np.vstack([np.c_[a, p, r], np.c_[b, q, p], np.c_[c, r, q], np.c_[p, q, r]])
+    return np.vstack([faces[outside], rim, patch]), edges
+
+
+def cubic_midpoints(points, edges, shading, tension=1.0):
+    """Evaluate cubic Hermite arcs with tangents projected onto the endpoint planes."""
+    a, b = edges.T
+    delta = points[b] - points[a]
+
+    def offset(n):
+        return (delta * n).sum(1)[:, None] * n
+
+    return points[edges].mean(1) + (offset(shading[b]) - offset(shading[a])) * (tension / 8)
+
+
 def rings(path, radii, count, depth=1.0):
     path = np.asarray(path)
     tangent = unit(np.gradient(path, axis=0))
