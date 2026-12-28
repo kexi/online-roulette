@@ -80,6 +80,16 @@ const skinLight = /* glsl */ `
     (vec3(0.83, 0.42, 0.26) * wrap + vec3(0.24, 0.045, 0.02) * forward * saturate(-cosine));
 `;
 
+const faceLight =
+  skinLight +
+  /* glsl */ `
+  // 薄い耳輪は逆光を赤く透かす。外耳道の奥には透過光を入れない。
+  float cartilage = saturate(-vAnatomy.x)*(1.-saturate(vAnatomy.y));
+  float transmit = cartilage*smoothstep(.04,.86,-cosine);
+  reflected.directDiffuse += light.color*surface.diffuseColor*RECIPROCAL_PI *
+    vec3(.157,.044,.028)*transmit;
+`;
+
 const hairLight = /* glsl */ `
   vec3 h = normalize(light.direction + v);
   float along = dot(surface.anisotropyB, h) + 0.13;
@@ -200,7 +210,9 @@ const faceColor = /* glsl */ `
   photo *= 1.-lashInk;
   low *= 1.-lashInk;
   float lip = saturate(vAnatomy.x);
-  float inside = max(0.,vAnatomy.y-.04*lip);
+  float earTissue = saturate(-vAnatomy.x*4.);
+  float inside = max(0.,vAnatomy.y-.04*lip)*(1.-earTissue);
+  float earCanal = earTissue*saturate(vAnatomy.y);
   float cavity = saturate(-vAnatomy.y-.04*lip);
   float front = smoothstep(28., 78., p.z) * smoothstep(-121., -94., p.y)
     * (1. - smoothstep(58., 84., p.y)) * (1. - smoothstep(51., 73., abs(p.x)));
@@ -277,6 +289,9 @@ const faceColor = /* glsl */ `
   float flush = (detail.g-.5)*(1.-front);
   albedo *= 1.+flush*vec3(.14,.45,.54);
   albedo *= 1.-.12*ear*smoothstep(.15,.58,detail.a);
+  // 入口のすぐ手前は耳珠が遮る。口腔と同じ一色にすると横から黒く抜ける。
+  albedo *= 1.-vec3(.81,.933,.958)*earCanal;
+  albedo *= 1.-vec3(.016,.041,.032)*earTissue;
   float cheek = exp(-dot((abs(p.xy)-vec2(42.,26.))/24.,(abs(p.xy)-vec2(42.,26.))/24.));
   albedo *= vec3(.92,.907,.90) + (cheek + ear) * vec3(.04,-.025,-.02);
   albedo *= 1. - .20*smoothstep(88.,143.,-p.y) - .27*smoothstep(39.,72.,p.y) - .16*temple;
@@ -352,7 +367,7 @@ const faceColor = /* glsl */ `
   vec3 dermis = texture(uDetail, vDetailPos*.39+vec3(.37,.08,.82)).rgb;
   float footprint = max(length(dFdx(p)),length(dFdy(p)));
   float poreVisibility = 1.-smoothstep(.31,.85,footprint);
-  float surfaceMask = sub*(1.-ear)*(1.-inside)*(1.-cavity);
+  float surfaceMask = (sub*(1.-ear)+.56*ear)*(1.-inside)*(1.-cavity);
   // Gの深い毛穴だけでは平らな部分が広く残る。肌理を別の周期で重ねて艶を散らす。
   vec3 skinGrain = texture(uDetail, vDetailPos.yzx*8.73+.81*dermis).rgb;
   float skinDetail = poreVisibility*surfaceMask*(1.-lip);
@@ -1273,8 +1288,9 @@ export function personMaterial(
       ? "roughnessFactor += 0.16 * (detail.b - 0.5) + .14*smoothstep(78.,111.,p.y) + closeHair*.092;"
       : `float tZone = (1.-smoothstep(8., 28., abs(p.x))) * front;
          float skinSheen = .73*relief+.063*pore-.044*lipLine+.42*surfaceMask*(dermis.b-.49);
+         float pinnaMatte = ear*(.043+.129*smoothstep(0.,.26,earCanal));
          float lipGloss = lip*(.12-.019*sub)+.084*wet;
-         roughnessFactor = clamp(roughnessFactor + (.24+.68*sub)*(detail.b-.5) - lipGloss - .08*tZone - fine*.48 + skinSheen-localSheen, .32-.031*wet,.76);`,
+         roughnessFactor = clamp(roughnessFactor + (.24+.68*sub)*(detail.b-.5) - lipGloss - .08*tZone - fine*.48 + skinSheen-localSheen+pinnaMatte, .32-.031*wet,.76);`,
     bump: hair ? 0.0001 : role === "AnchorF" ? 0.0002 : 0.0003,
   });
   if (face) {
@@ -1282,6 +1298,14 @@ export function personMaterial(
     const applyDetail = material.onBeforeCompile;
     material.onBeforeCompile = (shader, renderer) => {
       applyDetail.call(material, shader, renderer);
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <lights_fragment_end>",
+        `#include <lights_fragment_end>
+         float inEar = earTissue*smoothstep(.006,.183,earCanal);
+         reflectedLight.directSpecular *= 1.-.88*inEar;
+         reflectedLight.indirectSpecular *= 1.-.77*inEar;
+         reflectedLight.directDiffuse *= 1.-vec3(.12,.237,.36)*inEar;`
+      );
       shader.vertexShader =
         "varying vec2 vAnatomy, vLid; varying float vJaw;\n" +
         shader.vertexShader.replace("#include <uv_vertex>", "#include <uv_vertex>\nvAnatomy = uv1;").replace(
@@ -1399,7 +1423,7 @@ export function personMaterial(
            float aperture = smoothstep(.07,.5,cavity)*smoothstep(89.,101.,p.z);
            reflectedLight.directSpecular *= (1.-.89*grazingNose)*(1.-.93*aperture);
            reflectedLight.indirectSpecular *= (1.-.69*grazingNose)*(1.-.87*aperture);
-           reflectedLight.indirectSpecular *= (1.-blocked);
+           reflectedLight.indirectSpecular *= 1.-blocked;
            reflectedLight.directDiffuse *= 1.-.42*blocked*smoothstep(64.,104.,-p.y);`
           );
         // 極小の三角形に出た鏡面反射がブルームの縮小バッファで顔全体に
@@ -1415,7 +1439,7 @@ export function personMaterial(
     }
     return directLight(
       material,
-      skinLight +
+      faceLight +
         `
       float bounce = .199 * (1.-saturate(cosine)) * smoothstep(-.75,.14,cosine);
       // 明暗の境目では赤色光が表皮の下をより深く回り込む。正面光の露出は変えない。
@@ -1446,5 +1470,5 @@ export function personMaterial(
     `
     );
   }
-  return directLight(material, hair ? hairLight : skinLight);
+  return directLight(material, hair ? hairLight : faceLight);
 }

@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 import numpy as np
+from auricle import fit_ears
 from geometry import Mesh, cubic_midpoints, normals, split_patch, unit
 from mouth import fit_mouth
 from scipy.interpolate import PchipInterpolator
@@ -591,7 +592,10 @@ def add_head_surface(mesh, vertices, faces, mat, uv, mask, shapes, active):
         # dimples when the original edges rotate away from the viewer.
         target = curves(vertices + delta) - centre if np.any(delta[active]) else np.zeros_like(centre)
         targets[name] = np.vstack([delta, target])
-    mesh.add(np.vstack([vertices, centre]), surface, mat, average(uv), average(mask), targets)
+    fitted, anatomy = np.vstack([vertices, centre]), average(mask)
+    if mat == "Face":
+        fit_ears(fitted, surface, anatomy)
+    mesh.add(fitted, surface, mat, average(uv), anatomy, targets)
 
 
 def build_head(role, joint, eye_y, neck_radius):
@@ -860,7 +864,7 @@ def build_head(role, joint, eye_y, neck_radius):
     mouth = lip.copy()
     mouth[faces[lip[faces].any(1)]] = True
     enamel = (groups["teeth"] > 0) & (np.abs(x) < 0.020) & (np.abs(mask[:, 1]) < 0.63)
-    refinement = {"Face": mouth, "Teeth": enamel}
+    refinement = {"Face": mouth | (groups["ears"] > 0), "Teeth": enamel}
     for index, mat in enumerate(("Face", "Cornea", "MouthInner", "Teeth")):
         active = refinement.get(mat, np.zeros(len(vertices), dtype=bool))
         add_head_surface(mesh, vertices, faces[labels == index], mat, uv, mask, shapes, active)
