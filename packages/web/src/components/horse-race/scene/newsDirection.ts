@@ -19,7 +19,8 @@ export function directSegment(segment: NewsSegment, caption?: string) {
     const speaking = role === speaker && (!closing || t < greetingSeconds);
     const comment = id === "comment";
     const introduction = id === "headline" && speaker === "main";
-    const atCamera = segment.shot !== "blooper" && segment.shot !== "wall";
+    const preview = id === "headline" && !speaker && !segment.script;
+    const atCamera = !preview && segment.shot !== "blooper" && segment.shot !== "wall";
     const bow = closing ? smoothstep(t, greetingSeconds, greetingSeconds + 0.47) * (1 - smoothstep(t, 4.08, 4.67)) : 0;
     const listener = comment && !main;
     // 目が先に相手に移り、肩は首より遅れて動く。挨拶を映す直前に正面を向き直る。

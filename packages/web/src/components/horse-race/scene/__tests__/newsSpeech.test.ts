@@ -64,6 +64,11 @@ it("一言コメントでは視線が肩より先に移ってからサブがう�
   expect(Math.abs(at("sub", 3.199, camera).gazeYaw)).toBeLessThan(0.01);
 });
 
+it("無言の形状確認では、検査用の正面視線をスタジオのレンズへ向けない", () => {
+  const inspection = directSegment({ ...closing, id: "headline", shot: "twoShot", speaker: null, script: null });
+  expect(inspection("sub", 0.43, new Vector3()).camera).toBeNull();
+});
+
 it("ダンスの抽選によって挨拶の口形が引き伸ばされず、お辞儀中は発話を止める", () => {
   const camera = new Vector3();
   const caption = "以上、競馬のニュースでした。";
