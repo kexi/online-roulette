@@ -1,5 +1,6 @@
 import { neutral, type NewsPose } from "./newsActions";
 import { NewsSkeleton } from "./newsSkeleton";
+import { ClothClock } from "./newsClothClock";
 import { NewsDynamics } from "./newsDynamics";
 import { bindRadioContact, bindStrapShadow } from "./newsEquipment";
 import { NewsTissue } from "./newsTissue";
@@ -15,6 +16,7 @@ export class NewsCrew {
   readonly group = new THREE.Group();
   private readonly head: NewsHead;
   private readonly dynamics: NewsDynamics;
+  private readonly clothClock = new ClothClock(false);
   private readonly tissue: NewsTissue;
   private readonly rig: NewsSkeleton;
   private readonly card: NewsCueCard;
@@ -43,6 +45,7 @@ export class NewsCrew {
   }
 
   resume() {
+    this.clothClock.reset();
     this.dynamics.resume();
     this.tissue.resume();
   }
@@ -64,9 +67,13 @@ export class NewsCrew {
     this.card.position.y = this.cardHeight + Math.sin(t * 1.1) * 0.004 - 0.146 * pose.cue - 0.066 * pose.raise;
     this.card.visible = !pose.dance;
     this.rig.update(breath, pose);
-    this.tissue.update(dt);
-    this.dynamics.update(dt, breath, shake + pose.raise + pose.cue, wind);
-    this.rig.settleHem();
+    const step = this.clothClock.sample(dt, pose, wind, this.card.visible);
+    const simulate = step !== undefined;
+    if (simulate) {
+      this.tissue.update(step);
+      this.dynamics.update(step, breath, shake + pose.raise + pose.cue, wind);
+      this.rig.settleHem();
+    }
     this.seatRadio?.(dt);
   }
 

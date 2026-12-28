@@ -1,6 +1,7 @@
 import { neutral, type NewsPose } from "./newsActions";
 import { NewsSkeleton } from "./newsSkeleton";
 import { NewsCueCard, type CueCardText } from "./newsCueCard";
+import { ClothClock } from "./newsClothClock";
 import { NewsDynamics } from "./newsDynamics";
 import { NewsTissue } from "./newsTissue";
 import * as THREE from "three";
@@ -31,6 +32,7 @@ export class NewsAnchor {
   private readonly head: NewsHead;
   private readonly card: NewsCueCard;
   private readonly dynamics: NewsDynamics;
+  private readonly clothClock: ClothClock;
   private readonly tissue: NewsTissue;
   private readonly rig: NewsSkeleton;
   private readonly followLapel: () => void;
@@ -58,6 +60,7 @@ export class NewsAnchor {
     material: PersonMaterial
   ) {
     const person = PREFIX[role];
+    this.clothClock = new ClothClock(role === "sub");
     this.performance = newsCast[person].performance;
     this.random = createRandom(this.performance.seed);
     this.nextBlinkAt = role === "main" ? 1.51 : 2.67;
@@ -93,6 +96,7 @@ export class NewsAnchor {
   }
 
   resume() {
+    this.clothClock.reset();
     this.dynamics.resume();
     this.tissue.resume();
   }
@@ -143,9 +147,13 @@ export class NewsAnchor {
       this.card.move(dt, t, pose.cue);
     }
     this.rig.update(breath, pose, holding ? this.card : undefined);
-    this.tissue.update(dt);
-    this.dynamics.update(dt, breath, pose.raise + pose.reach, wind);
-    this.rig.settleHem();
+    const step = this.clothClock.sample(dt, pose, wind, holding);
+    const simulate = step !== undefined;
+    if (simulate) {
+      this.tissue.update(step);
+      this.dynamics.update(step, breath, pose.raise + pose.reach, wind);
+      this.rig.settleHem();
+    }
     this.followLapel();
     const blink = holdReferencePose ? 0 : blinkWeight(t - this.blinkStart);
     const gaze = pose.yaw + this.targetYaw - this.yaw + this.performance.glance * Math.sin(2.3 * t + idle);
