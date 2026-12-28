@@ -43,6 +43,11 @@ export function directSegment(segment: NewsSegment, caption?: string) {
       : 0;
     const agree = listener ? 0.35 * hold(t, 1.25, 1.9, 2.51, 3.18) : 0;
     const closingSmile = closing && !main ? 0.23 * hold(t, 0.06, 0.62, 1.86, 2.29) : 0;
+    // あいさつ冒頭の間で目を細め、次の文節で眉を上げる。
+    // 音節ごとの開口量を眉に直結すると、母音の速さで顔全体が震える。
+    const greeting = closing && !main;
+    const pause = greeting ? hold(t, 0.293, 0.44, 0.479, 0.656) : 0;
+    const stress = greeting ? hold(t, 0.553, 0.821, 0.998, 1.329) : 0;
     const finish = closing ? 0.039 * hold(t, 1.49, 1.73, 1.79, 1.99) : 0;
     const settle = speaking ? 0.027 * hold(t, 0.093, 0.28, 0.31, 0.61) : 0;
     const rhythm = main ? t : t + 0.76;
@@ -60,7 +65,9 @@ export function directSegment(segment: NewsSegment, caption?: string) {
       voice: speaking ? speech?.(t) : undefined,
       yaw: facing + returning * soft,
       roll: (main ? -0.012 : 0.014) * soft + (listener ? 0.033 : -0.019) * other,
-      pitch,
+      pitch: pitch + 0.045 * pause - 0.01 * stress,
+      pause,
+      stress,
       turn: shoulders,
       lean: 0.026 * paper + 0.3 * listeningNod + 0.019 * other,
       gazeYaw: look + prompter,

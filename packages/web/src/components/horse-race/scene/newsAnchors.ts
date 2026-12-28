@@ -168,13 +168,16 @@ export class NewsAnchor {
     // GNM の Cheek は頬骨の上で終わり、まぶたの自由縁には作用しない。
     // 下瞼を持ち上げる成分は発音の強さと微笑みの両方に合わせる。
     const expressive = delivery && this.role === "sub";
-    const lowerLid = expressive ? 0.42 * relaxed + 0.35 * this.open + 0.19 * emphasis : undefined;
-    this.head.setExpression(speech ?? this.open, Math.max(blink, closure ?? 0, lowered), smile, {
+    const phrase = direction?.stress ?? 0;
+    const pause = direction?.pause ?? 0;
+    const lowerLid = expressive ? 0.28 * relaxed + 0.21 * this.open + 0.25 * phrase + 0.68 * pause : undefined;
+    const eyebrow = emphasis + 0.23 * relaxed - 0.44 * reading + 0.345 * phrase - 0.12 * pause;
+    this.head.setExpression(speech ?? this.open, Math.max(blink, closure ?? 0, lowered, 0.068 * pause), smile, {
       lips: delivery?.lips ?? (pose.dance ? 0 : vowels * Math.min(1, this.open * 1.55)),
       reveal: delivery?.teeth,
       tighten: lowerLid,
       cheek: 0.8 * (cornerLift ?? relaxed) + (delivery ? 0.23 * this.open : 0),
-      brows: pose.dance ? 0.27 * smile + 0.19 * (speech ?? 0) : emphasis + 0.23 * relaxed - 0.44 * reading,
+      brows: pose.dance ? 0.27 * smile + 0.19 * (speech ?? 0) : eyebrow,
     });
   }
 

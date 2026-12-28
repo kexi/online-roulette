@@ -155,11 +155,11 @@ const faceColor = /* glsl */ `
   float canthus = mix(abs(abs(p.x)-31.),abs(dxLid)*.5*(outer.x-inner.x),sub);
   float eyelid = smoothstep(.15,1.8,vLid.x)*smoothstep(.02,.38,vLid.y)
     * (1.-smoothstep(10.,16.,canthus))*(1.-smoothstep(7.,12.,abs(p.y)))*smoothstep(74.,89.,p.z);
-  float lidRow = uClose.y-uClose.z*mix(8.8,10.65,sub)-.64*clamp(lidY,-6.,4.);
+  float lidRow = uClose.y-uClose.z*mix(8.8,10.21,sub)-.45*clamp(lidY,-5.,2.);
   vec2 lidUV = vec2(vUv.x,1.-lidRow/1152.);
   vec3 lidSkin = texture2D(uSkinMap,lidUV).rgb;
   // AD の眉と上まぶたの間隔は狭い。開眼画像の眉と前髪を閉じたまぶたへ引き伸ばさない。
-  lidSkin = mix(lidSkin,texture2D(uSkinMap, vec2(.48,.69)+.00084*vec2(p.x,lidY)).rgb*vec3(.85,.72,.70),ad);
+  lidSkin = mix(lidSkin,texture2D(uSkinMap, vec2(.48,.69)+.00084*vec2(p.x,lidY)).rgb*vec3(.708,.63,.62),ad);
   float mainAnchor = step(.9,uClose.w);
   // 眉毛の細部を描き直すと元の眉と二重になる。映像の眉自身を
   // 実測した稜線に沿って少し下げ、幅を狭める。瞼まで動かさない。
@@ -176,9 +176,16 @@ const faceColor = /* glsl */ `
   float opening = smoothstep(lower-1.,lower+1.,film.y)*(1.-smoothstep(upper+.3,upper+3.,film.y));
   float sealed = smoothstep(.36,.83,vLid.y)*smoothstep(.04,.73,vLid.x)
     *(1.-smoothstep(.81,1.09,abs(dxLid)))*smoothstep(74.,89.,p.z);
-  float lowerFold = smoothstep(.10,.45,vLid.y)*smoothstep(.02,.83,vLid.x)*(1.-smoothstep(.76,1.16,abs(dxLid)))*smoothstep(74.,89.,p.z);
-  float stretch = sub*max(eyelid,opening*max(sealed,lowerFold))+eyelid*mainAnchor*(1.-smoothstep(.05,.36,photo.r))
-    +ad*eyelid*mix(.48,1.,1.-smoothstep(.21,.39,photo.r));
+  float transition = smoothstep(.046,.25,vLid.y)*smoothstep(.015,.71,vLid.x)
+    *(1.-smoothstep(.73,1.13,abs(dxLid)))*smoothstep(74.,89.,p.z);
+  float stretch = sub*max(eyelid,max(opening*sealed,transition*(1.-smoothstep(upper+2.,upper+5.,film.y))))+eyelid*mainAnchor*(1.-smoothstep(.05,.36,photo.r))
+    +ad*eyelid*mix(.56,.91,1.-smoothstep(.19,.43,photo.r));
+  // 半眼で移動量がほぼゼロの頂点にも元の上まつ毛は写っている。
+  // 輪郭の外は残し、映像の目頭と目尻の間で二重の高さまでを戻す。
+  float seam = smoothstep(-3.,-.05,p.y)*(1.-smoothstep(9.7,13.8,p.y))*(1.-smoothstep(8.9,12.,film.y));
+  float cleanArc = smoothstep(72.,87.,p.z)*(1.-smoothstep(.82,1.145,abs(dxLid)))
+    *seam*smoothstep(.023,.29,vLid.y);
+  stretch = max(stretch,sub*cleanArc);
   photo = mix(photo,lidSkin,stretch);
   vec3 low = mix(texture2D(uSkinMap,faceUV,1.8).rgb,lidSkin,stretch);
   // UV の下瞼と閉眼モーフの縁は一致しない。閉じるほど実際の上瞼の
@@ -416,7 +423,7 @@ const faceColor = /* glsl */ `
   float upperLid = eyeSkin*exp(-pow(abs(orbitY-2.1)/3.7,2.))*(1.-smoothstep(.05,.5,vLid.y));
   diffuseColor.rgb += upperLid*max(vec3(0.),neckPixel-diffuseColor.rgb)*vec3(.057,.071,.066);
   float lidFold = exp(-pow(abs(orbitY-4.35+.78*t)/.58,2.));
-  diffuseColor.rgb *= 1.-.38*upperLid*lidFold;
+  diffuseColor.rgb *= 1.-.245*upperLid*lidFold;
   // 上まつ毛は既存の縁から目尻側へ。閉眼中に同じ線を開眼位置に残さない。
   float lashBase = abs(p.x)-lashHeight*(.28+.64*dxLid+.045*lashHeight);
   float lashPhase = 7.9*lashBase+1.9*sin(2.4*lashBase)+.61*sin(3.7*lashBase);

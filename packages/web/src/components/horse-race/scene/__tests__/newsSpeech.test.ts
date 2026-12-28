@@ -92,6 +92,20 @@ it("無言の形状確認では、検査用の正面視線をスタジオのレ�
   expect(inspection("sub", 0.43, new Vector3()).camera).toBeNull();
 });
 
+it("藤沢の挨拶は読点を挟んで瞼から眉の順に動き、お辞儀までに戻る", () => {
+  const at = directSegment(closing, "以上、競馬のニュースでした。");
+  const camera = new Vector3();
+  const pause = at("sub", 0.453, camera);
+  const phrase = at("sub", 0.9, camera);
+  expect(pause.pause).toBeGreaterThan(0.95);
+  expect(pause.stress).toBe(0);
+  expect(phrase.pause).toBe(0);
+  expect(phrase.stress).toBeGreaterThan(0.95);
+  expect(pause.pitch - phrase.pitch).toBeGreaterThan(0.045);
+  expect(at("main", 0.453, camera).pause).toBe(0);
+  expect(at("sub", 1.9, camera).stress).toBe(0);
+});
+
 it("ダンスの抽選によって挨拶の口形が引き伸ばされず、お辞儀中は発話を止める", () => {
   const camera = new Vector3();
   const caption = "以上、競馬のニュースでした。";

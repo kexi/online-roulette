@@ -150,7 +150,7 @@ export function cornea(role: Person, portrait: Portrait) {
         float ridge=(lidDistance-.062-.009*sin(5.*x+side))/.048;
         float meniscus=exp(-ridge*ridge)*(1.-smoothstep(1.42,2.09,abs(x)));
         float glisten=.35+.21*sin(5.1*x+side)+.25*cos(10.*x+1.87*side)+.15*sin(34.*x+side);
-        float water=meniscus*(.11+.94*pow(max(0.,glisten),2.));
+        float water=meniscus*(.031+.92*pow(max(0.,glisten+.14*cos(x*11.+.44)),3.));
         float fold=smoothstep(1.565,2.14,-x)*(1.-smoothstep(.14,.69,lidDistance));
         float ductGleam=exp(-pow(abs(lidDistance-.143+.033*sin(9.*x))/.051,2.))*fold;
         vec2 specAt=vIris-.27*gaze;
@@ -169,6 +169,11 @@ export function cornea(role: Person, portrait: Portrait) {
         float windowLight=blinkEdge*exp(-pow(abs(reflected.x+.088)/.212,2.))*smoothstep(.63,.95,uBounce.z);
         float canopy=exp(-dot(lit,lit)*.22);
         float dilution=1.-smoothstep(.038,.348,aa);
+        float diffuseFill=1.;
+        #ifdef PRESENTER_EYE
+          // 前髪の半影に入った右目にも、低いフィルはまつ毛の下から届く。
+          diffuseFill+=.59*(1.-side);
+        #endif
         float front=smoothstep(.52,.93,uFlash.z);
         float room=smoothstep(.03,.46,vIris.y+.061);
         vec3 reflection=max(vec3(0.),outgoingLight-totalDiffuse);
@@ -178,8 +183,8 @@ export function cornea(role: Person, portrait: Portrait) {
         outgoingLight=totalDiffuse+veil*irisArea
           +glass*(.22+.68*rimLight)
           +vec3(1.08,1.03,.962)*spec*mix(.21,.95,rimLight)*front
-          +vec3(.9,.955,1.)*falloff*(panel*mix(2.19,.37,dilution)+.030*canopy+.114*windowLight)
-          +vec3(.39,.44,.49)*(water+.82*ductGleam)*fineEye;
+          +vec3(.985,1.036,1.075)*diffuseFill*falloff*(panel*mix(2.19,.37,dilution)+.030*canopy+.114*windowLight)
+          +vec3(.39,.44,.49)*(water+1.23*ductGleam)*fineEye;
         #include <opaque_fragment>`
         )
         .replace(
