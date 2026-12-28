@@ -499,6 +499,35 @@ it.each(cast)("%sのお辞儀でインナーの胸と背中の辺が急に伸び
   actor.dispose();
 });
 
+it("杉浦の袖を横や上に開いても脇身頃は胸に沿い、下のシャツを覆う", async () => {
+  const actor = await buildActor("main");
+  const { group } = actor;
+  const torso = group.getObjectByName("Torso")!;
+  const coat = mesh(group, "SuitM"),
+    shirt = mesh(group, "Shirt");
+  for (const cloth of [coat, shirt]) (cloth.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  const width = (pose: "stand" | "tpose" | "raise") => {
+    actor.update(1 / 30, sampleAction(pose, 1.3));
+    group.updateMatrixWorld(true);
+    const inward = new THREE.Vector3(-1, 0, 0).transformDirection(torso.matrixWorld);
+    return [-0.135, -0.085, -0.034].map(y => {
+      const from = torso.localToWorld(new THREE.Vector3(0.33, y, -0.02));
+      const ray = new THREE.Raycaster(from, inward);
+      const wool = ray.intersectObject(coat, false)[0].distance;
+      const cotton = ray.intersectObject(shirt, false)[0].distance;
+      expect(cotton - wool).toBeGreaterThan(0.0015);
+      return 0.33 - wool;
+    });
+  };
+  const rest = width("stand");
+  for (const pose of ["tpose", "raise"] as const) {
+    const change = width(pose).map((x, i) => x - rest[i]);
+    expect(Math.min(...change)).toBeGreaterThan(-0.008);
+    expect(Math.max(...change)).toBeLessThan(0.021);
+  }
+  actor.dispose();
+});
+
 it("杉浦の台襟は前下がりで両方の襟先が胸に沿い、ネクタイの結び目が大剣を覆う", async () => {
   const actor = await buildActor("main");
   const bounds = (name: string, panel: number, select: (v: THREE.Vector3) => boolean) => {
@@ -538,6 +567,22 @@ it("杉浦の台襟は前下がりで両方の襟先が胸に沿い、ネクタ�
     const depth = (layer: number) => hits.find(hit => attributes._cloth.getZ(hit.face!.a) === layer)!.distance;
     expect(depth(0) - depth(1)).toBeGreaterThan(0.001);
   }
+  // 襟羽に入った絹の両端は綿の裏、結び目の中央は台襟の表にある。
+  const shirt = mesh(actor.group, "Shirt").geometry;
+  const collar = new THREE.BufferGeometry();
+  collar.setIndex(shirt.index);
+  collar.setAttribute("position", shirt.attributes.restPosition);
+  const cotton = new THREE.Mesh(collar, tie.material);
+  for (const x of [-0.0166, 0, 0.0166]) {
+    const start = new THREE.Vector3(x, knot.max.y - 0.01, 0.18);
+    const ray = new THREE.Raycaster(start, new THREE.Vector3(0, 0, -1));
+    const silk = ray.intersectObject(tie, false)[0].distance;
+    const gap = ray.intersectObject(cotton, false)[0].distance - silk;
+    const center = x === 0;
+    if (center) expect(gap).toBeGreaterThan(0.02);
+    else expect(gap).toBeLessThan(-0.0007);
+  }
+  collar.dispose();
   surface.dispose();
   tie.material.dispose();
   actor.dispose();

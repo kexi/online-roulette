@@ -81,7 +81,7 @@ def tailored_front(body, coat, mat):
                 0.014,
                 0.0020,
                 -0.0028,
-                -0.0004,
+                -0.0039,
                 -0.0135,
                 0.0015,
                 0.013,
@@ -140,7 +140,14 @@ def tailored_front(body, coat, mat):
         weight = np.maximum(0, front) * np.clip(edge / 0.026, 0, 1)
         fused = np.clip((0.816 - y) / 0.144, 0, 1)
         stiff = np.maximum(fused, np.exp(-(((y - button) / 0.19) ** 2)))
-        menswear.press(shell, contact, 0.48 * weight * stiff, turn_hem=True)
+        # The front interfacing holds the lapel roll flat. Without it, the
+        # first two columns inherit compression ripples from the loose wool.
+        roll_support = np.clip((y - top + 0.168) / 0.073, 0, 1) * np.maximum(0, front)
+        closure = 0.74 * np.exp(-(((y - button + 0.043) / 0.062) ** 2))
+        roll_support = np.maximum(roll_support, closure * np.maximum(0, front)) * np.exp(
+            -((edge / 0.038) ** 2)
+        )
+        menswear.press(shell, contact, np.maximum(0.48 * weight * stiff, 0.86 * roll_support), turn_hem=True)
     # Arc length in metres keeps the yarn spacing constant across the side seams.
     arcs = np.linalg.norm(np.diff(shell, axis=1), axis=2).cumsum(axis=1)
     across = np.pad(arcs, ((0, 0), (1, 0)))
@@ -186,7 +193,7 @@ def tailored_front(body, coat, mat):
         index = np.argmin(np.abs(y[:, 0] - height))
         fastened = height == button
         lip = shell[index, :6] if fastened else shell[index, -6:]
-        cx = 0.0 if fastened else shell[index, 0, 0] - 0.014
+        cx = 0.0 if fastened else shell[index, 0, 0] - 0.017
         z = np.interp(cx, lip[:, 0], lip[:, 2])
         horn_button(coat, mat, [cx, height, z + 0.0034])
     start = np.searchsorted(y[:, 0], button if body.female else button + 0.021)
@@ -208,7 +215,12 @@ def tailored_front(body, coat, mat):
     u = np.linspace(0, 1, 24)
     for side in (-1, 1):
         panel = shell[start:, ::side][:, :31]
-        panel = make_interp_spline(rows, panel, k=1)(height)
+        if body.female:
+            panel = make_interp_spline(rows, panel, k=1)(height)
+        else:
+            # A straight interpolation at the closely spaced gorge rows causes
+            # the normal of the roll to jump from one course to the next.
+            panel = PchipInterpolator(rows, panel)(height)
         depth = np.linalg.norm(np.diff(panel, axis=1), axis=2).cumsum(axis=1)
         along = np.pad(depth, ((0, 0), (1, 0)))
         # Determine the roll on the uncut panel. Taking its normal across
@@ -224,7 +236,8 @@ def tailored_front(body, coat, mat):
         lapel, direction = cut[:, :, :3], unit(cut[:, :, 3:])
         lift = 0.0013 * np.minimum(1, 12 * u) + 0.0011 * u + 0.0041 * np.sin(np.pi * u)
         if not body.female:
-            lift += 0.0024 * np.sin(1.34 * np.pi * u) + 0.0017 * u
+            lift = 0.0013 * (1 - np.exp(-12 * u)) + 0.0028 * u
+            lift += 0.0041 * np.sin(np.pi * u) + 0.0024 * np.sin(1.34 * np.pi * u)
         lapel += direction * lift[None, :, None] * np.clip(breadth[:, None, None] / 0.023, 0, 1)
         depth_to_edge = breadth[:, None] * (1 - u)
         grain = np.zeros((*lapel.shape[:2], 4))
@@ -334,8 +347,8 @@ def shirt(body, inner, mat):
     front = points[:, np.cos(phi) > 0.63].reshape(-1, 3)
     support = LinearNDInterpolator(front[:, :2], front[:, 2])
     menswear.placket(body, inner, support)
-    menswear.shirt_collar(body, inner, points[-1], phi, support, SHIRT_EDGE)
-    return support
+    wings = menswear.shirt_collar(body, inner, points[-1], phi, support, SHIRT_EDGE)
+    return menswear.necktie(body, support, wings)
 
 
 def sleeves(body, jacket, shirt_mesh):
@@ -499,10 +512,10 @@ def outfit(body):
         mat = "JacketF" if body.female else "SuitM"
         inner = body.layer("Blouse" if body.female else "Shirt")
         pieces.append(inner)
-        support = shirt(body, inner, "Blouse" if body.female else "Shirt")
+        tie = shirt(body, inner, "Blouse" if body.female else "Shirt")
         tailored_front(body, jacket, mat)
-        if not body.female:
-            pieces.append(menswear.necktie(body, support))
+        if tie is not None:
+            pieces.append(tie)
     sleeves(body, jacket, inner)
     if body.female:
         pieces.append(blouse(body, inner))

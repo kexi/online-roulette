@@ -850,6 +850,7 @@ export class SleeveFit {
       const joined = mesh.name === "StudioBlouse";
       const tailoredBody = ["SuitM", "StaffShirt", "Shirt"].includes(mesh.name);
       const formal = mesh.name === "SuitM";
+      const lined = formal || mesh.name === "Shirt";
       type Pad = { chest: number; wedge: number; x: number; y: number; z: number };
       const vertices: { i: number; lift: Lift; dx: number; dy: number; dz: number; pad?: Pad }[] = [];
       const cuffs: { i: number; lift: Lift; radial: Vector3; depth: number; fitted: boolean; inner: boolean }[] = [];
@@ -949,23 +950,28 @@ export class SleeveFit {
           const dart = (dy + 0.11 - 0.68 * (Math.abs(x) - 0.141)) / 0.018;
           const pull = tailoredBody ? 0.004 * pleat(dart) - 0.003 * pleat(dart + 2.25) : 0;
           const ease = tailoredBody ? 0.009 * Math.exp(-(((dy + 0.082) / 0.049) ** 2)) : 0;
+          // 身頃とシャツはすでに鎖骨の回転に追従する。袖と同じだけ
+          // 外に引くと脇下から背中まで膨らむので、腕の付け根だけにゆとりを残す。
+          const high = smoothstep(dy, -0.125, -0.038);
+          const width = lined ? 0.0005 + 0.0037 * high + 0.001 * fold : 0.029 + 0.002 * fold + ease;
+          const depth = lined ? 0.0018 + 0.001 * fold + 0.91 * pull : 0.013 + 0.003 * fold + pull;
           vertices.push({
             i,
             lift,
-            // 挙手では前後の身頃を別方向に引く。両側を同じだけ上げると、
+            // 袖につられて胸から肩甲骨側へ布が張る。身頃の全周を上げると、
             // 肩甲骨側に隙間ができて白シャツが露出する。
             pad: formal
               ? {
                   chest,
                   wedge,
-                  x: 0.006 * side * yoke,
-                  y: 0.012 * yoke,
-                  z: (0.024 * smoothstep(dz, -0.036, 0.041) - 0.011) * yoke,
+                  x: -0.0028 * side * yoke,
+                  y: 0.007 * yoke,
+                  z: (0.003 + 0.0025 * smoothstep(dz, -0.036, 0.041)) * yoke,
                 }
               : undefined,
-            dx: side * weight * (0.029 + 0.002 * fold + ease),
+            dx: side * weight * width,
             dy: (0.011 + 0.65 * ease) * weight,
-            dz: weight * Math.tanh(dz * 48) * (0.013 + 0.003 * fold + pull),
+            dz: weight * Math.tanh(dz * 48) * depth,
           });
           continue;
         }
