@@ -11,19 +11,21 @@ function cardPose(hand: Hand, crew: boolean) {
   // 違うため、カメラに対して一様に開くと端を小指が突き抜ける。
   const isLeft = sign > 0;
   if (crew) {
+    // 高い方の手は薬指と小指を寄せる。低い方の小指は深めに曲げ、
+    // 指腹の接点は上側より少し外へずらす。
     const right: Fingering = [
       [-13, 11.6, 29.5, 9.5],
-      [0.2, 62.05, 43.5, 18],
-      [-1.8, 81.12, 24.5, 3.5],
-      [5.3, 80.27, 24, 10.5],
-      [10.4, 76.06, 25, 17],
+      [2.35, 62.42, 41, 19],
+      [-1.8, 81.78, 23, 5],
+      [5, 80.15, 25, 8.5],
+      [11.8, 77.18, 23, 14],
     ];
     const left: Fingering = [
       [-13, 15.16, 30, 9],
-      [0.4, 75.37, 28, 9],
-      [-2.1, 82.63, 21, 8.5],
-      [3.7, 78.88, 22, 14],
-      [9.3, 65.93, 33, 16.5],
+      [0.3, 76.59, 26, 8],
+      [-1.6, 82.52, 21, 8.5],
+      [6.3, 79.52, 20, 13.5],
+      [9.4, 62.71, 38, 18],
     ];
     const [yaw, pitch, roll] = isLeft ? [-82.9, -10.7, -77.9] : [-82, -0.2, -68.7];
     const wrist = new THREE.Quaternion()
@@ -65,7 +67,7 @@ export function gripCueCard(hand: Hand, role: Person) {
   const offset = sub ? 0.013 : -0.016;
   const isLeft = hand.sign > 0;
   const x = crew ? (isLeft ? 0.0095 : 0.0137) : 0.0036;
-  const height = crew ? (isLeft ? -0.065 : -0.032) : -0.026 + hand.sign * offset;
+  const height = crew ? (isLeft ? -0.07 : -0.025) : -0.026 + hand.sign * offset;
   const z = crew ? (isLeft ? -0.0754 : -0.0724) : -0.09;
   const local = crew ? boardTilt.clone().invert().multiply(pose.wrist) : pose.wrist;
   return {

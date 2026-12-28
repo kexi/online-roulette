@@ -234,6 +234,9 @@ it("3人とも指腹で紙を支え、ADは母指球を台紙の縁に当てて�
       expect(heel).toBeGreaterThanOrEqual(3);
       expect(Math.max(...web)).toBeLessThan(0.001);
       const center = totalY.map((y, i) => y / contacts[i]);
+      const rightGap = center[3] - center[4];
+      const leftGap = center[8] - center[9];
+      expect(leftGap - rightGap).toBeGreaterThan(0.004);
       for (const i of [1, 6]) {
         const [index, middle, ring, little] = center.slice(i, i + 4);
         const close = Math.max(middle - ring, ring - little);
@@ -381,6 +384,18 @@ it("カンペの表紙と裏表紙の影は3人それぞれの実際の指腹に
       for (const [i, pad] of pads.entries()) {
         expect(pad.z).toBeCloseTo(1000 * card.scale.x * expected[i], 3);
       }
+      if (!thumb) continue;
+      const web = shader.uniforms.uThenar.value as Vector3[];
+      const crew = actor.group.name === "AD";
+      if (!crew) {
+        expect(Math.min(...web.map(p => p.z))).toBeGreaterThan(3);
+        continue;
+      }
+      expect(Math.max(...web.map(p => p.z))).toBeLessThan(1);
+      skinAt(actor, { ...neutral, raise: 1 });
+      mat.onBeforeRender(renderer, scene, camera, mesh.geometry, mesh, actor.group);
+      expect(web[0].z).toBeLessThan(1);
+      expect(web[1].z).toBeGreaterThan(50);
     }
   }
 });

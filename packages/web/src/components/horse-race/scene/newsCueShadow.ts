@@ -13,9 +13,12 @@ function pressurePoints(skin: SkinnedMesh) {
       pad: -1,
     }))
   );
+  const web = [0, 1].map(() => ({ candidates: [] as number[], contact: -1 }));
   for (let i = 0; i < uv1.count; i++) {
     const digit = uv1.getX(i);
     const phase = palmMap.getW(i);
+    const thenar = digit !== 0 && phase < 1.7 && palmMap.getX(i) > 8 && palmMap.getY(i) > 42 && palmMap.getY(i) < 79;
+    if (thenar) web[digit > 0 ? 1 : 0].candidates.push(i);
     const end = digit !== 0 && phase > 2;
     if (!end) continue;
     const finger = Math.ceil(Math.abs(digit) / 3) - 1;
@@ -32,6 +35,7 @@ function pressurePoints(skin: SkinnedMesh) {
   return {
     front: points.filter((_, i) => i % 5 !== 0),
     back: [points[0], points[5]],
+    web,
   };
 }
 
@@ -50,6 +54,7 @@ export function bindCueShadow(card: Group, page: MeshStandardMaterial, crew: boo
     const pads = Array.from({ length: count }, () => new Vector3());
     const knuckles = pads.map(() => new Vector3());
     const tips = pads.map(() => new Vector3());
+    const thenar = back ? pads.map(() => new Vector3()) : [];
     const gap = (z: number) => (back ? -0.0155 * mm - z : z);
     // 装着時点ではボーンがまだない。挙手で指が離れたときにも、
     // 紙と同じフレームの姿勢で影を薄くする。
@@ -83,6 +88,29 @@ export function bindCueShadow(card: Group, page: MeshStandardMaterial, crew: boo
         pad.z = Math.abs(gap(pad.z));
         joint.z = Math.max(0, Math.abs(gap(joint.z)) - (back ? 10 : 7.5));
         tip.z = Math.abs(gap(tip.z));
+        if (!back) continue;
+        // 親指の付け根は裏表紙の角に当たる。紙面との深さだけを見ると
+        // 台紙を離した手や、縁より外側にある手の影まで濃くなる。
+        const web = samples.web[i];
+        const edge = thenar[i];
+        const held = digit.pad >= 0 && web.contact < 0;
+        if (held) {
+          let nearest = Infinity;
+          for (const k of web.candidates) {
+            skin.getVertexPosition(k, p).applyMatrix4(local).multiplyScalar(mm);
+            const distance = Math.hypot(Math.abs(p.x) - 0.203 * mm, gap(p.z));
+            if (distance >= nearest) continue;
+            nearest = distance;
+            web.contact = k;
+          }
+        }
+        const found = web.contact >= 0;
+        if (!found) {
+          edge.copy(joint);
+          continue;
+        }
+        skin.getVertexPosition(web.contact, edge).applyMatrix4(local).multiplyScalar(mm);
+        edge.z = Math.hypot(Math.abs(edge.x) - 0.203 * mm, gap(edge.z));
       }
     };
     material.customProgramCacheKey = () => "cue-shadow-" + count;
@@ -92,6 +120,7 @@ export function bindCueShadow(card: Group, page: MeshStandardMaterial, crew: boo
       shader.uniforms.uPads = { value: pads };
       shader.uniforms.uKnuckles = { value: knuckles };
       shader.uniforms.uTips = { value: tips };
+      if (back) shader.uniforms.uThenar = { value: thenar };
       shader.vertexShader = shader.vertexShader
         .replace(
           "#include <common>",
@@ -106,15 +135,16 @@ export function bindCueShadow(card: Group, page: MeshStandardMaterial, crew: boo
           "#include <common>",
           `#include <common>
           const int digits = ${count};
-          const float width2 = ${back ? "85." : "36."};
+          const float width2 = ${back ? "110." : "39."};
           uniform float uScale;
           uniform vec3 uPads[digits], uKnuckles[digits], uTips[digits];
+          ${back ? "uniform vec3 uThenar[digits];" : ""}
           varying vec2 vPage;
           float castFinger(vec3 a, vec3 b) {
             vec2 axis = b.xy - a.xy;
             float t = clamp(dot(vPage - a.xy, axis) / max(.01, dot(axis,axis)),0.,1.);
             vec3 p = mix(a,b,t);
-            vec2 d = vPage - p.xy + vec2(.45,1.1 + .12*p.z);
+            vec2 d = vPage - p.xy + vec2(.35,${back ? "2.4" : "1.2"} + .16*p.z);
             float r2 = dot(d,d);
             float contact = exp2(-r2/(width2 + .43*p.z*p.z) - .19*p.z);
             float diffuse = exp2(-r2/(width2*3.2) - .08*p.z);
@@ -129,6 +159,7 @@ export function bindCueShadow(card: Group, page: MeshStandardMaterial, crew: boo
             for (int i = 0; i < digits; ++i) {
               vec3 pad = uPads[i];
               shadow = max(shadow, max(castFinger(pad, uKnuckles[i]), castFinger(pad, uTips[i])));
+              ${back ? "shadow = max(shadow, .88*castFinger(uKnuckles[i], uThenar[i]));" : ""}
             }
             outgoingLight *= 1. - vec3(.59,.65,.68) * shadow;
           }
