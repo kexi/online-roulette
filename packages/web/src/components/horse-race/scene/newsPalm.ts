@@ -53,7 +53,13 @@ export function bindPalms(geometry: THREE.BufferGeometry, hands: Hand[]) {
       const phase = thumb ? 1 + ((y - middle) * scale + 0.56 * (x * scale - 43)) / 26 : 1 + (y - middle) / length;
       point.fromBufferAttribute(normal, i).transformDirection(previous);
       point.lerp(next.fromBufferAttribute(normal, i).transformDirection(frames[id]), t).normalize();
-      map.setXYZW(i, x * scale, y * scale, point.z, Math.max(0, phase));
+      // 母指は他の指と向き合う。爪に掌の模様が回り込まないよう、
+      // 母指球から末節に向けて指腹の向きを切り替える。
+      const opposed = 0.65 * point.y - 0.43 * point.x - 0.62 * point.z;
+      const facing = thumb
+        ? THREE.MathUtils.lerp(point.z, opposed, THREE.MathUtils.smoothstep(phase, 1.18, 1.92))
+        : point.z;
+      map.setXYZW(i, x * scale, y * scale, facing, Math.max(0, phase));
     }
   }
   geometry.setAttribute("palmMap", map);
@@ -66,11 +72,11 @@ export function palmMaterial(material: THREE.MeshPhysicalMaterial) {
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
-        "#include <common>\nattribute vec4 palmMap; varying vec4 vPalm; varying float vHandHeight;"
+        "#include <common>\nattribute vec4 palmMap; attribute vec2 _nail; varying vec2 vNail; varying vec4 vPalm; varying float vHandHeight;"
       )
       .replace(
         "#include <skinning_vertex>",
-        "#include <skinning_vertex>\nvPalm = palmMap; vHandHeight = transformed.y;"
+        "#include <skinning_vertex>\nvPalm = palmMap; vNail = _nail; vHandHeight = transformed.y;"
       );
   };
   return material;
@@ -78,11 +84,43 @@ export function palmMaterial(material: THREE.MeshPhysicalMaterial) {
 
 export const palmPattern = /* glsl */ `
   varying vec4 vPalm;
+  varying vec2 vNail;
   varying float vHandHeight;
   uniform float uPalmVariation;
   float groove(float d, float width) {
     float w = length(vec2(width, .46*fwidth(d)));
     return (width/w)*exp(-d*d/(w*w));
+  }
+  // 爪床の長さ・幅は指ごとに異なる。頂点の白黒マスクを補間すると
+  // 側爪郭が多角形になるので、境界と甘皮は爪床の座標で描く。
+  float nailContour() {
+    vec2 p = abs(vec2(vNail.x,vNail.y+.08*vNail.x*vNail.x));
+    return (dot(p*p,p)-1.)/3.;
+  }
+  float nailPlate(float support) {
+    float d = nailContour();
+    float width = max(.036,.53*fwidth(d));
+    return smoothstep(.06,.34,support) * (1.-smoothstep(-width,width,d));
+  }
+  void shadeNail(inout vec3 hand, inout vec4 detail, float nail, float support) {
+    float d = nailContour();
+    float x = vNail.x;
+    float y = vNail.y;
+    float bed = smoothstep(.025,.22,support);
+    float base = 1.-smoothstep(.44,.89,y);
+    float recess = groove(d-.082,.087)*bed*base;
+    float cuticle = groove(d-.225,.14)*bed*base;
+    float crescent = 1.-smoothstep(-.86,-.68,y-.21*x*x);
+    float tip = smoothstep(.69,.93,y+.29*x*x+.041*x+.023*sin(12.*x+uPalmVariation));
+    float ridge = sin(46.*x+.67*sin(13.*x+y)+uPalmVariation+.21*sin(9.*y+16.*x));
+    float fine = ridge*(1.-smoothstep(.04,.24,fwidth(x)));
+    vec3 nailBed = mix(hand*vec3(1.07,.86,.92),vec3(.77,.46,.39),.29);
+    nailBed *= 1.+.007*fine-.052*x*x+.016*y;
+    nailBed = mix(nailBed,vec3(.88,.75,.64),.13*crescent+.29*tip);
+    hand *= 1.-vec3(.148,.226,.204)*recess+.041*cuticle;
+    hand = mix(hand,nailBed,nail);
+    detail.a = mix(detail.a-.34*recess+.16*cuticle,.54+.01*fine,nail);
+    detail.b = mix(detail.b+.16*recess,.53+.046*fine+.1*tip,nail);
   }
   float pad(vec2 p, vec2 size) {
     vec2 q = p/size;
@@ -141,9 +179,10 @@ export const palmPattern = /* glsl */ `
     float vein = dorsal*(groove(path,1.62) + .78*groove(path+.52*(y-35.),1.22)*span(y,32.,79.));
     float jointArc = flex+.015*sin(.44*x+shift)+.017*grain;
     float knuckle = back*digit*(groove(jointArc-1.,.18)+.68*groove(jointArc-2.,.14));
-    float wrinkle = back*digit*(folds+.58*groove(jointArc-.917,.021)+.46*groove(jointArc-1.09,.022));
+    float wrinkle = back*digit*(folds+.72*groove(jointArc-.917,.021)+.61*groove(jointArc-1.09,.022)
+                    +.54*groove(jointArc-1.91,.017)+.45*groove(jointArc-2.092,.019));
     hand *= 1. + .024*dorsal*tendon - vein*vec3(.082,.018,.002)
-          - knuckle*vec3(.018,.064,.053) - .09*wrinkle;
+          - knuckle*vec3(.018,.064,.053) - .145*wrinkle;
     detail.a += .22*dorsal*tendon+.145*vein-.23*wrinkle;
     detail.b += .13*wrinkle-.07*knuckle;
   }

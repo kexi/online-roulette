@@ -114,7 +114,7 @@ function sidePhase(sign: number, entry: number) {
   return { slide: plant - entry, lift: 0.073 * Math.sin(Math.PI * swing) ** 2 };
 }
 // 左右で台本を押さえるときの指の曲がり方が異なる。
-const restingHand = { L: [0.03, 0.095, 0.36, 0.48, 0.49], R: [0.03, 0, 0.2, 0.48, 0.52] };
+const restingHand = { L: [0.39, 0.095, 0.36, 0.48, 0.49], R: [0.52, 0, 0.2, 0.48, 0.52] };
 // 正面の靴間隔と側面の重心線を同じ脚長で満たす。足首の間隔だけを
 // 狭めると余った長さで膝が前に出て、スカートまで前に引っ張られる。
 const heelInset = 0.064;
@@ -280,13 +280,32 @@ class Side {
       // 第2関節の回転軸は指の開き成分を含まない。指先を軽く握り込む。
       const flex = this.open[i - (i % 3) + 1];
       const axis = this.target.set(flex.x, flex.y, flex.z).normalize();
-      const bend = (i % 3 === 0 ? 1.03 : i % 3 === 1 ? 1.46 : 0.85) * curl;
+      // 握り込むほど付け根も屈曲する。曲げ角の合計を保ったまま
+      // 中節の圧縮を減らして、拳の内側の面の反転を防ぐ。
+      const share = 0.2 * smoothstep(curl, 0.47, 1);
+      const bend = (i % 3 === 0 ? 1.03 + share : i % 3 === 1 ? 1.46 - share : 0.85) * curl;
       joint.quaternion.copy(this.open[i]);
       joint.quaternion.premultiply(this.turn.setFromAxisAngle(axis, -bend));
       const base = i % 3 === 0;
       if (base)
         joint.quaternion.premultiply(this.turn.setFromAxisAngle(forward, side * (digit - 2.5) * spread * 0.105));
     }
+    // 握り込むと親指が掌へ回り込み、開くと親指の爪が外を向く。
+    this.rollThumb(1.08 * (1 - smoothstep(hand[3], 0, 0.85)));
+  }
+
+  // 強く対立させた親指をそのまま机に置くと爪が下を向く。
+  // 付け根と基節に回旋を分け、次の関節で打ち消して関節中心を保つ。
+  private rollThumb(angle: number) {
+    const still = angle === 0;
+    if (still) return;
+    const [base, middle, tip] = this.fingers;
+    const rotation = -this.sign * angle;
+    this.rest.setFromAxisAngle(this.target.copy(middle.position).normalize(), 0.49 * rotation);
+    base.quaternion.multiply(this.rest);
+    middle.quaternion.premultiply(this.rest.invert());
+    this.rest.setFromAxisAngle(this.target.copy(tip.position).normalize(), rotation);
+    middle.quaternion.multiply(this.rest);
   }
 
   private distributeTwist() {
@@ -385,7 +404,11 @@ class Side {
         : 0;
       const amount = smoothstep(pose.stand, 0, 0.83);
       this.target.copy(arm.first.position).applyQuaternion(rotation).add(chest);
-      this.target.x += side * (this.skirted ? 0.043 : 0.061);
+      // 振り子の中央で指先がスカートの脇をかすめる。前後に振った
+      // 手まで常に外へ開くと、肘ごと張った歩き方になる。
+      const walking = pose.walkOn?.strideWeight ?? (pose.walking ? 1 : 0);
+      const clearance = 0.069 + 0.012 * walking * (1 - smoothstep(Math.abs(swing), 0.04, 0.11));
+      this.target.x += side * (this.skirted ? clearance : 0.061);
       this.target.y -= Math.sqrt(Math.max(0.02, arm.total ** 2 - swing ** 2)) - 0.026;
       this.target.z += swing + 0.029;
       arm.goal.z = 0.221;
@@ -393,7 +416,7 @@ class Side {
       const thigh = this.leg.hinge.position;
       const fall = ((arm.goal.z - this.leg.start.z) * thigh.y) / thigh.z;
       const slope = Math.atan2(-thigh.y, thigh.z);
-      const restHeight = this.skirted ? 0.134 : 0.117;
+      const restHeight = this.skirted ? (left ? 0.132 : 0.1312) : 0.1349;
       arm.goal.y = this.leg.start.y + fall + restHeight - 0.044 * slope;
       arm.goal.x = side * 0.115;
       // ニュースの後だけは、腿の上でなく天板の原稿に手を置いた姿勢から立つ。
@@ -409,7 +432,8 @@ class Side {
       arm.goal.x += side * 0.049 * arc;
       this.turn.setFromAxisAngle(forward, Math.PI).multiply(this.palm);
       this.grip.setFromAxisAngle(up, -1.33 * side).multiply(this.turn);
-      this.turn.setFromAxisAngle(lateral, Math.PI * 0.5 + slope + (left ? 0.008 : 0.058)).multiply(this.palm);
+      const incline = (left ? 0.008 : 0.058) + (this.skirted ? 0 : 0.089);
+      this.turn.setFromAxisAngle(lateral, Math.PI * 0.5 + slope + incline).multiply(this.palm);
       this.turn.premultiply(this.rest.setFromAxisAngle(forward, -side * 0.405));
       this.turn.premultiply(this.rest.setFromAxisAngle(up, -side * 0.19));
       if (pose.walkOn) {
@@ -499,9 +523,16 @@ class Side {
       const thumb = i === 0 && seated > 0 && !pose.walkOn;
       if (thumb) {
         const axis = this.target.copy(forward).applyQuaternion(this.turn.copy(this.grip).invert());
-        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, -side * seated * 0.16));
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, -side * seated * (this.skirted ? 0.1 : 0.08)));
       }
     }
+    const atPaper = this.desk?.thumbRoll ?? 0;
+    const resting = pose.walkOn ? lerp(0.64, atPaper, seated) : 0.64;
+    const handRoll = standing ? resting : atPaper;
+    const free = pose.tpose ? 1.04 : lerp(handRoll, 1.17, smoothstep(release, 0.2, 0.88));
+    // 台紙の端から離れるまでは裏表紙に沿って指を滑らせる。
+    const sliding = card && !pose.tpose;
+    this.rollThumb(sliding ? 1.17 * smoothstep(release, 0.37, 0.9) : free);
   }
 }
 

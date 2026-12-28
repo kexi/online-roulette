@@ -39,20 +39,42 @@ def hand_template(side):
         )
 
 
+@lru_cache(maxsize=2)
+def nail_beds(side):
+    """Locate the cuticle, sidewalls and free edge before posing the fingers."""
+    _, vertices, faces, chains, joints, weights = hand_template(side)
+    outward = -side * normals(vertices, faces)
+    uv = np.zeros((len(vertices), 2))
+    support = np.zeros(len(vertices))
+    # Half-width, half-length and flesh beyond the free edge in template mm.
+    bounds = [(5.75, 6.66, 2.0), (4.75, 5.89, 1.15), (4.62, 5.8, 1.42), (4.49, 5.62, 1.23), (4.18, 4.7, 1.26)]
+    for finger, (chain, (width, length, edge)) in enumerate(zip(chains, bounds)):
+        distal = weights[chain[-1]] > 0.15
+        axis = unit(joints[chain[-1]] - joints[chain[-2]])
+        # The opposed thumb rolls towards the palm. The palm normal would
+        # place its nail on the pulp, exactly where the book rests.
+        top = [-0.65, 0.43, -0.62] if finger == 0 else [0, -0.13, 1]
+        across = unit(np.cross(top, axis))
+        frame = np.stack([axis, across, np.cross(axis, across)])
+        along, lateral, height = 1000 * frame @ (vertices[distal] - joints[chain[-1]]).T
+        y = (along - along.max() + edge + length) / length
+        band = np.abs(y) < 1.25
+        x = (lateral - 0.5 * (lateral[band].min() + lateral[band].max())) / width
+        z = (height - 0.5 * (height[band].min() + height[band].max())) / width
+        uv[distal] = np.stack([x, y], axis=1)
+        rim = np.maximum(abs(x), abs(y))
+        visible = np.clip((outward[distal] @ frame[2] - 0.15) / 0.34, 0, 1)
+        support[distal] = visible * np.clip((z - 0.13) / 0.55, 0, 1) * np.clip((1.56 - rim) / 1.12, 0, 1)
+    return uv, support
+
+
 def pose_hand(side, wrist, forward, across, *, grip=False, scale=1):
     indices, vertices, faces, chains, joints, weights = hand_template(side)
     positions = vertices.copy()
     masks = np.zeros((len(vertices), 2))
     back_hand = side > 0
-    # Finite phalanges and the rest-pose dorsal axis are shared by both hands.
-    # Calculating these masks before articulation keeps the nails on the fingers.
-    for chain in chains[1:]:
-        distal = weights[chain[-1]] > 0.4
-        part = vertices[distal]
-        end, start = part.max(0), part.min(0)
-        nail = (part - (end + start) / 2) / (end - start)
-        inside = ((nail[:, 0] - 0.135) / 0.31) ** 2 + (nail[:, 1] / 0.34) ** 2
-        masks[distal, 0] = np.clip((1.24 - inside) * 3, 0, 1) * np.clip(nail[:, 2] * 5, 0, 1)
+    masks[:, 0] = nail_beds(side)[1]
+    for chain in chains:
         for joint in chain:
             radius = np.linalg.norm(vertices - joints[joint], axis=1)
             masks[:, 1] += np.exp(-((radius / 0.014) ** 2))
@@ -111,7 +133,7 @@ def pose_hand(side, wrist, forward, across, *, grip=False, scale=1):
     )
     binding = np.column_stack((side * (1 + index), strength))
     # Skin folds run across the proximal and distal knuckles.
-    for chain in chains[1:]:
+    for chain in chains:
         for last, joint_id in zip(chain, chain[1:]):
             direct = unit(joints[joint_id] - joints[last])
             rel = vertices - joints[joint_id]
@@ -293,18 +315,32 @@ def fit_forearms(body, points, binding, fingers, average):
 
 
 def add_exposed_skin(body, points, faces, masks, joints, shading):
-    if not body.crew:
-        body.mesh.add(points, faces, "Skin", masks, joints, normal=shading)
-        return
-
-    # Keep the original finger ownership where the forearm meets the palm.
+    nail_map = np.zeros((len(points), 2))
+    for side, hand in body.hands.items():
+        nail_map[hand[0]] = nail_beds(side)[0]
+    # Only subdivide the nail bed. Changing the pad opposite the nail
+    # would also change the grip and the height of the hand on the desk.
+    distal = (masks[:, 0] > 0.005) & (joints[:, 0] != 0) & (joints[:, 0] % 3 == 0)
     t = joints[:, 1]
-    active = (joints[:, 0] == 0) & (((0.475 < t) & (t < 0.68)) | ((0.891 < t) & (t < 0.985)))
+    exposed = (joints[:, 0] == 0) & (((0.475 < t) & (t < 0.68)) | ((0.891 < t) & (t < 0.985)))
+    active = distal | (body.crew & exposed)
     surface, edges = split_patch(faces, active)
     vertices = np.vstack([points, cubic_midpoints(points, edges, shading)])
     detail = np.vstack([masks, masks[edges].mean(1)])
     bones = np.vstack([joints, joints[edges].mean(1)])
+    uv = np.vstack([nail_map, nail_map[edges].mean(1)])
+    tip = detail[:, 0] > 0
+    x, y = uv[tip].T
+    # The plate rises slightly from the bed. The folds partly cover the
+    # sides and base, but the free edge has no crease underneath.
+    inset = np.cbrt(abs(x) ** 3 + abs(y + 0.08 * x * x) ** 3) - 1
+    lift = 0.00027 * np.clip(0.5 - 3.6 * inset, 0, 1)
+    groove = np.exp(-(((inset - 0.088) / 0.103) ** 2)) * np.clip(2.6 - 3 * y, 0, 1)
+    offset = (lift - 0.00016 * groove) * np.clip(4 * detail[tip, 0], 0, 1)
+    normal = np.vstack([shading, unit(shading[edges].sum(1))])
+    vertices[tip] += offset[:, None] * normal[tip]
     n = normals(vertices, surface)
     unchanged = np.flatnonzero(~active)
     n[unchanged] = shading[unchanged]
     body.mesh.add(vertices, surface, "Skin", detail, bones, normal=n)
+    body.mesh.parts["Skin"][-1][0]["_NAIL"] = uv

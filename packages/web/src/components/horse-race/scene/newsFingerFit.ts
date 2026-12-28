@@ -6,6 +6,7 @@ interface Hand {
   cardGrip: ReturnType<typeof gripCueCard>;
   sign: number;
   fingers: Bone[];
+  open: Quaternion[];
   arm: { end: Vector3; tip: Bone };
 }
 
@@ -143,23 +144,28 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
   const wrist = new Matrix4();
   const root = (id: number) => (id % 3 === 0 ? wrist : frame[id - 1]);
 
-  const movable: number[] = [];
+  const movable: { base: number; fold: number; finger: number }[] = [];
+  const bend = new Float32Array(5);
   const pads: Contact[] = [];
   const { sites, count, faces, normals } = patch(geometry, i => {
     const sameHand = uv1.getX(i) * sign > 0;
     if (!sameHand) return false;
     const amount = mobility(palmMap.getX(i), palmMap.getY(i));
     const finger = Math.ceil(Math.abs(uv1.getX(i)) / 3) - 1;
-    const distal = palmMap.getW(i) > 1.79;
-    const face = palmMap.getZ(i) * (distal && finger === 0 ? -1 : 1);
+    const phase = palmMap.getW(i);
+    const distal = phase > 1.79;
+    const face = palmMap.getZ(i);
     const heel = palmMap.getX(i) < -10 && palmMap.getY(i) > 31 && palmMap.getY(i) < 88;
     const web = hand.cardGrip.crew && !distal && palmMap.getX(i) > 6 && palmMap.getY(i) > 42 && palmMap.getY(i) < 82;
     const edge = web || (heel && palmMap.getW(i) < 0.45);
     const pressing = face > 0.1 && (distal || edge);
-    const active = amount > 0 || pressing;
+    // 強く握った時だけ関節の内側を緩める。常時ならすと机や紙に触れる指腹まで浮く。
+    const crease = Math.min(Math.abs(phase - 1), Math.abs(phase - 2));
+    const fold = finger === 0 ? 0 : 0.57 * smoothstep(face, 0.05, 0.8) * (1 - smoothstep(crease, 0.06, 0.34));
+    const active = amount > 0 || fold > 0 || pressing;
     if (!active) return false;
     if (pressing) pads.push({ index: movable.length, finger, distal, web });
-    movable.push(amount);
+    movable.push({ base: amount, fold: Math.max(0, fold - amount), finger });
     return true;
   });
   const adjacent = Array.from({ length: count }, () => [] as number[]);
@@ -175,11 +181,12 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
   const points = samples.map(() => new Vector3());
   const buffer = samples.map(() => new Vector3());
   const rows = adjacent.flatMap((ids, i) => {
-    const amount = movable[i];
-    if (!amount) return [];
+    const { base, fold, finger } = movable[i];
+    const fixed = !base && !fold;
+    if (fixed) return [];
     const weight = ids.map(j => 1 / Math.max(0.0007, samples[i].point.distanceTo(samples[j].point)));
     const sum = weight.reduce((a, b) => a + b, 0);
-    return [{ index: i, ids, weights: weight.map(w => (w * amount) / sum), keep: 1 - amount }];
+    return [{ index: i, ids, weights: weight.map(w => w / sum), base, fold, finger }];
   });
   const press = cardPressure(hand, pads);
   let wasPressed = 0;
@@ -201,20 +208,28 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
       points[j].copy(point).applyMatrix4(a).lerp(v.copy(point).applyMatrix4(b), t);
       buffer[j].copy(points[j]);
     }
+    for (let finger = 1; finger < 5; ++finger) {
+      const hinge = 3 * finger + 1;
+      const angle = fingers[hinge].quaternion.angleTo(hand.open[hinge]);
+      bend[finger] = smoothstep(angle, 0.92, 1.21);
+    }
     // 偶数回で元のバッファに戻る。周囲1列は動かさず爪先との境界を保つ。
-    // 中指から小指を寄せた時だけ水かきの鋭い折れを緩める。
+    // 指を強く握ると水かきと節の内側にできる鋭い折れを緩める。
     // 指を離す途中で回数だけを切り替えると輪郭が跳ねる。
     const grip = hand.cardGrip.crew ? hand.cardGrip.pressure : 0;
-    const passes = grip ? 12 : 8;
+    const clench = Math.max(grip, bend[1], bend[2], bend[3], bend[4]);
+    const passes = clench ? 12 : 8;
     for (let pass = 0; pass < passes; pass++) {
-      const release = pass < 8 ? 0 : 1 - grip;
+      const release = pass < 8 ? 0 : 1 - clench;
       const src = pass % 2 ? buffer : points;
       const dst = pass % 2 ? points : buffer;
       for (let j = 0; j < rows.length; ++j) {
-        const { index, ids, weights, keep } = rows[j];
-        const target = dst[index].copy(src[index]).multiplyScalar(keep);
-        for (let k = 0; k < ids.length; ++k) target.addScaledVector(src[ids[k]], weights[k]);
-        if (release) target.lerp(src[index], release);
+        const { index, ids, weights, base, fold, finger } = rows[j];
+        const amount = (base + fold * bend[finger]) * (1 - release);
+        const fixed = amount === 0;
+        if (fixed) continue;
+        const target = dst[index].copy(src[index]).multiplyScalar(1 - amount);
+        for (let k = 0; k < ids.length; ++k) target.addScaledVector(src[ids[k]], weights[k] * amount);
       }
     }
     press(points);

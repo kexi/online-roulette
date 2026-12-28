@@ -1225,7 +1225,7 @@ export function personMaterial(
         },
         declarations: faceViews + palmPattern,
         color: `
-        float nail = smoothstep(.22,.86,vUv.x);
+        float nail = nailPlate(vUv.x);
         float palm = smoothstep(.035,.59,vPalm.z)*smoothstep(-14.,7.,vPalm.y)*(1.-nail);
         float fold = saturate(-vUv.x)*(.64+.36*uClose.w)*(1.-.68*palm);
         float joint = vUv.y;
@@ -1248,10 +1248,9 @@ export function personMaterial(
         float contact = (1.-step(110.,uEyeHeight))*(1.-smoothstep(.741,.778,p.y));
         contact *= 1.-smoothstep(.005,.048,abs(vHandHeight-p.y));
         shadow *= 1.-.61*contact;
-        vec3 pink = mix(hand*vec3(1.,.84,.91),vec3(.84,.56,.48),.42);
-        diffuseColor.rgb = mix(hand,pink,nail)*shadow;
-        detail.a = mix(detail.a,.54,nail);`,
-        roughness: "roughnessFactor += 0.25 * (detail.b - 0.5) - .28*nail;",
+        shadeNail(hand,detail,nail,vUv.x);
+        diffuseColor.rgb = hand*shadow;`,
+        roughness: "roughnessFactor += 0.25 * (detail.b - 0.5) - .114*nail;",
         bump: 0.0003,
       }),
       skinLight

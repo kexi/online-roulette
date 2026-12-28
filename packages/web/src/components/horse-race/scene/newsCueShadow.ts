@@ -20,7 +20,7 @@ function pressurePoints(skin: SkinnedMesh) {
     if (!end) continue;
     const finger = Math.ceil(Math.abs(digit) / 3) - 1;
     const point = points[(digit > 0 ? 5 : 0) + finger];
-    const face = palmMap.getZ(i) * (finger === 0 ? -1 : 1);
+    const face = palmMap.getZ(i);
     const pad = face > 0.25;
     if (pad) point.candidates.push(i);
     const score = phase + 0.18 * face;

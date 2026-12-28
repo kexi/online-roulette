@@ -133,6 +133,61 @@ function cardGaps(actor: Actor, pose: NewsPose) {
   return gaps;
 }
 
+it("3人とも親指を含む10本の爪は末節の背側にあり、カンペを指腹で挟む", () => {
+  for (const actor of cast.actors) {
+    const skin = skinAt(actor, sampleAction("cue", 1.34));
+    const { uv, uv1, palmMap, _nail: bed } = skin.geometry.attributes;
+    const frame = cardFrame(actor, skin);
+    const counts = Array<number>(10).fill(0);
+    const p = new Vector3();
+    let clearance = Infinity,
+      facing = -1,
+      phase = Infinity,
+      extent = 0;
+    for (let i = 0; i < uv.count; i++) {
+      const onNail = uv.getX(i) > 0.5;
+      if (!onNail) continue;
+      const part = uv1.getX(i);
+      const finger = Math.abs(part) / 3 - 1;
+      counts[(part > 0 ? 5 : 0) + finger]++;
+      skin.getVertexPosition(i, p).applyMatrix4(frame);
+      clearance = Math.min(clearance, finger === 0 ? -0.0155 - p.z : p.z);
+      facing = Math.max(facing, palmMap.getZ(i));
+      phase = Math.min(phase, palmMap.getW(i));
+      extent = Math.max(extent, Math.abs(bed.getX(i)), Math.abs(bed.getY(i)));
+    }
+    expect(Math.min(...counts)).toBeGreaterThan(32);
+    expect(clearance).toBeGreaterThan(0.003);
+    expect(facing).toBeLessThan(0);
+    expect(phase).toBeGreaterThan(2);
+    expect(extent).toBeLessThanOrEqual(1);
+  }
+});
+
+it("机に下ろした親指は爪の縁でなく腹を原稿に付ける", () => {
+  for (const actor of cast.actors.slice(0, 2)) {
+    const skin = skinAt(actor, neutral);
+    const { uv, uv1, palmMap } = skin.geometry.attributes;
+    const p = new Vector3();
+    for (const sign of actor.group.name === "AnchorM" ? [-1] : [-1, 1]) {
+      let pad = Infinity,
+        nail = Infinity;
+      for (let i = 0; i < uv.count; ++i) {
+        const thumb = sign * uv1.getX(i) === 3;
+        if (!thumb) continue;
+        const gap = skin.getVertexPosition(i, p).applyMatrix4(skin.matrixWorld).y - paperY;
+        const plate = uv.getX(i) > 0.5;
+        const pulp = palmMap.getZ(i) > 0.3;
+        if (plate) nail = Math.min(nail, gap);
+        if (pulp) pad = Math.min(pad, gap);
+      }
+      expect(nail).toBeGreaterThan(0.002);
+      expect(pad).toBeGreaterThanOrEqual(0);
+      expect(pad).toBeLessThan(0.0005);
+    }
+  }
+});
+
 it("3人ともカンペを上下しても両親指は裏表紙、ほかの8指は紙面に接する", () => {
   for (const actor of cast.actors) {
     for (const t of [0, 0.64, 1.3, 2.53]) {

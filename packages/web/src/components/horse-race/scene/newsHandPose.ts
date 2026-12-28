@@ -38,14 +38,16 @@ interface DeskPose {
   wrist: [x: number, height: number, z: number];
   // 正面を向いた掌からの旋回、伏せ角、前腕の長軸まわりの傾き（度）
   angles: [yaw: number, pitch: number, tilt: number];
+  thumbRoll: number;
   fingers: Fingering;
 }
 
 const scriptRight: DeskPose = {
   wrist: [-85, 32, -169],
   angles: [-24, 95, -4],
+  thumbRoll: 85,
   fingers: [
-    [5, -27.44, 6, 7],
+    [5, -26.04, 6, 7],
     [-2.9, 12.82, 3, 3],
     [-1, 8.21, 7, 5],
     [0.6, 7.06, 9, 7],
@@ -56,8 +58,9 @@ const scriptRight: DeskPose = {
 const scriptLeft: DeskPose = {
   wrist: [105, 30, -202],
   angles: [-22, 94, -12],
+  thumbRoll: 76,
   fingers: [
-    [-5, -22.15, 6, 3],
+    [-5, -21.11, 6, 3],
     [-1.2, 8.87, 17, 9],
     [0, 6.53, 13, 7],
     [1.6, 2.59, 16, 8],
@@ -70,8 +73,9 @@ const scriptLeft: DeskPose = {
 const stackedRight: DeskPose = {
   wrist: [-87, 32, -192],
   angles: [-47, 90, -17],
+  thumbRoll: 60,
   fingers: [
-    [-5, -18.33, 14, 9],
+    [-5, -16.55, 14, 9],
     [-2.5, 21.55, 14, 8],
     [-0.9, 12.67, 17, 8],
     [0.6, 8.18, 18, 9],
@@ -82,8 +86,9 @@ const stackedRight: DeskPose = {
 const stackedLeft: DeskPose = {
   wrist: [89, 39, -161],
   angles: [-50, 84, -24],
+  thumbRoll: 84,
   fingers: [
-    [5, -30.06, 5, 6],
+    [5, -28.48, 5, 6],
     [0.5, 27.98, 14.5, 2.5],
     [0.1, 32.93, 12, 4],
     [0.4, 31.64, 15, 7],
@@ -103,5 +108,5 @@ export function deskPose(hand: Hand, sub: boolean) {
     .setFromEuler(new THREE.Euler(pitch * rad, sign * yaw * rad, 0, "YXZ"))
     .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), sign * tilt * rad))
     .multiply(palm);
-  return { goal, wrist, fingers: flexFingers(hand, pose.fingers) };
+  return { goal, wrist, fingers: flexFingers(hand, pose.fingers), thumbRoll: pose.thumbRoll * rad };
 }
