@@ -130,6 +130,15 @@ export function bindCueShadow(card: Group, page: MeshStandardMaterial, crew: boo
           "#include <begin_vertex>",
           "#include <begin_vertex>\nvPage = (uCard * vec4(position,1.)).xy * uScale;"
         );
+      if (!back) {
+        // 油性マーカーの表面は乾いた紙よりも斜光を集める。
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <roughnessmap_fragment>",
+          `#include <roughnessmap_fragment>
+          float ink = 1. - smoothstep(.012, .26, diffuseColor.g);
+          roughnessFactor = mix(roughnessFactor,.769 + .19*diffuseColor.g,ink);`
+        );
+      }
       shader.fragmentShader = shader.fragmentShader
         .replace(
           "#include <common>",

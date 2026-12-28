@@ -83,7 +83,7 @@ function trace(ctx: Pen, points: Point[], width: number, random: Random) {
   for (let i = last - 1; i >= 0; i--) at(i, -1);
   ctx.quadraticCurveTo(root.x - root.dy * 0.63, root.y + root.dx * 0.63, root.x + root.dx, root.y + root.dy);
   ctx.closePath();
-  ctx.fillStyle = `rgba(10,10,12,${0.947 + 0.03 * random()})`;
+  ctx.fillStyle = `rgba(11,10,14,${0.929 + 0.044 * random()})`;
   ctx.fill();
   ctx.lineJoin = "round";
   ctx.strokeStyle = "rgba(16,14,13,.51)";
@@ -96,10 +96,15 @@ function trace(ctx: Pen, points: Point[], width: number, random: Random) {
     const from = Math.floor(random() * last);
     const to = Math.min(last, from + 1 + Math.floor(random() * Math.min(14, last * 0.3)));
     const side = (random() < 0.5 ? -1 : 1) * (0.92 - random() ** 2);
+    const end = Math.min(last, to + Math.floor((to - from) * 0.7));
     ctx.beginPath();
-    for (let i = from; i <= to; i++) at(i, side + (random() - 0.5) * 0.072);
-    ctx.lineWidth = 0.24 + random() * 0.64;
-    ctx.strokeStyle = `rgba(238,233,220,${0.063 + random() ** 3 * 0.47})`;
+    for (let i = from; i <= to; i++) {
+      const t = (i - from) / (to - from);
+      at(from + Math.round(t * (end - from)), side + (random() - 0.5) * 0.046);
+    }
+    ctx.lineWidth = 0.284 + random() * 0.645;
+    const alpha = 0.039 + random() ** 3 * 0.29;
+    ctx.strokeStyle = `rgba(238,233,220,${alpha})`;
     ctx.stroke();
   }
 }

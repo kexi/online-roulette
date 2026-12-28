@@ -18,9 +18,9 @@ function pulp(ctx: CanvasRenderingContext2D, random: () => number) {
   const noise = sheet();
   for (const [scale, opacity] of [
     [64, 1],
-    [12, 0.45],
-    [3, 0.48],
-    [1, 0.5],
+    [12, 0.49],
+    [3, 0.39],
+    [1, 0.29],
   ]) {
     const w = Math.ceil(width / scale);
     const h = Math.ceil(height / scale);
@@ -37,19 +37,27 @@ function pulp(ctx: CanvasRenderingContext2D, random: () => number) {
     ctx.drawImage(noise.canvas, 0, 0, w, h, 0, 0, width, height);
   }
   ctx.globalAlpha = 1;
-  ctx.strokeStyle = "rgba(22,22,22,0.43)";
-  ctx.lineWidth = 0.82;
-  ctx.beginPath();
-  for (let i = 0; i < 4600; i++) {
-    const x = random() * width;
-    const y = random() * height;
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + random() * 11 - 5.5, y + random() * 7 - 3.5);
-  }
-  ctx.stroke();
+  fibres(ctx, random, 7100, 0.38);
 }
 
-// 紙面のメッシュは平面なので、色と高さに同じ折れ筋を描き、インクの下にも陰影をつなげる。
+function fibres(ctx: CanvasRenderingContext2D, random: () => number, count: number, alpha: number) {
+  for (const tone of [30, 231]) {
+    ctx.strokeStyle = `rgba(${tone},${tone},${tone},${alpha})`;
+    ctx.lineWidth = tone === 30 ? 0.77 : 0.6;
+    ctx.beginPath();
+    for (let i = 0; i < count; i++) {
+      const x = random() * width;
+      const y = random() * height;
+      const dx = (0.5 - random()) * (3 + 18 * random());
+      const dy = (0.5 - random()) * (2 + 10 * random());
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + 0.52 * dx, y + 0.47 * dy + (random() - 0.5) * 3, x + dx, y + dy);
+    }
+    ctx.stroke();
+  }
+}
+
+// 細かな折れ筋は色と高さで位置をそろえ、インクの下にも陰影をつなげる。
 function crease(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -153,7 +161,7 @@ function makePaper() {
       const fade = Math.max(0, 1 - edge / 24);
       const scuff = fade * fade * fade * (18 + random() * 24);
       tooth[x + y * width] = pixels.data[i];
-      const shade = 242 + (pixels.data[i] - 127) * 0.38 - scuff;
+      const shade = 242 + (pixels.data[i] - 127) * 0.31 - scuff;
       pixels.data[i] = shade;
       pixels.data[i + 1] = shade - 2;
       pixels.data[i + 2] = shade - 8 - scuff * 0.18;
@@ -218,14 +226,39 @@ export function dryMarker(ctx: CanvasRenderingContext2D) {
     const paper = value >= 183;
     if (paper) continue;
     const fiber = tooth[top * width + (i >> 2)];
-    const dry = Math.max(0, 109 - fiber);
+    const dry = Math.max(0, 112 - fiber);
     const fade = Math.min(1, Math.max(0, (value - 10) * 0.11));
-    const scatter = fade * ((126 - fiber) * 0.31 + Math.min(166, dry * dry * 0.112));
+    const scatter = fade * ((126 - fiber) * 0.225 + Math.min(63, dry * dry * 0.054));
     pixels[i] += scatter;
     pixels[i + 1] += scatter;
     pixels[i + 2] += scatter * 0.94;
   }
   ctx.putImageData(stamp, 0, top);
+}
+
+let board: HTMLCanvasElement | undefined;
+
+export function createCueCover() {
+  if (!board) {
+    const back = sheet();
+    let state = 93455;
+    const random = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296;
+    back.fillStyle = "#f3e9d9";
+    back.fillRect(0, 0, width, height);
+    back.globalAlpha = 0.32;
+    back.drawImage(stock().relief, 0, 0);
+    back.globalAlpha = 1;
+    fibres(back, random, 11900, 0.19);
+    for (const edge of [0, width]) {
+      smudge(back, edge, 382, 141, 244, 0.16);
+      smudge(back, edge, height, 82, 132, 0.19);
+      crease(back, edge, height - 54, edge ? 2.2 : 0.91, 86, 3, 0.29);
+    }
+    board = back.canvas;
+  }
+  const texture = new CanvasTexture(board);
+  texture.anisotropy = 4;
+  return texture;
 }
 
 export function createCuePaperBump() {

@@ -3,8 +3,56 @@ import { takeNode } from "./models";
 import type { Person, PersonMaterial } from "./newsHead";
 import type { CastAssets } from "./newsWardrobe";
 import { createCueCardTexture } from "./newsCueCardTextures";
-import { createCuePaperBump } from "./newsCuePaper";
+import { createCueCover, createCuePaperBump } from "./newsCuePaper";
 import { bindCueShadow } from "./newsCueShadow";
+
+const sheetAngle = Math.PI / 18;
+
+// 指腹との接点は紙面の両端に残す。束から浮きやすい中央と
+// 下端だけにわずかなたわみを付けて、ページをめくっても影をつなげる。
+function pageGeometry() {
+  const sheet = new THREE.PlaneGeometry(0.4, 0.3, 48, 36);
+  const { position } = sheet.attributes;
+  const { smoothstep } = THREE.MathUtils;
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i),
+      y = position.getY(i);
+    const middle = 1 - smoothstep(Math.abs(x), 0.085, 0.121);
+    const corner = smoothstep(-y, 0.091, 0.144);
+    const free = (middle + corner * (1 - middle)) * (1 - smoothstep(y, 0.098, 0.13));
+    const wave = 0.0011 + 0.00057 * Math.cos(x * 49 - y * 12) + 0.00031 * Math.sin(88 * x + y * 64);
+    const curl = 0.0011 * corner * (1 + Math.sin(38 * x - 0.47));
+    position.setZ(i, free * (wave + curl));
+  }
+  sheet.computeVertexNormals();
+  return sheet.rotateX(-sheetAngle);
+}
+
+function bookGeometry(source: THREE.BufferGeometry, name: string) {
+  const page = name === "CuePage";
+  if (page) return pageGeometry();
+  const cover = name === "CueCover";
+  const stack = name === "CuePaper";
+  if (!cover && !stack) return source;
+  const { position, normal } = source.rotateX(sheetAngle).attributes;
+  if (cover) {
+    const uv = new THREE.Float32BufferAttribute(new Float32Array(2 * position.count), 2);
+    for (let i = 0; i < position.count; ++i) {
+      const x = Math.abs(normal.getX(i)) > 0.5 ? position.getZ(i) : position.getX(i);
+      const y = Math.abs(normal.getY(i)) > 0.5 ? position.getZ(i) : position.getY(i);
+      uv.setXY(i, x / 0.406 + 0.5, y / 0.306 + 0.5);
+    }
+    source.setAttribute("uv", uv);
+  } else {
+    // 元の束は表紙から1.5mm、表の紙から1mm浮いている。
+    // 同じ平面でのちらつきを避ける分だけ隙間を残す。
+    for (let i = 0; i < position.count; ++i) {
+      const back = position.getZ(i) < -0.0045;
+      position.setZ(i, back ? -0.00945 : -0.00005);
+    }
+  }
+  return source.rotateX(-sheetAngle);
+}
 
 export interface CueCardText {
   lines: string[];
@@ -39,7 +87,10 @@ export class NewsCueCard extends THREE.Group {
     this.restTilt = crew ? 0 : -THREE.MathUtils.degToRad(10);
     for (const node of [book, sheet]) {
       for (const part of node.parts) {
-        const mesh = new THREE.Mesh(part.geometry, node === sheet ? this.page : material(part));
+        const mesh = new THREE.Mesh(
+          bookGeometry(part.geometry, part.materialName),
+          node === sheet ? this.page : material(part)
+        );
         mesh.name = part.materialName;
         mesh.position.subVectors(node.origin, book.origin);
         // AD の握りは紙を10度傾けた状態で収録済み。キャスターは紙面の
@@ -66,6 +117,15 @@ export class NewsCueCard extends THREE.Group {
     this.page.map = createCueCardTexture(text.lines, { accent: text.accent, margin });
     this.page.emissiveMap = this.page.map;
     this.page.bumpMap ??= createCuePaperBump();
+    const blank = first && this.cover instanceof THREE.MeshStandardMaterial;
+    if (blank) {
+      const kraft = createCueCover();
+      this.cover.color.set("#cfb586");
+      this.cover.map = this.cover.bumpMap = kraft;
+      this.cover.bumpScale = 0.00042;
+      this.cover.roughness = 0.93;
+      this.cover.needsUpdate = true;
+    }
     this.page.needsUpdate = true;
     if (!first) this.flip = 1;
   }
@@ -85,6 +145,7 @@ export class NewsCueCard extends THREE.Group {
     this.page.map?.dispose();
     this.page.bumpMap?.dispose();
     this.page.dispose();
+    if (this.cover instanceof THREE.MeshStandardMaterial) this.cover.map?.dispose();
     this.cover.dispose();
   }
 }

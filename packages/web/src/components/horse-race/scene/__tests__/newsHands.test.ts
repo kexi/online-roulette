@@ -363,6 +363,38 @@ it("ADがカンペを支える両肘の内側は体積を保ち、深い折り�
   }
 });
 
+it("カンペの両端は指腹の接する面に残り、束の上で中央と下端がたわむ", () => {
+  for (const actor of cast.actors) {
+    skinAt(actor, sampleAction("cue", 1.3));
+    const card = actor.group.getObjectByName(actor.group.name + "_Card")!;
+    const tilt = actor.group.name === "AD" ? Math.PI / 18 : 0;
+    const part = (name: string) => {
+      const mesh = card.getObjectByName(name) as Mesh;
+      const local = new Matrix4().makeRotationX(tilt).multiply(mesh.matrix);
+      const { position } = mesh.geometry.attributes;
+      return Array.from({ length: position.count }, (_, i) =>
+        new Vector3().fromBufferAttribute(position, i).applyMatrix4(local)
+      );
+    };
+    const edge = part("CueCover");
+    const stack = part("CuePaper");
+    const sheet = part("CuePage");
+    const height = (p: Vector3) => p.z;
+    const support = sheet.filter(p => Math.abs(p.x) > 0.123 && Math.abs(p.y) < 0.09);
+    expect(support.length).toBeGreaterThan(0);
+    expect(Math.max(...support.map(p => Math.abs(p.z)))).toBeLessThan(0.00001);
+    const bow = Math.max(...sheet.map(height));
+    expect(bow).toBeGreaterThan(0.001);
+    expect(bow).toBeLessThan(0.005);
+    const gaps = [
+      Math.min(...stack.map(height)) - Math.max(...edge.map(height)),
+      Math.min(...sheet.map(height)) - Math.max(...stack.map(height)),
+    ];
+    expect(Math.min(...gaps)).toBeGreaterThan(0);
+    expect(Math.max(...gaps)).toBeLessThan(0.0001);
+  }
+});
+
 it("カンペの表紙と裏表紙の影は3人それぞれの実際の指腹に追従する", () => {
   const renderer = {} as WebGLRenderer;
   const scene = new Scene(),
