@@ -58,10 +58,33 @@ it("一言コメントでは視線が肩より先に移ってからサブがう�
   const start = at("sub", 0.12, camera);
   expect(start.gazeYaw).toBeLessThan(-0.21);
   expect(start.turn).toBeCloseTo(0, 8);
-  expect(at("sub", 1.57, camera).pitch).toBeGreaterThan(0.04);
+  const listening = at("sub", 1.12, camera);
+  const nodding = at("sub", 1.57, camera);
+  expect(nodding.pitch - listening.pitch).toBeGreaterThan(0.04);
+  expect(nodding.pitch + nodding.gazeDown).toBeCloseTo(listening.pitch + listening.gazeDown, 4);
+  const pair = [at("main", 1.9, camera), at("sub", 1.9, camera)];
+  expect(pair[0].pitch + pair[0].gazeDown).toBeGreaterThan(0);
+  expect(pair[1].pitch + pair[1].gazeDown).toBeLessThan(0);
+  for (const actor of pair) {
+    expect(Math.abs(actor.turn + actor.yaw)).toBeGreaterThan(0.84);
+    expect(Math.abs(actor.gazeYaw - actor.turn - actor.yaw)).toBeLessThan(0.29);
+  }
   expect(at("sub", 1.57, camera).voice).toBeUndefined();
   expect(at("main", 1.57, camera).voice).toBeDefined();
   expect(Math.abs(at("sub", 3.199, camera).gazeYaw)).toBeLessThan(0.01);
+});
+
+it("原稿から目線を戻すとき、頭を先に上げて正面をにらまない", () => {
+  const at = directSegment({ ...closing, id: "headline", shot: "mainSingle", speaker: "main", seconds: 6 });
+  const camera = new Vector3();
+  const read = at("main", 2.5, camera);
+  const up = at("main", 2.85, camera);
+  expect(read.pitch).toBeGreaterThan(0.15);
+  expect(read.gazeDown).toBeGreaterThan(0.29);
+  expect(up.pitch).toBeLessThan(0.052);
+  expect(up.reading).toBeLessThan(0.24);
+  expect(up.gazeDown).toBeLessThan(0.052);
+  expect(at("main", 3, camera).lookAway).toBe(0);
 });
 
 it("無言の形状確認では、検査用の正面視線をスタジオのレンズへ向けない", () => {

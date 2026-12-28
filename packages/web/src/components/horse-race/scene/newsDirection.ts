@@ -27,16 +27,16 @@ export function directSegment(segment: NewsSegment, caption?: string) {
     const turnAway: [number, number, number, number] = main ? [0.99, 1.52, 2.43, 3.1] : [0.018, 0.53, 2.55, 3.18];
     const turn = (time: number) => hold(time, ...turnAway);
     const other = comment ? turn(t) : 0;
-    const facing = (main ? 0.388 : -0.431) * other;
-    const look = comment ? (main ? 0.786 : -0.801) * turn(t + 0.127) : 0;
-    const shoulders = comment ? (main ? 0.108 : -0.123) * turn(t - 0.18) : 0;
-    const notes = main && introduction ? hold(t, 2.28, 2.49, 2.76, 3.07) : 0;
+    const facing = (main ? 0.827 : -0.769) * other;
+    const look = comment ? (main ? 1.276 : -1.242) * turn(t + (main ? 0.075 : 0.127)) : 0;
+    const shoulders = comment ? (main ? 0.265 : -0.262) * turn(t - 0.18) : 0;
+    const notes = main && introduction ? hold(t, 2.28, 2.49, 2.6, 2.9) : 0;
     const checking = segment.shot === "wall" || (id === "opening" && !main);
-    const paper = checking ? hold(t, 0.08, 0.46, 0.98, 1.47) : notes;
+    const paper = checking ? hold(t, 0.08, 0.46, 0.88, 1.295) : notes;
     const eyesOnPaper = checking
-      ? hold(t, 0.04, 0.19, 1.0, 1.18)
+      ? hold(t, 0.04, 0.19, 0.987, 1.204)
       : main && introduction
-        ? hold(t, 2.2, 2.29, 2.72, 2.86)
+        ? hold(t, 2.2, 2.29, 2.708, 2.891)
         : 0;
     const listeningNod = listener
       ? 0.058 * hold(t, 1.36, 1.54, 1.6, 1.93) + 0.024 * hold(t, 1.93, 2.05, 2.09, 2.31)
@@ -53,7 +53,7 @@ export function directSegment(segment: NewsSegment, caption?: string) {
           0.011 * hold(rhythm, 3.53, 3.62, 3.87, 3.93)
         : 0;
     const returning = main ? 0.004 : -0.009;
-    const pitch = finish + settle + listeningNod + 0.176 * paper;
+    const pitch = finish + settle + listeningNod + 0.176 * paper + (main ? 0.016 : -0.034) * other;
     const soft = 1 - 0.74 * bow;
     return {
       camera: atCamera ? camera : null,
@@ -64,7 +64,7 @@ export function directSegment(segment: NewsSegment, caption?: string) {
       turn: shoulders,
       lean: 0.026 * paper + 0.3 * listeningNod + 0.019 * other,
       gazeYaw: look + prompter,
-      gazeDown: 0.327 * eyesOnPaper + 0.17 * bow,
+      gazeDown: 0.327 * eyesOnPaper + 0.17 * bow + ((main ? 0.002 : -0.031) - listeningNod) * other,
       lookAway: Math.max(other, eyesOnPaper, bow),
       smile: (agree + closingSmile) * soft,
       soften: bow,

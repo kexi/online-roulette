@@ -149,7 +149,7 @@ export class NewsAnchor {
         direction.camera,
         direction.lookAway,
         direction.gazeYaw,
-        direction.gazeDown - direction.reading * 0.101 + pose.down * 0.145,
+        direction.gazeDown - direction.reading * direction.lookAway * 0.101 + pose.down * 0.145,
         this.head.rotation.y + pose.turn
       );
     } else this.head.setGaze(holdReferencePose ? 0 : gaze, pose.down + (holding ? 0.64 * pose.cue : 0));
@@ -165,10 +165,15 @@ export class NewsAnchor {
     const emphasis = talking ? 0.13 + 0.18 * Math.sin(t * 3.06 + idle) : 0;
     const smile = cornerLift ?? relaxed * (1 - 0.43 * this.open);
     const lowered = (direction?.soften ?? 0) * 0.46;
+    // GNM の Cheek は頬骨の上で終わり、まぶたの自由縁には作用しない。
+    // 下瞼を持ち上げる成分は発音の強さと微笑みの両方に合わせる。
+    const expressive = delivery && this.role === "sub";
+    const lowerLid = expressive ? 0.42 * relaxed + 0.35 * this.open + 0.19 * emphasis : undefined;
     this.head.setExpression(speech ?? this.open, Math.max(blink, closure ?? 0, lowered), smile, {
       lips: delivery?.lips ?? (pose.dance ? 0 : vowels * Math.min(1, this.open * 1.55)),
       reveal: delivery?.teeth,
-      cheek: 0.8 * (cornerLift ?? relaxed),
+      tighten: lowerLid,
+      cheek: 0.8 * (cornerLift ?? relaxed) + (delivery ? 0.23 * this.open : 0),
       brows: pose.dance ? 0.27 * smile + 0.19 * (speech ?? 0) : emphasis + 0.23 * relaxed - 0.44 * reading,
     });
   }
