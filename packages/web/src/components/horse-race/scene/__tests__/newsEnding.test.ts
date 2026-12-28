@@ -3,6 +3,8 @@ import * as THREE from "three";
 import { afterEach, expect, it, vi } from "vitest";
 import type { NewsSegment } from "../../../../utils/raceNews";
 import { RaceScene } from "../RaceScene";
+import { MotionBudget } from "../newsMotionBudget";
+import { ClothClock } from "../newsClothClock";
 import { NewsStudio } from "../newsStudio";
 import { loadChoreography, planNewsEnding } from "../newsEnding";
 import { lastPoseSeconds, walkOnPose, walkOnSeconds } from "../newsWalkOn";
@@ -46,7 +48,14 @@ function program(withAD = true) {
   const presenter = (x: number) => {
     const group = new THREE.Group();
     group.position.set(x, 0.08, -0.55);
-    return { group, setSpeaking: vi.fn(), setLook: vi.fn(), resume: vi.fn(), update: vi.fn() };
+    return {
+      group,
+      clothClock: new ClothClock(x > 0),
+      setSpeaking: vi.fn(),
+      setLook: vi.fn(),
+      resume: vi.fn(),
+      update: vi.fn(),
+    };
   };
   const anchors = { main: presenter(-0.85), sub: presenter(0.85) };
   const crew = withAD ? presenter(-0.75) : null;
@@ -61,6 +70,7 @@ function program(withAD = true) {
     scene,
     anchors,
     crew,
+    motion: new MotionBudget(),
     keys: [],
     contacts: [],
     screens: { setMode: vi.fn() },
@@ -71,6 +81,19 @@ function program(withAD = true) {
   });
   return { studio, anchors, crew, monitor, chair };
 }
+
+it("処理が遅れたときは布の更新を交互にし、放送終了で解除する", () => {
+  const { studio } = program();
+  const modes = () => studio.performers.map(actor => actor!.clothClock.requested);
+  studio.frameInterval(0.1);
+  expect(modes()).toEqual(["full", "full", "full"]);
+  for (let i = 0; i < 24; ++i) studio.frameInterval(i % 2 ? 0.05 : 1 / 30);
+  expect(modes()).toEqual(["follow", "sample", "follow"]);
+  studio.frameInterval(1 / 30);
+  expect(modes()).toEqual(["sample", "follow", "sample"]);
+  studio.setOnAir(false);
+  expect(modes()).toEqual(["full", "full", "full"]);
+});
 
 it("ダンスを含む実尺で録画を終え、カンペは通常の締めまでを数える", () => {
   const { studio } = program();

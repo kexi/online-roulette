@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { ClothDetail } from "./newsMotionBudget";
 import { layerContact } from "./newsContact";
 import { deskContact } from "./newsDeskContact";
 import { bindPalms } from "./newsPalm";
@@ -548,7 +549,7 @@ export class NewsSkeleton {
   }>;
   private readonly lap: LapContact;
   private readonly sleeves: SleeveFit;
-  private readonly separate: () => void;
+  private readonly separate: ReturnType<typeof layerContact>;
   private readonly palms: (() => void)[] = [];
   private readonly deskContact?: () => void;
   private atDesk = false;
@@ -639,12 +640,15 @@ export class NewsSkeleton {
     }
   }
 
-  settleHem() {
-    for (const update of this.palms) update();
+  private readonly fit = () => {
     this.sleeves.apply();
     if (this.atDesk) this.deskContact?.();
     this.lap.apply(this.torso);
-    this.separate();
+  };
+
+  settleHem(detail: ClothDetail = "full") {
+    for (const update of this.palms) update();
+    this.separate(detail, this.fit);
   }
 
   private attach(mesh: THREE.SkinnedMesh, role: Person) {

@@ -78,7 +78,8 @@ async function start() {
   let playing = !params.has("pause");
   let pending = 0;
   let previous = 0;
-  function draw(dt = 0) {
+  function draw(dt = 0, interval = 0) {
+    studio.frameInterval(document.hidden ? 0 : interval);
     for (const rig of rigs) rig.visible = bones;
     if (director) {
       director.draw(frame, dt, wide);
@@ -95,10 +96,11 @@ async function start() {
     element("bones").setAttribute("aria-pressed", String(bones));
   }
   function tick(now: number) {
-    const seconds = previous ? (now - previous) * 0.001 * Number(element("speed").value) : 0;
+    const interval = previous ? (now - previous) * 0.001 : 0;
+    const seconds = interval * Number(element("speed").value);
     previous = now;
     frame = (frame + score.fps * seconds) % frames;
-    draw(seconds);
+    draw(seconds, interval);
     if (playing) pending = requestAnimationFrame(tick);
   }
   function pause() {

@@ -644,6 +644,7 @@ export class NewsDynamics {
   private readonly hair: Lattice;
   private readonly contact: HairContact;
   private readonly clothing: Lattice[] = [];
+  private readonly loose: Lattice[] = [];
   private time = 0;
   private readonly last = new THREE.Quaternion();
   private readonly current = new THREE.Quaternion();
@@ -716,6 +717,7 @@ export class NewsDynamics {
         );
         skirt.bind(mesh.geometry, shoulder, center);
         this.clothing.push(skirt);
+        this.loose.push(skirt);
         continue;
       }
       const trouser = ["Trousers", "StaffPants"].includes(mesh.name);
@@ -789,7 +791,10 @@ export class NewsDynamics {
     this.waking = true;
   }
 
-  update(dt: number, breath: number, lift = 0, wind: NewsWind = stillAir) {
+  update(dt: number, breath: number, lift = 0, wind: NewsWind = stillAir, follow = false) {
+    // スカートは膝の加速度で大きく振れる。物理を交互に解く間も
+    // 手足に密着しない裾と髪の格子は同じ時間軸で積分する。
+    const active = follow ? this.loose : this.clothing;
     const elapsed = this.waking ? 0 : Math.max(0, Math.min(0.1, dt));
     if (this.waking) {
       // 休止中の首の回転は慣性に含めず、毛束の頭に対する形だけを引き継ぐ。
@@ -806,7 +811,7 @@ export class NewsDynamics {
     const moved = this.remainder >= STEP;
     if (moved) {
       this.hair.orient(this.body, elapsed);
-      for (const cloth of this.clothing) cloth.orient(this.body, elapsed);
+      for (const cloth of active) cloth.orient(this.body, elapsed);
     }
     while (this.remainder >= STEP) {
       this.time += STEP;
@@ -814,7 +819,7 @@ export class NewsDynamics {
       const alpha = 1 - this.remainder / elapsed;
       this.current.slerpQuaternions(this.last, this.head.quaternion, alpha);
       this.hair.step(this.current, 0, 0, wind, this.time);
-      for (const cloth of this.clothing)
+      for (const cloth of active)
         cloth.step(
           this.current,
           THREE.MathUtils.lerp(this.breath, breath, alpha),
@@ -828,7 +833,7 @@ export class NewsDynamics {
     this.lift = lift;
     // 一時停止中の姿勢変更でも、前フレームの押し戻しを累積させない。
     this.contact.update();
-    this.hair.apply(this.current);
-    for (const cloth of this.clothing) cloth.apply(this.current);
+    if (!follow) this.hair.apply(this.current);
+    for (const cloth of active) cloth.apply(this.current);
   }
 }

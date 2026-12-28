@@ -1,4 +1,5 @@
 import { danceDepth, DanceDirector, type Choreography } from "./newsDance";
+import { MotionBudget } from "./newsMotionBudget";
 import { inShot, showPerformer } from "./newsInShot";
 import { directSegment } from "./newsDirection";
 import { cameraPose, greetingSeconds, studioView } from "./newsCameras";
@@ -212,6 +213,7 @@ export class NewsStudio {
   private readonly contacts: THREE.Object3D[];
   private readonly frameSize = new THREE.Vector2(1, 1);
   private onAir = false;
+  private readonly motion = new MotionBudget();
   /** 映す前に、シェーダーとテクスチャを少しずつ用意する（進めるのはシーン側） */
   readonly shaders: ShaderWarmup;
 
@@ -333,6 +335,13 @@ export class NewsStudio {
 
   get performers() {
     return [this.anchors.main, this.anchors.sub, this.crew] as const;
+  }
+
+  frameInterval(seconds: number) {
+    this.motion.advance(seconds);
+    for (const [index, actor] of this.performers.entries()) {
+      if (actor) actor.clothClock.requested = this.motion.detail(index);
+    }
   }
 
   /** 引っかからずに映せるか */
@@ -523,6 +532,7 @@ export class NewsStudio {
     if (this.onAir === onAir) return;
     this.onAir = onAir;
     if (!onAir) {
+      this.frameInterval(0);
       this.clearDance();
       this.ending = undefined;
     }

@@ -885,6 +885,45 @@ it.each(["main", "sub"] as const)("%sの歩行から踊りの最初のコマへ�
   actor.dispose();
 });
 
+it("軽量再生でもダンスの指先、両袖口、スカートの裾は現在の関節と膝を追う", async () => {
+  const full = await buildActor("sub");
+  const live = await buildActor("sub");
+  const pairs = ["StudioBlouse", "Skirt", "Skin"].map(name => {
+    const a = mesh(full.group, name) as THREE.SkinnedMesh;
+    const b = mesh(live.group, name) as THREE.SkinnedMesh;
+    const { uv, _cloth: cut, position } = a.geometry.attributes;
+    const indices = [];
+    for (let i = 0; i < position.count; ++i) {
+      const tip = name === "Skin" || (uv.getY(i) > 0.95 && (name === "Skirt" || cut.getY(i) !== 0));
+      if (tip) indices.push(i);
+    }
+    expect(indices.length).toBeGreaterThan(50);
+    return { a, b, indices };
+  });
+  const p = new THREE.Vector3(),
+    q = new THREE.Vector3();
+  for (let frame = 363; frame <= 372; ++frame) {
+    const pose = sampleFrame(dance, frame).actors[1];
+    live.clothClock.requested = frame % 2 ? "sample" : "follow";
+    full.update(1 / 30, pose);
+    live.update(1 / 30, pose);
+    full.group.updateMatrixWorld(true);
+    live.group.updateMatrixWorld(true);
+    for (const { a, b, indices } of pairs) {
+      let max = 0;
+      for (const i of indices) {
+        a.localToWorld(a.getVertexPosition(i, p));
+        b.localToWorld(b.getVertexPosition(i, q));
+        max = Math.max(max, p.distanceTo(q));
+      }
+      expect(max, a.name).toBeLessThan(0.0001);
+    }
+  }
+  expect(live.clothClock.detail).toBe("follow");
+  full.dispose();
+  live.dispose();
+});
+
 it.each(["main", "sub"] as const)("%sの長袖は挙手時も二の腕の太さが急変せず、手首を覆う", async role => {
   const actor = await buildActor(role);
   const sleeve = mesh(actor.group, role === "sub" ? "SleeveF" : "SleeveM") as THREE.SkinnedMesh;

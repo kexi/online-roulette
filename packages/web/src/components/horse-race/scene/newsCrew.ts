@@ -16,7 +16,7 @@ export class NewsCrew {
   readonly group = new THREE.Group();
   private readonly head: NewsHead;
   private readonly dynamics: NewsDynamics;
-  private readonly clothClock = new ClothClock(false);
+  readonly clothClock = new ClothClock(false);
   private readonly tissue: NewsTissue;
   private readonly rig: NewsSkeleton;
   private readonly card: NewsCueCard;
@@ -70,9 +70,11 @@ export class NewsCrew {
     const step = this.clothClock.sample(dt, pose, wind, this.card.visible);
     const simulate = step !== undefined;
     if (simulate) {
-      this.tissue.update(step);
-      this.dynamics.update(step, breath, shake + pose.raise + pose.cue, wind);
-      this.rig.settleHem();
+      const detail = this.clothClock.detail;
+      const follow = detail === "follow";
+      if (!follow) this.tissue.update(step);
+      this.dynamics.update(step, breath, shake + pose.raise + pose.cue, wind, follow);
+      this.rig.settleHem(detail);
     }
     this.seatRadio?.(dt);
   }

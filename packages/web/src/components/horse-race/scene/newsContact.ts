@@ -1,4 +1,6 @@
 import { Bone, BufferAttribute, Group, MathUtils, Matrix4, SkinnedMesh, Vector3 } from "three";
+import type { ClothDetail } from "./newsMotionBudget";
+import { clothHistory } from "./newsClothHistory";
 import { jacketFit } from "./newsJacketFit";
 import { changedClothNormals } from "./newsClothNormals";
 import type { Person } from "./newsHead";
@@ -396,14 +398,13 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
   const inputs = layers.map((_, i) => layers.slice(0, i).map(layer => layer.bounds));
   const resolveTorso = torsoContact(nodes, hip);
   const shoulder = role === "AnchorM" ? jacketFit(nodes) : undefined;
-  const finish = nodes
-    .filter(
-      mesh =>
-        shirts.has(mesh.name) || mesh.name.includes("Sleeve") || ["Skirt", "Trousers", "StaffPants"].includes(mesh.name)
-    )
-    .map(fittedNormals);
+  const garments = nodes.filter(
+    mesh =>
+      shirts.has(mesh.name) || mesh.name.includes("Sleeve") || ["Skirt", "Trousers", "StaffPants"].includes(mesh.name)
+  );
+  const finish = garments.map(fittedNormals);
   const torso = skeleton.getBoneByName("Torso")!;
-  return () => {
+  const solve = clothHistory(garments, () => {
     pelvis.updateWorldMatrix(true, true);
     root.makeTranslation(hip.x, hip.y, hip.z).multiply(inverse.copy(pelvis.matrixWorld).invert());
     skeleton.bones.forEach((bone, i) => {
@@ -416,6 +417,9 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
     );
     resolveTorso(palette);
     shoulder?.(palette);
+  });
+  return (mode: ClothDetail = "full", fit: () => void = () => {}) => {
+    solve(mode, fit);
     for (const update of finish) update();
   };
 }

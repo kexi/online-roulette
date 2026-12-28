@@ -1989,6 +1989,7 @@ export class RaceScene {
     studio?.setOnAir(onAir);
     const inStudio = studio && onAir && !this.replay;
     if (inStudio) {
+      studio.frameInterval(document.hidden ? 0 : elapsed);
       studio.update(this.news?.time ?? 0);
       studio.render();
       // 録画はニュースの最後まで続ける（スタジオも同じキャンバスに描いている）

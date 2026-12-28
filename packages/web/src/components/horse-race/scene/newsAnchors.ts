@@ -33,7 +33,7 @@ export class NewsAnchor {
   private readonly head: NewsHead;
   private readonly card: NewsCueCard;
   private readonly dynamics: NewsDynamics;
-  private readonly clothClock: ClothClock;
+  readonly clothClock: ClothClock;
   private readonly tissue: NewsTissue;
   private readonly rig: NewsSkeleton;
   private readonly followLapel: () => void;
@@ -154,10 +154,12 @@ export class NewsAnchor {
     const step = this.clothClock.sample(dt, pose, wind, holding);
     const simulate = step !== undefined;
     if (simulate) {
-      this.tissue.update(step);
-      this.dynamics.update(step, breath, pose.raise + pose.reach, wind);
+      const detail = this.clothClock.detail;
+      const follow = detail === "follow";
+      if (!follow) this.tissue.update(step);
+      this.dynamics.update(step, breath, pose.raise + pose.reach, wind, follow);
       this.handCloth?.(pose, wind.speed);
-      this.rig.settleHem();
+      this.rig.settleHem(detail);
     }
     this.followLapel();
     const blink = holdReferencePose ? 0 : blinkWeight(t - this.blinkStart);

@@ -114,3 +114,34 @@ it.each([false, true])("胴体の回旋時も表裏それぞれへの押し戻�
   expect(shirt.getZ(2)).toBeCloseTo(0.12, 7);
   if (interleaved) expect(shirt.array[4]).toBe(7);
 });
+
+it.each([false, true])("負荷調整中も現在の腕に沿わせ、前回の接触量だけを一度足す（交互配置 %s）", interleaved => {
+  const surface = (z: number) => [
+    [-0.1, 0.25, z],
+    [0.1, 0.25, z],
+    [0, 0.4, z],
+  ];
+  const { lining, shirt, resolve } = outfit(
+    [...surface(0.09), ...surface(-0.08)],
+    [
+      [0.02, 0.295, 0.082],
+      [-0.02, 0.295, -0.07],
+      [0, 0.31, 0.12],
+    ],
+    interleaved
+  );
+  let bend = 0.001;
+  const fit = () => shirt.setY(2, shirt.getY(2) + bend);
+  resolve("sample", fit);
+  const contact = shirt.getZ(0);
+  expect(contact).toBeGreaterThan(0.09);
+  for (let i = 0; i < 3; ++i) lining.setZ(i, 0.073);
+  bend = -0.019;
+  resolve("follow", fit);
+  expect(shirt.getY(2)).toBeCloseTo(0.291, 6);
+  expect(shirt.getZ(0)).toBeCloseTo(contact, 7);
+  if (interleaved) expect(shirt.array[4]).toBe(7);
+  shirt.setZ(0, 0.082);
+  resolve("full");
+  expect(shirt.getZ(0)).toBeCloseTo(0.082, 7);
+});
