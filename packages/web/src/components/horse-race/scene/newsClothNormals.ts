@@ -1,5 +1,19 @@
 import { BufferAttribute, type BufferGeometry } from "three";
 
+/** 型紙・袖・接触で共通の更新印を参照し、描画直前に最終形だけを使う。 */
+export function changedClothNormals(geometry: BufferGeometry) {
+  const { position } = geometry.attributes;
+  const source = position instanceof BufferAttribute ? position : position.data;
+  const update = clothNormals(geometry);
+  let seen = source.version;
+  return () => {
+    const changed = source.version !== seen;
+    if (!changed) return;
+    update();
+    seen = source.version;
+  };
+}
+
 /**
  * 布を腕・腿・胴体の順に沿わせた後の面法線を、面積を重みとして頂点で平均する。
  * 途中の形に対する法線は描画にも次の接触判定にも使わない。型紙の段階で配列を

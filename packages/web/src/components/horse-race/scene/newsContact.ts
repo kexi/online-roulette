@@ -1,6 +1,6 @@
 import { Bone, Group, MathUtils, Matrix4, SkinnedMesh, Vector3 } from "three";
 import { jacketFit } from "./newsJacketFit";
-import { clothNormals } from "./newsClothNormals";
+import { changedClothNormals } from "./newsClothNormals";
 import type { Person } from "./newsHead";
 
 // 衣装の重なり順は固定。腰の周囲を円筒座標で調べ、内側の層を突き抜けた
@@ -87,6 +87,7 @@ class Layer {
       p = new Vector3(),
       n = new Vector3();
     const normal = new Matrix4();
+    let moved = false;
     this.bounds.clear();
     for (const i of this.ids) {
       const base = palette[skinIndex.getX(i)],
@@ -130,13 +131,12 @@ class Layer {
           n.transformDirection(normal.invert());
           p.addScaledVector(n, push);
           position.setXYZ(i, p.x, p.y, p.z);
+          moved = true;
         }
       }
       if (!outer) this.bounds.add(a.x, a.y, a.z, this.mesh.name === "StaffPants");
     }
-    if (inner.length) {
-      position.needsUpdate = true;
-    }
+    if (moved) position.needsUpdate = true;
   }
 }
 
@@ -279,7 +279,7 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
 // スラックスの腰には立位で平均した法線が既にある。着席姿勢の折れ目で
 // 上書きすると、脚を伸ばしても股上に深いV字の陰が残る。裾は毎フレーム更新する。
 function fittedNormals(mesh: SkinnedMesh) {
-  const update = clothNormals(mesh.geometry);
+  const update = changedClothNormals(mesh.geometry);
   const { _hip: hip, normal } = mesh.geometry.attributes;
   if (!hip) return update;
   const seat: number[] = [];
