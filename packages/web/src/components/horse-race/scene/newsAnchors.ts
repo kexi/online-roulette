@@ -4,6 +4,7 @@ import { NewsCueCard, type CueCardText } from "./newsCueCard";
 import { NewsDynamics } from "./newsDynamics";
 import { NewsTissue } from "./newsTissue";
 import * as THREE from "three";
+import type { Direction } from "./newsDirection";
 import { newsCast } from "./newsCast";
 import { stillAir, type NewsWind } from "./newsWind";
 import { dressBody, pinToLapel, type CastAssets } from "./newsWardrobe";
@@ -59,6 +60,7 @@ export class NewsAnchor {
     const person = PREFIX[role];
     this.performance = newsCast[person].performance;
     this.random = createRandom(this.performance.seed);
+    this.nextBlinkAt = role === "main" ? 1.51 : 2.67;
     const origin = dressBody(files, person, this.body, material);
     this.group.name = person;
     this.head = new NewsHead(files, person, origin, material);
@@ -90,9 +92,11 @@ export class NewsAnchor {
     this.targetYaw = yaw;
   }
 
-  update(dt: number, pose: NewsPose = neutral, wind: NewsWind = stillAir) {
+  update(dt: number, pose: NewsPose = neutral, wind: NewsWind = stillAir, direction?: Direction) {
     this.time += dt;
-    this.updateMouth(dt);
+    const delivery = direction?.voice;
+    if (delivery) this.open = delivery.jaw;
+    else this.updateMouth(dt);
     this.updateBlink();
 
     // うなずきは減衰するバネ。話している間は文の区切りで小さくうなずく
@@ -114,12 +118,12 @@ export class NewsAnchor {
     if (holdReferencePose) {
       this.head.rotation.set(pose.pitch, pose.yaw, pose.roll ?? 0.036, "YXZ");
     } else {
-      // 話している間は頭が少し動く。聞いている間はほとんど動かない
+      // 話している間は頭が少し動く。聞いている間はほとんど動かない。
       const talk = this.speaking ? 1 : 0.35;
       this.head.rotation.set(
-        pose.pitch + this.nod * 0.12 + Math.sin(t * 1.9 + idle) * 0.012 * talk,
-        pose.yaw + this.yaw + Math.sin(t * 0.7 + idle) * 0.02 * talk,
-        Math.sin(t * 0.53 + idle) * 0.012,
+        pose.pitch + (direction?.pitch ?? 0) + this.nod * 0.12 + Math.sin(t * 1.9 + idle) * 0.012 * talk,
+        pose.yaw + (direction?.yaw ?? this.yaw) + Math.sin(t * 0.7 + idle) * 0.02 * talk,
+        (direction?.roll ?? 0) + Math.sin(t * 0.53 + idle) * 0.012,
         "YXZ"
       );
     }
@@ -140,20 +144,30 @@ export class NewsAnchor {
     this.followLapel();
     const blink = holdReferencePose ? 0 : blinkWeight(t - this.blinkStart);
     const gaze = pose.yaw + this.targetYaw - this.yaw + this.performance.glance * Math.sin(2.3 * t + idle);
-    this.head.setGaze(holdReferencePose ? 0 : gaze, pose.down + (holding ? 0.64 * pose.cue : 0));
+    if (direction?.camera && !holding) {
+      this.head.lookToCamera(
+        direction.camera,
+        direction.lookAway,
+        direction.gazeYaw,
+        direction.gazeDown - direction.reading * 0.101 + pose.down * 0.145,
+        this.head.rotation.y + pose.turn
+      );
+    } else this.head.setGaze(holdReferencePose ? 0 : gaze, pose.down + (holding ? 0.64 * pose.cue : 0));
     const [speech, closure, cornerLift] = pose.dance?.expression ?? [];
     const talking = this.speaking && !pose.dance;
     const vowels = Math.sin(t * 7.6 + idle) * 0.53 + Math.sin(t * 11.2 + idle) * 0.36;
     // 原稿では視線とともに眉を寄せ、カメラに戻ってから口角を上げる。
     // ダンスの表情は収録済みの値が優先。瞬きで笑顔を短く切らない。
-    const reading = THREE.MathUtils.smoothstep(pose.down, 0.08, 0.58);
+    const reading = Math.max(direction?.reading ?? 0, THREE.MathUtils.smoothstep(pose.down, 0.08, 0.58));
     const attention = THREE.MathUtils.smoothstep(Math.sin(1.42 * t + idle), -0.76, 0.96);
     const warmth = (this.role === "main" ? 0.36 : 0.49) * attention;
-    const relaxed = pose.tpose ? 0 : (1 - reading) * (warmth + 0.34 * pose.raise);
+    const relaxed = pose.tpose ? 0 : (1 - reading) * (warmth + 0.34 * pose.raise + (direction?.smile ?? 0));
     const emphasis = talking ? 0.13 + 0.18 * Math.sin(t * 3.06 + idle) : 0;
     const smile = cornerLift ?? relaxed * (1 - 0.43 * this.open);
-    this.head.setExpression(speech ?? this.open, Math.max(blink, closure ?? 0), smile, {
-      lips: pose.dance ? 0 : vowels * Math.min(1, this.open * 1.55),
+    const lowered = (direction?.soften ?? 0) * 0.46;
+    this.head.setExpression(speech ?? this.open, Math.max(blink, closure ?? 0, lowered), smile, {
+      lips: delivery?.lips ?? (pose.dance ? 0 : vowels * Math.min(1, this.open * 1.55)),
+      reveal: delivery?.teeth,
       cheek: 0.8 * (cornerLift ?? relaxed),
       brows: pose.dance ? 0.27 * smile + 0.19 * (speech ?? 0) : emphasis + 0.23 * relaxed - 0.44 * reading,
     });

@@ -360,6 +360,7 @@ export const HorseRaceMode: FC<HorseRaceModeProps> = ({ options, onFinish, onNot
             name: e.name,
             margin: rank === 0 ? "" : (summary.margins[rank - 1] ?? ""),
           })),
+        caption: line => t(line.key, line.params),
         cueCard: remaining => {
           const card = cueCardAt(remaining);
           return { lines: card.lines.map(line => t(line.key, line.params)), accent: card.accent };

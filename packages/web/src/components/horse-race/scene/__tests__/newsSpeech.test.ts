@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import { Vector3 } from "three";
+import { speechTrack } from "../newsSpeech";
+import { directSegment } from "../newsDirection";
+import type { NewsSegment } from "../../../../utils/raceNews";
+
+const closing: NewsSegment = {
+  id: "closing",
+  shot: "closing",
+  wall: "logo",
+  telop: null,
+  speaker: "sub",
+  seconds: 5,
+  script: { key: "race.news.closing" },
+};
+
+it("同じ発話時刻でもアは顎を下げ、イは口角を引き、ウは唇を前に出す", () => {
+  const vowel = (c: string) => speechTrack(c, 1)(0.467);
+  expect(vowel("あ").jaw).toBeGreaterThan(2 * vowel("イ").jaw);
+  expect(vowel("イ").lips).toBeLessThan(-0.45);
+  expect(vowel("ウ").lips).toBeGreaterThan(0.5);
+  expect(vowel("マ").jaw).toBeGreaterThan(0.5);
+  expect(speechTrack("マ", 1)(0.165).jaw).toBe(0);
+  expect(speechTrack("ア、ア", 1)(0.5).jaw).toBe(0);
+});
+
+describe.each([
+  "以上、競馬のニュースでした。",
+  "グランプリは１番人気の勝利！",
+  "A photo finish!",
+  "首名衝線。",
+  "...",
+  "",
+])("原稿の口形 %s", line => {
+  it("カットの前後は口を閉じ、コマを飛ばしても同じ時刻に同じ口形になる", () => {
+    const at = speechTrack(line, 1.9);
+    const sampled = Array.from({ length: 120 }, (_, i) => at(i / 60));
+    expect(at(0).jaw).toBe(0);
+    expect(at(1.9).jaw).toBe(0);
+    for (let i = 119; i >= 0; i -= 3) {
+      const value = at(i / 60);
+      expect(value).toEqual(sampled[i]);
+      expect(Math.abs(value.lips)).toBeLessThanOrEqual(1);
+      expect(value.jaw).toBeGreaterThanOrEqual(0);
+      expect(value.jaw).toBeLessThanOrEqual(1);
+      expect(value.teeth).toBeGreaterThanOrEqual(0);
+      expect(value.teeth).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
+it("一言コメントでは視線が肩より先に移ってからサブがうなずき、挨拶前にカメラに戻る", () => {
+  const camera = new Vector3();
+  const at = directSegment(
+    { ...closing, id: "comment", shot: "twoShot", seconds: 3.2, speaker: "main" },
+    "見事なレースでした。"
+  );
+  const start = at("sub", 0.12, camera);
+  expect(start.gazeYaw).toBeLessThan(-0.21);
+  expect(start.turn).toBeCloseTo(0, 8);
+  expect(at("sub", 1.57, camera).pitch).toBeGreaterThan(0.04);
+  expect(at("sub", 1.57, camera).voice).toBeUndefined();
+  expect(at("main", 1.57, camera).voice).toBeDefined();
+  expect(Math.abs(at("sub", 3.199, camera).gazeYaw)).toBeLessThan(0.01);
+});
+
+it("ダンスの抽選によって挨拶の口形が引き伸ばされず、お辞儀中は発話を止める", () => {
+  const camera = new Vector3();
+  const caption = "以上、競馬のニュースでした。";
+  const ordinary = directSegment(closing, caption);
+  const extended = directSegment({ ...closing, seconds: 33.53 }, caption);
+  for (let frame = 0; frame <= 57; frame++) {
+    const at = frame / 30;
+    expect(extended("sub", at, camera).voice).toEqual(ordinary("sub", at, camera).voice);
+  }
+  expect(extended("sub", 2.21, camera).voice).toBeUndefined();
+  expect(extended("main", 0.34, camera).voice).toBeUndefined();
+});

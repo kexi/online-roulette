@@ -1,4 +1,5 @@
 import { danceDepth, DanceDirector, type Choreography } from "./newsDance";
+import { directSegment } from "./newsDirection";
 import { cameraPose, greetingSeconds, studioView } from "./newsCameras";
 import { walkOn, walkOnSeconds, lastPoseSeconds } from "./newsWalkOn";
 import { neutral, sampleAction, type NewsAction, type NewsPose } from "./newsActions";
@@ -193,6 +194,7 @@ export class NewsStudio {
   private readonly pose = cameraPose([0, 0, 0], [0, 0, 0], 30);
   private segment: NewsSegment | null = null;
   private segmentTime = 0;
+  private direction?: ReturnType<typeof directSegment>;
   private ending?: { score: Choreography; start: number };
   private director?: DanceDirector;
   private danceFocus?: number;
@@ -343,6 +345,8 @@ export class NewsStudio {
       : segment;
     this.segmentTime = 0;
     this.remainingAtStart = remaining;
+    const caption = segment.script ? this.info?.caption?.(segment.script) : undefined;
+    this.direction = directSegment(segment, caption);
     const { main, sub } = this.anchors;
     main.setSpeaking(segment.speaker === "main" && segment.shot !== "vtr");
     sub.setSpeaking(segment.speaker === "sub" && segment.shot !== "vtr");
@@ -400,9 +404,15 @@ export class NewsStudio {
       const anchor = this.anchors[role];
       const holding = holder === role || anchors.holdCard;
       const trackHead = role === "sub" && action === "tpose" && subHead;
-      const pose = trackHead ? { ...anchors, ...subHead } : anchors;
+      const direction = action === "program" ? this.direction?.(role, shotTime, this.camera.position) : undefined;
+      const active = direction && !holding;
+      const pose = active
+        ? { ...anchors, turn: anchors.turn + direction.turn, lean: anchors.lean + direction.lean }
+        : trackHead
+          ? { ...anchors, ...subHead }
+          : anchors;
       if (card && holding) anchor.setCard(card);
-      anchor.update(dt, holding ? { ...pose, holdCard: true } : pose, wind);
+      anchor.update(dt, holding ? { ...pose, holdCard: true } : pose, wind, direction);
     }
     this.contacts.forEach((joint, i) => joint.getWorldPosition(this.handPositions[i]));
     if (this.crew) {

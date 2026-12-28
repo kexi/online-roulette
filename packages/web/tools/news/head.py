@@ -548,6 +548,27 @@ def shape_neck(vertices, role, collar, radius):
     z += 0.62 * change * np.minimum(0, depth)
 
 
+def eyelid_rows(vertices, faces, groups, blink):
+    """Outer margin on the GNM surface, in the exported face primitive's index space."""
+    socket = groups["eye_sockets"] > 0.5
+    adjacent = np.unique(faces[socket[faces].any(axis=1)])
+    exterior = (groups["skin_exterior"] > 0.5) & ~socket
+    rim = adjacent[exterior[adjacent]]
+    used = np.unique(faces)
+    rows = []
+    for side in (-1, 1):
+        eye = rim[side * vertices[rim, 0] > 0]
+        eye = eye[np.argsort(side * vertices[eye, 0])]
+        # The outer corner sits lower than the centre of the lid. Height
+        # alone would put its lashes on the lower lid when the eye closes.
+        upper = blink[eye, 1] < -0.0018
+        for row in (eye[upper], eye[~upper]):
+            if len(row) < 8:
+                raise ValueError("GNM eyelid margin missing")
+            rows.append(np.searchsorted(used, row).tolist())
+    return rows
+
+
 def build_head(role, joint, eye_y, neck_radius):
     model = np.load(checked("head.npz"), allow_pickle=False)
     vertices, uv, speech, blink, corner = fit(model, role)
@@ -815,6 +836,7 @@ def build_head(role, joint, eye_y, neck_radius):
     shapes["Smile"][:, 1] += (0.0042 if role == "AnchorF" else 0.0051) * arc
     shapes["Smile"][:, 2] -= 0.0015 * arc
     mesh = Mesh(f"{role}_Head", location=joint)
+    mesh.extras["eyelids"] = eyelid_rows(vertices, faces[labels == 0], groups, blink)
     for index, mat in enumerate(("Face", "Cornea", "MouthInner", "Teeth")):
         mesh.add(vertices, faces[labels == index], mat, uv, mask, shapes)
     lobes = (groups["ears"] > 0.9) & (np.abs(vertices[:, 0]) > 0.062) & (vertices[:, 2] < 0.03)

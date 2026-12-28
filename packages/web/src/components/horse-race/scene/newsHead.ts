@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { CastAssets } from "./newsWardrobe";
+import { lashes } from "./newsLashes";
 import { takeNode, type ModelPart } from "./models";
 
 export type Person = "AnchorM" | "AnchorF" | "AD";
@@ -40,6 +41,8 @@ type FaceRig = Record<(typeof expressions)[number], number>;
 /** GNM の表情は顔のほか、眼球・歯列・舌にも同じ時刻で適用する。 */
 export class NewsHead extends THREE.Bone {
   private gaze?: THREE.Vector2;
+  private readonly eyes = new THREE.Vector3();
+  private readonly sightline = new THREE.Vector3();
   private blink = 0;
   private down = 0;
   private alert = 0;
@@ -62,7 +65,11 @@ export class NewsHead extends THREE.Bone {
         const geometry = strands ? strandGeometry(part.geometry) : part.geometry;
         const MeshType = part.materialName === "Face" ? THREE.SkinnedMesh : THREE.Mesh;
         const surface = material(part);
-        if (part.materialName === "Cornea") this.gaze = surface.userData.gaze;
+        const eye = part.materialName === "Cornea";
+        if (eye) {
+          this.gaze = surface.userData.gaze;
+          this.locateEyes(geometry);
+        }
         const mesh = new MeshType(geometry, surface);
         mesh.userData.layer = name === "Microphone" ? "mic" : worn ? "equipment" : face ? "body" : "hair";
         mesh.name = part.materialName;
@@ -76,20 +83,63 @@ export class NewsHead extends THREE.Bone {
         if (!weights || missing) throw new Error(`Missing GNM expressions on ${person} ${mesh.name}`);
         mesh.morphTargetDictionary = { ...targets };
         this.expressions.push({ weights, targets: targets as FaceRig });
+        const margin = part.materialName === "Face" && files.human.scene.getObjectByName(this.name)?.userData.eyelids;
+        if (margin) {
+          const lashGeometry = lashes(person, geometry, margin, targets.Blink);
+          const lashSurface = material({
+            geometry: lashGeometry,
+            color: new THREE.Color("#372321"),
+            materialName: "Lashes",
+          });
+          const fringe = new THREE.Mesh(lashGeometry, lashSurface);
+          fringe.name = "Lashes";
+          fringe.userData.layer = "body";
+          fringe.morphTargetInfluences = weights;
+          fringe.morphTargetDictionary = mesh.morphTargetDictionary;
+          this.add(fringe);
+        }
       }
     }
   }
 
+  /** UV1 は虹彩半径単位。左右の瞳の頂点数が違うので各眼の重心を等分する。 */
+  private locateEyes(geometry: THREE.BufferGeometry) {
+    const iris = geometry.getAttribute("uv1");
+    const position = geometry.getAttribute("position");
+    if (!iris) return;
+    const point = new THREE.Vector3();
+    const sum = [new THREE.Vector3(), new THREE.Vector3()];
+    const counts = [0, 0];
+    for (let i = 0; i < position.count; i++) {
+      const radius = iris.getX(i) ** 2 + iris.getY(i) ** 2;
+      if (radius > 0.64) continue;
+      point.fromBufferAttribute(position, i);
+      const side = point.x < 0 ? 0 : 1;
+      sum[side].add(point);
+      counts[side]++;
+    }
+    this.eyes.addVectors(sum[0].divideScalar(counts[0] || 1), sum[1].divideScalar(counts[1] || 1)).multiplyScalar(0.5);
+  }
+
+  /** 首が動いても、レンズまたはその横のプロンプタに視線を残す。 */
+  lookToCamera(camera: THREE.Vector3, away: number, horizontal: number, vertical: number, headYaw: number) {
+    const to = this.worldToLocal(this.sightline.copy(camera)).sub(this.eyes);
+    const yaw = THREE.MathUtils.lerp(Math.atan2(to.x, to.z), -headYaw, away) + horizontal;
+    const down = -(1 - away) * Math.atan2(to.y, Math.hypot(to.x, to.z)) + vertical;
+    // 眼球半径は虹彩半径のおよそ2倍。端では瞼から虹彩が外れない範囲で止める。
+    this.setGaze(clamp(1.94 * Math.sin(yaw), -0.821, 0.821) / 0.36, clamp(1.94 * Math.sin(down), -0.421, 0.72) / 0.31);
+  }
+
   setGaze(yaw: number, down: number) {
     this.gaze?.set(0.36 * yaw, -0.31 * down);
-    this.down = clamp(down / 1.4, -1, 1);
+    this.down = clamp(down / 2.14, -1, 1);
     this.followGaze();
   }
 
   // 手動視線は表情の後、放送の視線は表情の前に設定される。
   // 前フレームの重みを足すと、同じ視線でも数秒で閉眼してしまう。
   private followGaze() {
-    const lid = this.blink + 0.16 * Math.max(0, this.down) * (1 - this.blink);
+    const lid = this.blink + 0.544 * Math.max(0, this.down) * (1 - this.blink);
     for (const { weights, targets } of this.expressions) {
       weights[targets.Blink] = lid;
       weights[targets.Alert] = (1 - lid) * clamp(this.alert - 0.26 * this.down, 0, 1);

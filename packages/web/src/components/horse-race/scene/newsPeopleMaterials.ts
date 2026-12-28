@@ -1,6 +1,7 @@
 import { fibers, type HairLights } from "./newsFibers";
 import { palmMaterial, palmPattern } from "./newsPalm";
 import * as THREE from "three";
+import { lashMaterial } from "./newsLashes";
 import presenterPoints from "../../../../tools/news/presenter_points.json";
 import { addDetail } from "./newsMaterials";
 import type { Person } from "./newsHead";
@@ -1103,6 +1104,8 @@ export function personMaterial(
   if (name === "Fibers") return fibers(role, portrait.lamps);
   if (name === "Clip") return new THREE.MeshStandardMaterial({ color, metalness: 0.72, roughness: 0.28 });
   if (name === "Cornea") return cornea(role, portrait);
+  const lashes = name === "Lashes";
+  if (lashes) return lashMaterial();
   if (name === "Gold") return new THREE.MeshPhysicalMaterial({ color, metalness: 0.82, roughness: 0.28 });
   if (name === "BaseLayer") {
     const sock = new THREE.Color(role === "AnchorF" ? "#aa806d" : "#211f26");
