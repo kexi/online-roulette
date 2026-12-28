@@ -135,3 +135,111 @@ def pose_hand(side, wrist, forward, across, *, grip=False, scale=1):
     vertical = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, -1]])
     wave = Rotation.from_matrix(vertical.T @ basis).as_quat()
     return indices, points, masks, binding, grip_points, weight, opened, wave
+
+
+def fit_forearms(body, points, binding, fingers, average):
+    """Restore the flexor volume lost to smoothing the scan at the elbow and wrist."""
+    # The original pose is a firm grip. Enlarging the ring at the wrist alone
+    # flares the exposed skin at the shirt hem and disturbs the fingertip fit.
+    station = [0.31, 0.38, 0.45, 0.53, 0.57, 0.635, 0.71, 0.79, 0.855, 0.91, 0.94, 0.973]
+    profile = (
+        [0, 0.09, 0.19, 0.18, 0.145, 0.135, 0.124, 0.046, 0.068, 0.15, 0.135, 0]
+        if body.crew
+        else [0, 0, 0, 0, 0, 0, 0, 0, 0.052, 0.105, 0.075, 0]
+    )
+    medial = np.zeros(len(points))
+    wrist_band = np.zeros(len(points))
+    for side in (-1, 1):
+        region = (binding[:, 0] == side) & (fingers[:, 0] == 0)
+        t = binding[region, 1]
+        shoulder, elbow, wrist = body.arms[side][[8, 32, 56], :3]
+        upper = unit(elbow - shoulder)
+        lower = unit(wrist - elbow)
+        bend = unit(lower - upper)
+        p = points[region] - elbow
+        local = np.clip((t - 0.51) / 0.12, 0, 1)
+        mix = local * local * (3 - 2 * local)
+        before = (p @ upper)[:, None] * upper
+        after = (p @ lower)[:, None] * lower
+        radius = p - before - (after - before) * mix[:, None]
+        gain = np.interp(t, station, profile)
+        if body.crew:
+            # Retain the inside crease. The brachioradialis swells on the
+            # outer side of the proximal forearm when supporting the book.
+            outside = unit(np.cross(lower, upper))
+            lateral = np.clip((unit(radius) @ outside) * side, -1, 1)
+            gain += 0.072 * np.exp(-(((t - 0.69) / 0.115) ** 2)) * np.maximum(0, lateral)
+            gain += 0.040 * np.exp(-(((t - 0.704) / 0.104) ** 2))
+            inside = np.clip((p @ bend - 0.005) / 0.028, 0, 1)
+            gain *= 1 - 0.88 * inside * np.exp(-(((t - 0.57) / 0.086) ** 2))
+        p += radius * gain[:, None]
+        if body.crew:
+            # A scan posed in a tight grip already folds back through itself
+            # inside the elbow. Spread just that fold before baking normals.
+            along = unit(upper + lower)
+            distance = p @ along
+            middle = t - 32 / 56
+            edge = np.clip((p @ outside) ** 2 / 0.04**2, 0, 1)
+            target = (0.20 + 0.24 * edge) * middle - 0.003
+            influence = np.clip((p @ bend + 0.010) / 0.025, 0, 1)
+            influence *= np.clip((0.14 - abs(middle)) / 0.115, 0, 1)
+            influence *= np.clip((0.055 - abs(distance)) / 0.041, 0, 1)
+            p += ((target - distance) * influence)[:, None] * along
+            medial[region] = np.clip((-side * (p @ outside) - 0.010) / 0.025, 0, 1)
+            forearm = binding[:, 0] == side
+            offset = points[forearm] - wrist
+            reach = np.linalg.norm(offset, axis=1)
+            wrist_band[forearm] = np.clip((0.065 - reach) / 0.030, 0, 1)
+        points[region] = elbow + p
+
+    if not body.crew:
+        return
+    # The inside of the elbow compresses against the biceps. Smoothing every
+    # surface equally would also erase the olecranon and narrow the forearm.
+    t = binding[:, 1]
+    elbow = (abs(binding[:, 0]) == 1) & (abs(t - 0.58) < 0.22)
+    area = elbow * np.exp(-(((t - 0.58) / 0.094) ** 2))
+    ease = 0.66 * area * (0.20 + 0.80 * medial)
+    for _ in range(8):
+        points += (average @ points - points) * (0.6 * area + 0.4 * wrist_band)[:, None]
+        t += (average @ t - t) * 0.67 * area
+    fingers[elbow, 1] = t[elbow]
+    for _ in range(22):
+        points += (average @ points - points) * ease[:, None]
+
+    for side in (-1, 1):
+        region = (binding[:, 0] == side) & (binding[:, 1] > 0.31)
+        shoulder, elbow, wrist = body.arms[side][[8, 32, 56], :3]
+        upper = unit(elbow - shoulder)
+        lower = unit(wrist - elbow)
+        bend = unit(lower - upper)
+        across = unit(np.cross(lower, upper))
+        p = points[region] - elbow
+        # A deeply flexed elbow has lost most of its outer pad in the
+        # original skinned pose. Keep the crease on the inside unchanged.
+        local = np.exp(-(((binding[region, 1] - 0.57) / 0.105) ** 2))
+        pad = local * np.clip((0.040 - p @ bend) / 0.038, 0, 1)
+        p -= (0.017 * pad)[:, None] * bend
+        p += (0.166 * local * (p @ across))[:, None] * across
+        # The scan and the detailed palm meet just behind the wrist.
+        d = p + elbow - wrist
+        axial = d @ lower
+        width = np.exp(-(((axial + 0.019) / 0.022) ** 2)) * np.clip(
+            (0.06 - np.linalg.norm(d, axis=1)) / 0.02, 0, 1
+        )
+        p += (0.20 * width)[:, None] * (d - axial[:, None] * lower)
+        # After rolling the forearm its centre moves 6-7 mm towards the
+        # thumb at the seam. Shift just the base back towards the ulna,
+        # fading out before the metacarpals so the pinch still fits the pad.
+        cross = unit(np.cross([0, 1, 0], lower))
+        up = np.cross(lower, cross)
+        align = np.exp(-(((axial + 0.023) / 0.019) ** 2))
+        align *= np.clip((0.066 - np.linalg.norm(d, axis=1)) / 0.025, 0, 1)
+        p += align[:, None] * (0.004 * side * cross - 0.005 * up)
+        # The palm fans out towards the little finger. Its heel meets the
+        # forearm before the thumb, about one wrist radius behind the joint.
+        ulna = unit(0.5 * side * cross - 0.86 * up)
+        underside = np.clip(((p + elbow - wrist) @ ulna - 0.004) / 0.012, 0, 1)
+        support = np.exp(-(((axial + 0.028) / 0.0105) ** 2))
+        p += (0.0067 * support * underside)[:, None] * ulna
+        points[region] = elbow + p

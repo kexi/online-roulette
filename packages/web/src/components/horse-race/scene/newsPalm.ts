@@ -128,5 +128,23 @@ export const palmPattern = /* glsl */ `
     hand *= 1.+palm*(vec3(.13,.12,.13)+vec3(.112,-.142,-.12)*blush-depth*vec3(.135,.194,.174));
     detail.a += palm*(.12*blush-.48*depth);
     detail.b += palm*(.48*depth-.11*blush);
+
+    // 手の甲は中手骨に沿って伸筋腱が扇状に分かれる。指を曲げても表面に
+    // 筋が残るよう、法線の変化や画面座標ではなく開いた手に沿わせる。
+    float back = smoothstep(.18,.81,-vPalm.z);
+    float dorsal = back * span(y,5.,96.);
+    float run = (y-26.)*.012;
+    float axis = x-.74*sin(y*.087+shift)-.36*grain;
+    float tendon = groove(axis-11.-22.*run,3.2) + groove(axis-2.-8.*run,2.7)
+                 + groove(axis+6.+9.*run,2.6) + .76*groove(axis+12.+20.*run,2.3);
+    float path = axis+8.-.21*y+2.3*sin(.12*y+shift);
+    float vein = dorsal*(groove(path,1.62) + .78*groove(path+.52*(y-35.),1.22)*span(y,32.,79.));
+    float jointArc = flex+.015*sin(.44*x+shift)+.017*grain;
+    float knuckle = back*digit*(groove(jointArc-1.,.18)+.68*groove(jointArc-2.,.14));
+    float wrinkle = back*digit*(folds+.58*groove(jointArc-.917,.021)+.46*groove(jointArc-1.09,.022));
+    hand *= 1. + .024*dorsal*tendon - vein*vec3(.082,.018,.002)
+          - knuckle*vec3(.018,.064,.053) - .09*wrinkle;
+    detail.a += .22*dorsal*tendon+.145*vein-.23*wrinkle;
+    detail.b += .13*wrinkle-.07*knuckle;
   }
 `;

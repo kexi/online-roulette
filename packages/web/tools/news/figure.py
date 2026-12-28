@@ -8,6 +8,7 @@ from functools import lru_cache
 
 import numpy as np
 from geometry import normals, unit
+from hands import fit_forearms
 from head import checked
 from menswear import trouser_seat, waistband
 from scipy.interpolate import PchipInterpolator
@@ -520,6 +521,7 @@ def fit_figure(body):
         lower |= is_leg
     for _ in range(5):
         posed += (average @ posed - posed) * relax[:, None]
+    fit_forearms(body, posed, binding, fingers, average)
     # The bare scan spreads at the ball of the foot. Fit that part to the
     # actual last and account for the height of the heel under the calcaneus.
     for side in [-1, 1]:
