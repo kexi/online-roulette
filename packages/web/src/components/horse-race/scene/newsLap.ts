@@ -12,6 +12,7 @@ class Thigh {
   private swing = 0;
   private lateral = 0;
   pressLift = 0;
+  settle = 0;
 
   constructor(
     private readonly leg: Leg,
@@ -28,6 +29,7 @@ class Thigh {
     this.cos = Math.cos(a);
     this.swing = this.axis.x;
     this.lateral = smoothstep(this.swing * Math.sign(this.leg.start.x), 0.18, 0.55);
+    this.settle = 0.0086 * (1 - smoothstep(this.cos, 0.18, 0.254));
     this.pressLift = 0.01 * smoothstep(this.sin, 0.28, 0.55) * (1 - smoothstep(this.sin, 0.65, 0.91));
   }
 
@@ -53,9 +55,9 @@ class Thigh {
     const overlap = this.radius + outer - 0.046 * distance - radius;
     const ease = (0.5 * (overlap + Math.hypot(overlap, 0.022)) * spread) / Math.max(radius, 0.025);
     // 余った丈は重力で脇に落ちる。横と同じだけ上へ押すと裾が水平に跳ねる。
-    point.x += 0.78 * dx * ease;
+    point.x += 0.89 * dx * ease;
     point.y += 0.38 * dy * ease;
-    point.z += 0.79 * dz * ease;
+    point.z += 0.83 * dz * ease;
   }
 
   // 太ももの外周まで押し出し、余った丈を膝の方向に逃がす。
@@ -118,7 +120,7 @@ export class LapContact {
       if (!layer) continue;
       const { position, restPosition: rest, skinWeight, _cloth: cut } = mesh.geometry.attributes;
       // スラックスの上腿には生地のゆとりとプレス線の高さが加わる。
-      const gap = split ? 0.0208 : jacket ? 0.013 : crew ? 0.006 : 0;
+      const gap = split ? 0.0195 : jacket ? 0.013 : crew ? 0.006 : 0;
       const samples = [];
       const p = new Vector3();
       for (let i = 0; i < rest.count; i++) {
@@ -137,7 +139,9 @@ export class LapContact {
         // ひざを前に振る途中はセンタープレスの山が腿より先に前裾へ届く。
         const crease = split ? (1 - smoothstep(y, -0.041, 0.066)) * (1 - smoothstep(angle, 0.95, 1.52)) : 0;
         const flank = split ? smoothstep(angle, 0.18, 0.76) * weight : 0;
-        samples.push({ i, offset, x, angle, weight, crease, flank, spine: skinWeight.getY(i) });
+        const press = split ? 1 - smoothstep(angle, 0.6, 1.0) : 0;
+        const drop = split ? flank * (1 - smoothstep(y, -0.044, 0.066)) : 0;
+        samples.push({ i, offset, x, angle, weight, crease, flank, press, drop, spine: skinWeight.getY(i) });
       }
       const seam = new Vector3();
       const vertices = samples;
@@ -148,7 +152,13 @@ export class LapContact {
         // 両膝が同じ側を向いた瞬間に外側のパネルだけが腿を突き抜ける。
         const sway = split ? (this.legs[0].sway + this.legs[1].sway) * 0.5 : 0;
         const transition = split ? 0.058 + 0.052 * Math.abs(sway) : 0.045;
-        for (const { i, offset, x, angle, weight, crease, flank, spine } of vertices) {
+        // 座りきると腕を膝に置き、上腿の前身頃がプレス線を押さえる。
+        // 途中から押さえ込むと、まだ上がってくる太腿を裾が突き抜ける。
+        const [right, leftLeg] = this.legs;
+        const rightRest = split ? right.settle : 0;
+        const leftRest = split ? leftLeg.settle : 0;
+        const drift = smoothstep(Math.abs(sway), 0.182, 0.53);
+        for (const { i, offset, x, angle, weight, crease, flank, press, drop, spine } of vertices) {
           p.fromBufferAttribute(position, i);
           turned.copy(p).sub(hip).applyQuaternion(this.rotation).add(hip);
           p.lerp(turned, spine);
@@ -157,11 +167,20 @@ export class LapContact {
           const left = smoothstep(x - mid, -transition, transition);
           if (left < 1) {
             seam.copy(p);
-            this.legs[0].project(seam, offset + crease * this.legs[0].pressLift, -1, angle, weight);
+            right.project(seam, offset - rightRest * press + crease * right.pressLift, -1, angle, weight);
           }
-          if (left > 0) this.legs[1].project(p, offset + crease * this.legs[1].pressLift, 1, angle, weight);
+          if (left > 0) leftLeg.project(p, offset - leftRest * press + crease * leftLeg.pressLift, 1, angle, weight);
           if (left < 1) p.lerp(seam, 1 - left);
           if (flank) this.legs[x < 0 ? 0 : 1].rollSide(p, offset, flank);
+          // 両脚を同じ方向へ払ったとき、支持を失った側は腿に捕まらず
+          // 下へ落ちる。両側を同じだけ広げると後ろの裾が角張って浮く。
+          const free = drop > 0 && x * sway < 0;
+          if (free) {
+            const fall = drift * drop;
+            p.x -= Math.sign(x) * 0.021 * fall;
+            p.y -= 0.009 * fall;
+            p.z -= 0.007 * fall;
+          }
           turned.copy(p).sub(hip).applyQuaternion(this.undo).add(hip);
           p.lerp(turned, spine);
           position.setXYZ(i, p.x, p.y, p.z);

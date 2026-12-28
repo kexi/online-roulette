@@ -539,7 +539,7 @@ const trouserFacing = /* glsl */ `
     float stitch = exp(-abs(p.x-flap)*1320.)*(1.-waist);
     float welt = exp(-abs(vCut.w-.753-.062*abs(p.x))*480.)*(1.-front)
                * smoothstep(.022,.03,abs(p.x))*(1.-smoothstep(.105,.113,abs(p.x)));
-    float shade = rise*(.41*split+.15*stitch)+.23*band+.32*welt;
+    float shade = rise*(.19*split+.125*stitch)+.23*band+.32*welt;
     diffuseColor.rgb *= 1.-shade-.071*waist;
     detail.a -= .67*shade;
 `;
@@ -561,10 +561,11 @@ const suiting = (merino: boolean) => /* glsl */ `
     grain=vec2(width*angle,vCut.w);
   }
   vec2 clothUV = grain / vec2(.29,.296);
+  ${merino ? "clothUV *= mix(1.32,2.,sleeve);" : ""}
   vec3 yarnColor = texture2D(uWool,clothUV,-.06).rgb;
   float localRoughness = texture2D(uNap,clothUV).g;
   float mottling = dot(yarnColor,vec3(.29,.60,.11));
-  vec2 woven = grain / .042;
+  vec2 woven = grain / ${merino ? ".031" : ".042"};
   // 型紙の地の目だけで上書きすると、スカートの背面の継ぎ目で毛羽まで途切れる。
   // addDetail の変形前の3次元座標から引いた織り目も残し、風で裾が動いても柄を固定する。
   vec4 weave = texture(uDetail,vec3(woven,.57+dot(p,vec3(1.2,.83,-1.))));
@@ -584,8 +585,20 @@ const suiting = (merino: boolean) => /* glsl */ `
   pick *= smoothstep(.16,.45,fract(grain.y*273.)) * (1.-smoothstep(.18,.65,span*.18));
   float armhole = exp(-abs(abs(p.x)-.15)*72.) * panel;
   float roll = lapel * smoothstep(.001,.012,vCut.w);
-  float fleece = clamp(1.+(mottling-.18)*${merino ? "6.8" : "5.1"},.48,1.78);
-  ${merino ? "nap *= 1.32; armhole *= .37; joined *= 1.-.090*lapel-.05*sleeve;" : ""}
+  float fleece = clamp(1.+(mottling-.18)*${merino ? "6.15" : "5.1"},.48,1.78);
+  ${
+    merino
+      ? `// 上着の裾と袖口では、縫い返しに沿って同じ間隔で糸を拾う。
+  float piping = min(abs(vCut.y-.5872)+(1.-panel),abs(vCut.w-.0038)+(1.-sleeve));
+  float row = 1.-smoothstep(.00014,.00042+.37*fwidth(piping),piping);
+  float thread = .5+.5*cos(6.283*grain.x*286.);
+  float fade = 1.-smoothstep(.00044,.0028,fwidth(grain.x));
+  pick += row*thread*fade;
+  nap *= 1.21;
+  armhole *= .37;
+  joined *= 1.-.090*lapel-.05*sleeve;`
+      : ""
+  }
   diffuseColor.rgb *= fleece * (1.+nap+.075*fine)*joined*(1.-.17*armhole-.32*rim+.145*roll+.28*pick);
   if(vCut.z<-.5){
     float holes=1.-smoothstep(.00062,.00128,length(abs(vCut.xy)-.0017));
@@ -637,7 +650,7 @@ const suiting = (merino: boolean) => /* glsl */ `
   if(leg>.5){
     ${merino ? trouserFacing : ""}
     float legSeam=exp(-abs(vCut.y)*25.);
-    float pressed=exp(-abs(vCut.x)*13.)*(1.-smoothstep(.57,.7,vCut.w));
+    float pressed=exp(-abs(vCut.x)*13.)*(1.-smoothstep(${merino ? ".628,.744" : ".57,.7"},vCut.w));
     float hem=exp(-abs(vCut.w-.015)*610.);
     diffuseColor.rgb *= 1.+.20*pressed-.29*legSeam-.14*hem;
     detail.a+=.075*pressed-.19*legSeam-.11*hem;
@@ -648,8 +661,9 @@ const suiting = (merino: boolean) => /* glsl */ `
 // シャツに正面写真を投影すると、実際に結んだシルクの左右にもう一本の影や襟が残る。
 // 衿羽の三方と大剣の両端は折り返しからの距離で縫製と艶を付ける。
 const dressShirt = /* glsl */ `
-    float leaf = step(1.5,vCut.z);
-    float stand = step(.5,vCut.z)-leaf;
+    float cuff = step(3.5,vCut.z);
+    float leaf = step(1.5,vCut.z)-cuff;
+    float stand = step(.5,vCut.z)-leaf-cuff;
     float freeEdge = max(0., min(vCut.x,vCut.w));
     float span = max(.00008,fwidth(freeEdge));
     float stitch = (1.-smoothstep(.00012,.00028+span,abs(freeEdge-.0029))) * leaf;
@@ -663,6 +677,14 @@ const dressShirt = /* glsl */ `
     diffuseColor.rgb *= (1.-.23*stand-.17*hem-.14*stitch) * (1.-front*(.43*fold+.14*shade));
     diffuseColor.rgb *= vec3(1.45,1.5,1.66);
     detail.a += .074*stitch-.12*hem;
+    if(cuff>.5){
+      float angle = atan(vCut.x,vCut.y);
+      float back = 1.-smoothstep(-.00065,0.,vCut.w);
+      float edge = exp(-abs(vCut.w)*810.);
+      float seam = exp(-abs(vCut.w-.0028)*1800.)*(.55+.45*cos(53.*angle));
+      diffuseColor.rgb *= 1.-.30*back-.12*edge-.16*seam;
+      detail.a -= .15*seam+.11*edge;
+    }
     if (vCut.z<-.5) {
       float holes = 1.-smoothstep(.00024,.00061,length(abs(vCut.xy)-.00092));
       float rim = smoothstep(.0027,.0037,length(vCut.xy));
@@ -1125,7 +1147,12 @@ export function personMaterial(
       side: THREE.DoubleSide,
     });
   const buckle = name === "Buckle";
-  if (buckle) return new THREE.MeshStandardMaterial({ color, metalness: 0.8, roughness: 0.35 });
+  if (buckle)
+    return new THREE.MeshStandardMaterial({
+      color: color.clone().lerp(new THREE.Color("#e4c396"), 0.19),
+      metalness: 0.78,
+      roughness: 0.3,
+    });
   const belt = name === "Belt";
   if (belt)
     return addDetail(
@@ -1134,7 +1161,15 @@ export function personMaterial(
         texture: detail.wool,
         period: 0.024,
         space: "object",
-        color: "diffuseColor.rgb *= .94 + .47*(detail.r-.48);",
+        color: /* glsl */ `
+          vec3 leather = vDetailPos*.024;
+          vec2 loop = vec2(leather.x/.147,(leather.z+.022)/.104);
+          float depth = leather.y + .003 * loop.y - .61025;
+          float piping = exp(-1600.*abs(abs(depth)-.0124));
+          float needle = 1.-smoothstep(.00045,.0025,length(fwidth(leather)));
+          float stitch = .5+.5*cos(298.*atan(loop.x,loop.y));
+          diffuseColor.rgb *= .94 + .47*(detail.r-.48) + piping*(.07+.74*needle*stitch);
+          detail.a += piping*(.16*needle*stitch-.04);`,
         bump: 0.00013,
       }
     );

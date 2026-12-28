@@ -29,7 +29,7 @@ const shoulderPleat = [
 
 // 前腕の座標で手首近くの皮膚を計測する。手のひら全体を当たり判定に
 // 含めると、指を曲げるだけで袖口まで膨らむ。
-function wristContact(mesh: SkinnedMesh, arm: Arm, facing?: Vector3[]) {
+function wristContact(mesh: SkinnedMesh, arm: Arm, facing?: Vector3[], shirt = false) {
   const { position, skinIndex, skinWeight, uv1 } = mesh.geometry.attributes;
   const { bones, boneInverses } = mesh.skeleton;
   const end = arm.start.clone().add(arm.hinge.position).add(arm.tip.position);
@@ -55,7 +55,9 @@ function wristContact(mesh: SkinnedMesh, arm: Arm, facing?: Vector3[]) {
     p.fromBufferAttribute(position, i);
     const same = (uv1.getX(i) || p.x) * arm.start.x > 0;
     const t = uv1.getY(i);
-    const underCuff = facing && same && uv1.getX(i) === 0 && t >= 0.848 && t <= 0.86;
+    // ブラウスとメンズの手首では、手のひらへ切り替わる断面が異なる。
+    const band = shirt ? t >= 0.949 && t <= 0.972 : t >= 0.848 && t <= 0.86;
+    const underCuff = facing && same && uv1.getX(i) === 0 && band;
     const contact = same && p.distanceToSquared(end) <= 0.078 ** 2;
     const skip = !underCuff && !contact;
     if (skip) continue;
@@ -112,11 +114,17 @@ class Lift {
   constructor(
     readonly arm: Arm,
     skin?: SkinnedMesh,
-    blouse = false
+    blouse = false,
+    shirt = false
   ) {
-    if (skin) this.measure = wristContact(skin, arm, blouse ? this.facing : undefined);
+    if (skin) this.measure = wristContact(skin, arm, blouse || shirt ? this.facing : undefined, shirt);
     this.end = arm.start.clone().add(arm.hinge.position).add(arm.tip.position);
     this.axis = arm.tip.position.clone().normalize();
+  }
+  cuffRadius(radial: Vector3) {
+    let contact = 0.0218;
+    for (const p of this.facing) contact = Math.max(contact, p.dot(radial));
+    return contact;
   }
   update() {
     const { first, hinge, tip } = this.arm;
@@ -301,7 +309,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
     seam: new Vector3(),
     cross: new Vector3(),
     liningRadius: 0,
-    samples: [] as { id: number; phi: number; c: number; s: number; ease: number }[],
+    samples: [] as { id: number; phi: number; c: number; s: number; ease: number; turn: number }[],
   }));
   const p = new Vector3(),
     radial = new Vector3(),
@@ -311,7 +319,8 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
     if (!sameSide) continue;
     const ring = rings[Math.round(uv.getY(id) * end)];
     const phi = uv.getX(id) * Math.PI * 2;
-    ring.samples.push({ id, phi, c: Math.cos(phi), s: Math.sin(phi), ease: 0 });
+    const turn = mesh.name === "SleeveM" && cut.getW(id) < 0 ? 0.0016 : 0;
+    ring.samples.push({ id, phi, c: Math.cos(phi), s: Math.sin(phi), ease: 0, turn });
     ring.center.add(p.fromBufferAttribute(rest, id));
   }
   const capFit = gathered ? sleeveCap(mesh, rings, lift) : undefined;
@@ -333,7 +342,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
     ring.center.multiplyScalar(1 / ring.samples.length);
     let mean = 0;
     for (const sample of ring.samples) {
-      sample.ease = p.fromBufferAttribute(rest, sample.id).distanceTo(ring.center);
+      sample.ease = p.fromBufferAttribute(rest, sample.id).distanceTo(ring.center) + sample.turn;
       mean += sample.ease;
     }
     mean /= ring.samples.length;
@@ -360,6 +369,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
     p.addScaledVector(clearance, push / distance);
   };
   const inverse = new Quaternion(),
+    forearmFrame = new Quaternion(),
     rotate = new Quaternion();
   const a = new Vector3(),
     b = new Vector3(),
@@ -405,11 +415,13 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
       .add(start);
     const setIn = suit ? lift.tucked : 0;
     const forward = setIn * smoothstep(upper.dot(shoulderFront), 0.16, 0.5);
+    const overhead = suit ? lift.reach : 0;
     const slope = gathered ? 0.007 - 0.004 * lift.raised : 0.018 - 0.013 * lift.raised;
     b.set((gathered ? 0.005 : 0.013 - 0.012 * setIn) * sign, slope - 0.0032 * setIn, -0.002)
       .applyQuaternion(inverse)
       .add(start);
     lower.copy(arm.tip.position).applyQuaternion(arm.hinge.quaternion);
+    if (suit) forearmFrame.copy(arm.hinge.quaternion).invert();
     const forearmLength = lower.length();
     lower.normalize();
     const bend = MathUtils.clamp(1 - upper.dot(lower), 0, 1);
@@ -480,6 +492,8 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
       const forearm = middle + (0.034 - middle) * smoothstep(i, 35, 56);
       const trim = setIn * smoothstep(i, 1, 8) * (1 - smoothstep(i, 20, 33));
       const pad = setIn * Math.exp(-(((i - 8.1) / 4.0) ** 2)) * smoothstep(i, 0, 3);
+      const flatten = setIn * Math.exp(-(((i - 5.1) / 3.8) ** 2));
+      const hinge = overhead * (1 - smoothstep(i, 4, 13.7));
       const radius = MathUtils.lerp(shoulder, forearm, smoothstep(i, 11, 33)) - (lining ? 0.0035 : 0) - 0.005 * trim;
       const folds = (0.18 + 0.72 * smoothstep(i, 10, 28)) * (1 - 0.53 * (1 - bend) * Math.exp(-(((i - 32) / 12) ** 2)));
       const band = smoothstep(i, 46, 49);
@@ -599,7 +613,14 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
           const gap = support - free;
           size = free + 0.5 * (gap + Math.hypot(gap, 0.004 * envelope)) - drape * smoothstep(gravity, -0.15, 0.87);
         }
-        p.copy(ring.center).addScaledVector(radial, size + coverage * Math.max(0, contactRadius - size));
+        let width = size + coverage * Math.max(0, contactRadius - size);
+        const cuff = suit && i >= 48;
+        if (cuff) {
+          const wrist = lift.cuffRadius(fold.copy(radial).applyQuaternion(forearmFrame));
+          const clearance = lining ? 0.005 : 0.009;
+          width = MathUtils.lerp(width, wrist + clearance + 0.27 * outside, smoothstep(i, 48, 56));
+        }
+        p.copy(ring.center).addScaledVector(radial, width - sample.turn);
         if (support) {
           const up = smoothstep(radial.dot(shoulderUp), -0.08, 0.96);
           p.addScaledVector(shoulderUp, up * bridge);
@@ -614,9 +635,14 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
             // 腕を下ろした時も三角筋の頂点は肩に残る。上腕全体を太くして
             // そこを覆うと、肘を前に出した時に胸と袖の間に深い溝ができる。
             const out = radial.dot(shoulderOut);
+            // 挙手では袖の付け根を鎖骨の下へ返す。身頃に隠れる端まで
+            // 上腕と等しく持ち上げると、ラペルを横切る筒になってしまう。
+            p.addScaledVector(shoulderUp, -0.0095 * hinge * (1 + 1.25 * underside));
+            p.addScaledVector(shoulderFront, -0.018 * hinge * Math.max(0, front));
+            p.addScaledVector(shoulderOut, 0.007 * hinge * underside);
             const arch = smoothstep(radial.dot(shoulderUp) + 0.87 * out - 0.47 * front, -0.07, 0.94);
-            p.addScaledVector(shoulderUp, (0.029 - 0.008 * forward) * arch * pad);
-            p.addScaledVector(shoulderFront, -0.023 * forward * arch * pad);
+            p.addScaledVector(shoulderUp, (0.029 - 0.0072 * forward) * arch * pad - 0.0038 * flatten * up);
+            p.addScaledVector(shoulderFront, -0.023 * forward * arch * pad - 0.006 * flatten * front);
             const flat = smoothstep(front, 0.04, 0.66) * (0.008 + 0.013 * out);
             p.addScaledVector(shoulderFront, -forward * (0.008 * yoke * front + pad * flat));
           }
@@ -813,7 +839,8 @@ export class SleeveFit {
   constructor(body: Group, arms: Arm[], crew: boolean) {
     const skin = crew ? undefined : (body.getObjectByName("Skin") as SkinnedMesh);
     const blouse = !!body.getObjectByName("StudioBlouse");
-    this.arms = arms.map(arm => new Lift(arm, skin, blouse));
+    const shirt = !!body.getObjectByName("SleeveM");
+    this.arms = arms.map(arm => new Lift(arm, skin, blouse, shirt));
     for (const mesh of body.children) {
       if (!(mesh instanceof SkinnedMesh)) continue;
       const sleeve = mesh.name.endsWith("Sleeve") || ["SleeveF", "SleeveM"].includes(mesh.name);
@@ -822,8 +849,10 @@ export class SleeveFit {
       const { position, restPosition: rest, uv, _contact: contact, _cloth: cut } = mesh.geometry.attributes;
       const joined = mesh.name === "StudioBlouse";
       const tailoredBody = ["SuitM", "StaffShirt", "Shirt"].includes(mesh.name);
-      const vertices: { i: number; lift: Lift; dx: number; dy: number; dz: number; chest?: number }[] = [];
-      const cuffs: { i: number; lift: Lift; radial: Vector3; depth: number }[] = [];
+      const formal = mesh.name === "SuitM";
+      type Pad = { chest: number; wedge: number; x: number; y: number; z: number };
+      const vertices: { i: number; lift: Lift; dx: number; dy: number; dz: number; pad?: Pad }[] = [];
+      const cuffs: { i: number; lift: Lift; radial: Vector3; depth: number; fitted: boolean; inner: boolean }[] = [];
       const gussets: {
         i: number;
         lift: Lift;
@@ -855,7 +884,8 @@ export class SleeveFit {
           const radial = new Vector3(x, y, z).sub(lift.end);
           const depth = radial.dot(lift.axis);
           radial.addScaledVector(lift.axis, -depth).normalize();
-          cuffs.push({ i, lift, radial, depth });
+          const fitted = mesh.name === "Shirt" && cut.getZ(i) === 4;
+          cuffs.push({ i, lift, radial, depth, fitted, inner: fitted && cut.getW(i) < 0 });
           continue;
         }
         if (torso) {
@@ -900,13 +930,20 @@ export class SleeveFit {
           const weight =
             (joined ? 0.29 : 1) * armhole * smoothstep(dy, -0.265, -0.069) * (1 - smoothstep(dy, -0.048, 0.052));
           // 腕を下ろした時は胸側にもゆとりを配る。袖を広げるだけでは縫い目に溝が残る。
-          const chest =
-            mesh.name === "SuitM"
-              ? 0.017 *
-                Math.exp(-(((Math.abs(x) - 0.134) / 0.038) ** 2) - ((dy + 0.049) / 0.097) ** 2) *
-                smoothstep(dz, 0.007, 0.041)
-              : 0;
-          const outsideArmhole = weight === 0 && chest < 0.0001;
+          const chest = formal
+            ? 0.017 *
+              Math.exp(-(((Math.abs(x) - 0.134) / 0.038) ** 2) - ((dy + 0.049) / 0.097) ** 2) *
+              smoothstep(dz, 0.007, 0.041)
+            : 0;
+          const yoke = formal
+            ? smoothstep(Math.abs(x), 0.072, 0.148) *
+              smoothstep(dy, -0.193, -0.071) *
+              (1 - smoothstep(dy, 0.026, 0.088))
+            : 0;
+          const wedge = formal
+            ? 0.0048 * Math.exp(-(((Math.abs(x) - 0.113) / 0.033) ** 2)) * smoothstep(dy, -0.056, 0.024)
+            : 0;
+          const outsideArmhole = weight === 0 && chest < 0.0001 && yoke === 0 && wedge < 0.0001;
           if (outsideArmhole) continue;
           const fold = Math.cos(97 * dy - 54 * Math.abs(x) + 26 * dz);
           const dart = (dy + 0.11 - 0.68 * (Math.abs(x) - 0.141)) / 0.018;
@@ -915,7 +952,17 @@ export class SleeveFit {
           vertices.push({
             i,
             lift,
-            chest,
+            // 挙手では前後の身頃を別方向に引く。両側を同じだけ上げると、
+            // 肩甲骨側に隙間ができて白シャツが露出する。
+            pad: formal
+              ? {
+                  chest,
+                  wedge,
+                  x: 0.006 * side * yoke,
+                  y: 0.012 * yoke,
+                  z: (0.024 * smoothstep(dz, -0.036, 0.041) - 0.011) * yoke,
+                }
+              : undefined,
             dx: side * weight * (0.029 + 0.002 * fold + ease),
             dy: (0.011 + 0.65 * ease) * weight,
             dz: weight * Math.tanh(dz * 48) * (0.013 + 0.003 * fold + pull),
@@ -941,21 +988,31 @@ export class SleeveFit {
       const settle = joined ? relaxArmholes(mesh, this.arms) : undefined;
       this.fit.push(() => {
         if (sleeve) position.copyArray(mesh.geometry.attributes.simulatedPosition.array);
-        for (const { i, lift, radial, depth } of cuffs) {
+        for (const { i, lift, radial, depth, fitted, inner } of cuffs) {
+          // 手首は掌側と小指側で半径が異なる。外接円のまま絞ると、
+          // 指を曲げた際に布が乗り上げ、反対側には穴が残る。
+          let radius = lift.radius + 0.0016;
+          if (fitted) {
+            const flare = 0.0035 * smoothstep(-depth, 0.007, 0.052);
+            radius = lift.cuffRadius(radial) + (inner ? -0.0006 : 0.0037 + flare);
+          }
           point
             .copy(lift.end)
-            .addScaledVector(lift.axis, depth - 0.017 * lift.slide)
-            .addScaledVector(radial, lift.radius + 0.0016);
+            .addScaledVector(lift.axis, depth - 0.017 * lift.slide - (inner ? 0.005 : 0))
+            .addScaledVector(radial, radius);
           position.setXYZ(i, point.x, point.y, point.z);
         }
-        for (const { i, lift, dx, dy, dz, chest = 0 } of samples) {
-          const { raised } = lift;
-          position.setXYZ(
-            i,
-            position.getX(i) + raised * dx,
-            position.getY(i) + raised * dy,
-            position.getZ(i) + raised * dz + chest * lift.tucked
-          );
+        for (const { i, lift, dx, dy, dz, pad } of samples) {
+          const { raised, reach, tucked } = lift;
+          let x = position.getX(i) + raised * dx;
+          let y = position.getY(i) + raised * dy;
+          let z = position.getZ(i) + raised * dz;
+          if (pad) {
+            x += pad.x * reach;
+            y += pad.y * reach + pad.wedge * tucked;
+            z += pad.z * reach + pad.chest * tucked;
+          }
+          position.setXYZ(i, x, y, z);
         }
         position.needsUpdate = true;
         for (const { i, lift, dx, dy, inset, gusset, spread, rear, dart, yoke, front } of gussets) {

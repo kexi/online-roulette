@@ -83,8 +83,11 @@ def relax_seated_hips(body, base, rest, hips, average, faces, wool=False):
     # A second hip rotation at runtime compounds the volume loss of the seated
     # scan. Smoothing only in bind space leaves a notch when the leg straightens.
     y = rest[:, 1]
-    region = (y > 0.718) & (y < 0.986) & (np.abs(rest[:, 0]) < 0.22)
-    blend = np.clip(np.minimum((y - 0.718) / 0.069, (0.986 - y) / 0.082), 0, 1) * region
+    # The wool has to change direction along the entire upper thigh. Using
+    # the skin's short transition folds several rows back over the inseam.
+    start, span = (0.648, 0.139) if wool else (0.718, 0.069)
+    region = (y > start) & (y < 0.986) & (np.abs(rest[:, 0]) < 0.22)
+    blend = np.clip(np.minimum((y - start) / span, (0.986 - y) / 0.082), 0, 1) * region
     blend *= blend * (3 - 2 * blend)
     weight = hips.max(1)
     primary = hips.argmax(1)
@@ -102,7 +105,7 @@ def relax_seated_hips(body, base, rest, hips, average, faces, wool=False):
 
     neutral = upright.copy()
     if wool:
-        trouser_seat(body, neutral, upright, rest, blend)
+        folds = trouser_seat(body, neutral, upright, rest, blend)
     else:
         _, hip, depth = body.legs[1][0, :3]
         axis_z = np.interp(y, [0.8, 0.88, 0.95, 1], [0, 0.01, 0.024, 0.036])
@@ -111,6 +114,8 @@ def relax_seated_hips(body, base, rest, hips, average, faces, wool=False):
         neutral[:, 2] += 0.84 * front * (depth - 0.012 + 0.65 * (rest[:, 2] - axis_z) - upright[:, 2])
     for _ in range(9):
         neutral += (average @ neutral - neutral) * (0.52 * blend)[:, None]
+    if wool:
+        neutral[:, 2] += folds
     correction = neutral - upright
     shading = normals(neutral, faces)
     # Three.js skins vertex normals with the same linear transform as positions.
@@ -686,7 +691,7 @@ def trouser_pattern(body, rest, garment, panel, binding, blend):
     for side in (-1, 1):
         # Extend the moving leg into the smoothing stencil. Otherwise fixed
         # vertices below the blend would pinch the cloth above each thigh.
-        full = (y < 0.722) & (y > 0.662) & (tags[:, 0] == 2 * side)
+        full = (y < 0.722) & (y > 0.61) & (tags[:, 0] == 2 * side)
         hips[full] = [side < 0, side > 0]
     # Ease tapers into the leg above the knee. A simple offset of the whole
     # surface closes the inseam and makes the two legs rub through each other.
@@ -695,6 +700,9 @@ def trouser_pattern(body, rest, garment, panel, binding, blend):
     front = np.maximum(0, grain[:, 1])
     extra = 0.007 * fullness * (0.26 + 0.74 * outer)
     extra += 0.0029 * np.exp(-np.abs(grain[:, 0]) * 13) * front * strength * (1 - 0.64 * bend)
+    # Across the lower thigh the fabric gives at the sides. The top stays
+    # flat under a resting hand instead of swelling into the palm.
+    extra += 0.009 * fullness * outer * grain[:, 0] ** 2
     base += direction * extra[:, None]
     shading = relax_seated_hips(body, base, refine(rest), hips, average, panel, wool=True)
     hips[y < 0.72] = 0

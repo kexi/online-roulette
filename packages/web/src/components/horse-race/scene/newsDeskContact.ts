@@ -63,8 +63,9 @@ function cuffFit(mesh: SkinnedMesh, side: string) {
   const shirt = mesh.name === "Shirt" || mesh.name === "Blouse";
   const blouse = mesh.name === "StudioBlouse";
   const left = side === "L";
-  const width = blouse ? 0.0257 : shirt ? 0.0315 : 0.036;
-  const height = blouse ? (left ? 0.0218 : 0.0228) : shirt ? 0.0254 : 0.0312;
+  const cotton = mesh.name === "Shirt";
+  const width = blouse ? 0.0257 : cotton ? 0.0328 : shirt ? 0.0315 : 0.036;
+  const height = blouse ? (left ? 0.0218 : 0.0228) : cotton ? 0.0268 : shirt ? 0.0254 : 0.0312;
   const drop = blouse ? (left ? 0.0008 : 0.0016) : 0.002;
   let flat = 0;
   return {
@@ -82,7 +83,7 @@ function cuffFit(mesh: SkinnedMesh, side: string) {
       const x = radial.dot(across),
         y = radial.dot(up);
       const r = Math.max(0.001, Math.hypot(x, y));
-      const turn = inner ? (blouse ? 0.00145 : 0.0048) : 0;
+      const turn = inner ? (blouse ? 0.00145 : shirt ? 0.0048 : 0.0016) : 0;
       const taper = blouse ? smoothstep(radial.dot(axis), 0.05, 0.092) * 0.003 : 0;
       p.addScaledVector(across, cuff * x * ((width + taper - turn) / r - 1));
       p.addScaledVector(up, cuff * (y * ((height + taper - turn) / r - 1) - drop));
@@ -116,7 +117,8 @@ function press(mesh: SkinnedMesh, seat: number) {
       // ブラウスは54列目が表、55列目が裏の端、56列目は肌に沿う返し。
       // 表だけ細くすると55列目が外へ反るため、裏も同じ楕円へ投影する。
       const row = Math.round(56 * t);
-      if (blouse && row === 55) inner[i] = 1;
+      const facing = (blouse && row === 55) || (mesh.name === "SleeveM" && cut.getW(i) < 0);
+      if (facing) inner[i] = 1;
       cuff[i] = blouse ? (row < 56 ? smoothstep(t, 0.825, 0.89) : 0) : smoothstep(t, 0.81, 0.98);
     }
   }

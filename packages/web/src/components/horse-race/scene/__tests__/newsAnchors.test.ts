@@ -525,6 +525,21 @@ it("杉浦の台襟は前下がりで両方の襟先が胸に沿い、ネクタ�
   expect(knot.max.y).toBeCloseTo(front.max.y, 2);
   expect(knot.max.x - knot.min.x).toBeGreaterThan(0.03);
   expect(blade.max.y - knot.min.y).toBeGreaterThan(0.004);
+  // 外接箱が重なるだけでは、ディンプルの片側を大剣が突き抜ける。
+  const { index, attributes } = mesh(actor.group, "Tie").geometry;
+  const surface = new THREE.BufferGeometry();
+  surface.setIndex(index);
+  surface.setAttribute("position", attributes.restPosition);
+  const tie = new THREE.Mesh(surface, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  for (const x of [-0.004, 0, 0.004]) {
+    const start = new THREE.Vector3(x, (knot.min.y + blade.max.y) / 2, 0.18);
+    const ray = new THREE.Raycaster(start, new THREE.Vector3(0, 0, -1));
+    const hits = ray.intersectObject(tie, false);
+    const depth = (layer: number) => hits.find(hit => attributes._cloth.getZ(hit.face!.a) === layer)!.distance;
+    expect(depth(0) - depth(1)).toBeGreaterThan(0.001);
+  }
+  surface.dispose();
+  tie.material.dispose();
   actor.dispose();
 });
 
@@ -1003,18 +1018,62 @@ it.each(cast)("%sの笑顔は瞬きでも口角と歯列を保ち、閉口と閉
   actor.dispose();
 });
 
+it("杉浦のスーツとシャツは挙手・着席・ダンスでも袖口の返しが潰れず、末端まで地の目が続く", async () => {
+  const actor = await buildActor("main");
+  const jacket = mesh(actor.group, "SleeveM") as THREE.SkinnedMesh;
+  const cuff = mesh(actor.group, "Shirt") as THREE.SkinnedMesh;
+  const p = new THREE.Vector3();
+  const q = new THREE.Vector3();
+  const opening = (garment: THREE.SkinnedMesh, side: number) => {
+    const { _cloth: cut, restPosition: rest } = garment.geometry.attributes;
+    const ids = Array.from({ length: cut.count }, (_, i) => i).filter(i => {
+      const outside = rest.getX(i) * side < 0 || Math.abs(cut.getX(i)) > 0.0001;
+      if (outside) return false;
+      return garment === cuff ? cut.getZ(i) === 4 && cut.getY(i) > 0.99 : cut.getW(i) < 0.018;
+    });
+    return ids.sort((a, b) => cut.getW(b) - cut.getW(a));
+  };
+  const distance = (garment: THREE.SkinnedMesh, a: number, b: number) =>
+    garment.getVertexPosition(a, p).distanceTo(garment.getVertexPosition(b, q));
+  for (const side of [-1, 1]) {
+    const [previous, edge, lining] = opening(jacket, side);
+    const [, , cotton, fold] = opening(cuff, side);
+    const cut = jacket.geometry.attributes._cloth;
+    const warp = cut.getY(edge) - cut.getY(previous);
+    expect(warp).toBeGreaterThan(0.008);
+    expect(warp).toBeLessThan(0.012);
+    for (const pose of [
+      sampleAction("stand", 1.3),
+      sampleAction("sit", 2.8),
+      sampleAction("raise", 1.35),
+      sampleFrame(dance, 260).actors[0],
+    ]) {
+      actor.update(0, pose);
+      actor.group.updateMatrixWorld(true);
+      const lip = distance(jacket, edge, lining);
+      expect(lip).toBeGreaterThan(0.001);
+      expect(lip).toBeLessThan(0.003);
+      const depth = distance(cuff, cotton, fold);
+      expect(depth).toBeGreaterThan(0.003);
+      expect(depth).toBeLessThan(0.016);
+    }
+  }
+  actor.dispose();
+});
+
 it("杉浦の肩山が立位と着席でインナーを覆い、上腕から盛り上がりすぎない", async () => {
   const actor = await buildActor("main");
   const sleeve = mesh(actor.group, "SleeveM") as THREE.SkinnedMesh;
+  const jacket = mesh(actor.group, "SuitM") as THREE.SkinnedMesh;
   const layer = mesh(actor.group, "BaseLayer") as THREE.SkinnedMesh;
   const torso = sleeve.skeleton.getBoneByName("Torso")!;
   const p = new THREE.Vector3();
-  function peak(part: THREE.SkinnedMesh, side: number) {
+  function peak(part: THREE.SkinnedMesh, side: number, start = 0.164, end = 0.198) {
     const local = torso.matrixWorld.clone().invert().multiply(part.matrixWorld);
     let highest = -Infinity;
     for (let i = 0; i < part.geometry.attributes.position.count; i++) {
       part.getVertexPosition(i, p).applyMatrix4(local);
-      const overArm = side * p.x > 0.164 && side * p.x < 0.198;
+      const overArm = side * p.x > start && side * p.x < end;
       if (overArm) highest = Math.max(highest, p.y);
     }
     return highest;
@@ -1023,6 +1082,8 @@ it("杉浦の肩山が立位と着席でインナーを覆い、上腕から盛�
     actor.update(0, sampleAction(action, 2.8));
     actor.group.updateMatrixWorld(true);
     for (const side of [-1, 1]) {
+      const join = peak(sleeve, side, 0.115, 0.133) - peak(jacket, side, 0.115, 0.133);
+      expect(Math.abs(join)).toBeLessThan(0.0038);
       const rise = peak(sleeve, side) - peak(layer, side);
       expect(rise).toBeGreaterThan(0.001);
       expect(rise).toBeLessThan(0.018);

@@ -1,4 +1,5 @@
 import { Bone, Group, MathUtils, Matrix4, SkinnedMesh, Vector3 } from "three";
+import { jacketFit } from "./newsJacketFit";
 import { clothNormals } from "./newsClothNormals";
 import type { Person } from "./newsHead";
 
@@ -303,6 +304,7 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
   }
   const inputs = layers.map((_, i) => layers.slice(0, i).map(layer => layer.bounds));
   const resolveTorso = torsoContact(nodes, hip);
+  const shoulder = role === "AnchorM" ? jacketFit(nodes) : undefined;
   const finish = nodes
     .filter(
       mesh =>
@@ -322,6 +324,7 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
       palette[i].multiplyMatrices(root, bone.matrixWorld).multiply(skeleton.boneInverses[i])
     );
     resolveTorso(palette);
+    shoulder?.(palette);
     for (const update of finish) update();
   };
 }

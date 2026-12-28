@@ -74,8 +74,22 @@ def tailored_front(body, coat, mat):
         # Positive widths expose the shirt. At the button the two cut edges
         # pass each other, leaving a real overlap beneath the fastening.
         width = PchipInterpolator(
-            [0.583, 0.618, 0.682, 0.769, 0.826, button, 0.944, 0.99, 1.046, 1.109, 1.162, top + 0.018],
-            [0.052, 0.025, 0.0055, -0.0024, -0.001, -0.0135, 0.0015, 0.013, 0.0275, 0.0375, 0.047, 0.054],
+            [0.583, 0.618, 0.682, 0.716, 0.769, 0.826, button, 0.944, 0.99, 1.046, 1.109, 1.162, top + 0.018],
+            [
+                0.056,
+                0.031,
+                0.014,
+                0.0020,
+                -0.0028,
+                -0.0004,
+                -0.0135,
+                0.0015,
+                0.013,
+                0.0275,
+                0.0375,
+                0.047,
+                0.054,
+            ],
         )(y)
     radius = body.form(np.clip(y, body.hip, top + 0.023))[..., 2]
     opening = np.arcsin(np.clip(width / (radius + 0.012), -0.98, 0.98))
@@ -139,11 +153,18 @@ def tailored_front(body, coat, mat):
     tailoring[:, :, 1] = y
     tailoring[:, :, 3] = 0.46 * roll * np.exp(-edge / 0.004)
     coat.surface(shell, mat, contact=contact, cloth=tailoring)
-    rim = hem_return(shell, phi[0], JACKET_EDGE)
+    # The front quarters carry an extra layer of facing. Roll the wool
+    # around it rather than exposing a paper-thin edge during a high step.
+    thickness = JACKET_EDGE if body.female else 0.00255
+    rim = hem_return(shell, phi[0], thickness)
     turn = np.repeat(tailoring[:1], 3, axis=0)
     turn[1:, :, 3] = 0.4
-    turn[1:, :, 1] -= JACKET_EDGE
+    turn[1:, :, 1] -= thickness
     turn[2, :, 1] -= 0.006
+    if not body.female:
+        bend = (rim[0] + rim[1]) * 0.5 - [0, 0.00094, 0]
+        rim = np.insert(rim, 1, bend, axis=0)
+        turn = np.insert(turn, 1, (turn[0] + turn[1]) * 0.5, axis=0)
     coat.surface(rim, mat, flip=True, cloth=turn)
     if body.female:
         collar(body, coat, mat, shell[-1], outer=True)
@@ -151,7 +172,13 @@ def tailored_front(body, coat, mat):
         menswear.jacket_collar(body, coat, shell[-1])
     for col in [0, -1]:
         edge = shell[:, col]
-        coat.surface(np.stack((edge, edge - [0, 0, JACKET_EDGE]), axis=1), mat)
+        if body.female:
+            coat.surface(np.stack((edge, edge - [0, 0, JACKET_EDGE]), axis=1), mat)
+            continue
+        lip = np.repeat(tailoring[:, [col]], 2, axis=1)
+        lip[:, 1, 0] += (-1 if col == 0 else 1) * thickness
+        lip[:, 1, 3] = 0.4
+        coat.surface(np.stack((edge, edge - [0, 0, thickness]), axis=1), mat, cloth=lip)
 
     # Pick the actual front panel at each height. The lapel is sewn into the
     # first column and folds back over the wool, including the gorge notch.
@@ -388,6 +415,14 @@ def sleeves(body, jacket, shirt_mesh):
         lining = rolled[-1] - edge * normal[-1]
         folded = rolled[-2] - edge * normal[-2]
         length = np.r_[0, np.linalg.norm(np.diff(path, axis=0), axis=1).cumsum()]
+        suit = mat == "SleeveM"
+        if suit:
+            # The cuff clears the palm in the bind pose. Reusing its compressed
+            # last interval stretches 0.6 mm of wool across a 9 mm moving ring.
+            elbow = 32
+            forearm = arm[-1, :3] - arm[elbow, :3]
+            span = np.linalg.norm(forearm) - 0.014
+            length[elbow:] = length[elbow] + np.linspace(0, span, len(arm) - elbow)
         weave = np.zeros((*rolled.shape[:2], 4))
         weave[:, :, 0] = phi * 0.29 / (2 * np.pi)
         weave[:, :, 1] = length[:, None]
@@ -399,6 +434,12 @@ def sleeves(body, jacket, shirt_mesh):
 
         cut = slit(np.concatenate([weave, weave[[-1, -2]]]))
         cut[:, -1, 0] = 0.29
+        if suit:
+            # Carry the warp around the turned edge. The negative allowance
+            # separates the two sides even when their follow weights match.
+            turn = edge + length[-1] - length[[-1, -2], None]
+            cut[-2:, :, 1] = length[-1] + turn
+            cut[-2:, :, 3] = -turn
         jacket.surface(
             slit(np.concatenate([rolled, lining[None], folded[None]])),
             mat,
@@ -409,10 +450,32 @@ def sleeves(body, jacket, shirt_mesh):
         # The first eight continuous rings extend under the armscye. A second
         # patch between the sleeve and chest would pop out during abduction.
         if not crew:
-            cuff = rings(arm[-3:, :3], arm[-3:, 3] + 0.0021, 36)
-            cuff[:, :, 1] = arm[-3:, None, 1] + 0.905 * (cuff[:, :, 1] - arm[-3:, None, 1])
+            wrist = arm[-3:]
+            if suit:
+                # Equal physical lengths on both sleeves. The two arm scans
+                # have different distances between their last three cuts.
+                distance = np.array([0.050, 0.020, 0.0])
+                axis = unit(forearm)
+                wrist = wrist.copy()
+                wrist[:, :3] = arm[-1, :3] - distance[:, None] * axis
+                reference = arm[elbow:][::-1]
+                depth = (arm[-1, :3] - reference[:, :3]) @ axis
+                wrist[:, 3] = np.interp(distance, depth, reference[:, 3])
+            cuff = rings(wrist[:, :3], wrist[:, 3] + 0.0021, 36)
+            cuff[:, :, 1] = wrist[:, None, 1] + 0.905 * (cuff[:, :, 1] - wrist[:, None, 1])
             hem = cuff[-1] - SHIRT_EDGE * unit(cuff[-1] - arm[-1, :3])
-            shirt_mesh.surface(np.concatenate([cuff, hem[None]]), "Blouse" if body.female else "Shirt", True)
+            band = np.concatenate([cuff, hem[None]])
+            if body.female:
+                shirt_mesh.surface(band, "Blouse", True)
+            else:
+                # Encode the sleeve opening independently of collar and placket
+                # so the inner return cannot collapse onto the outside fabric.
+                facing = np.zeros((*band.shape[:2], 4))
+                facing[:, :, :2] = np.column_stack([np.sin(phi), np.cos(phi)])
+                facing[:, :, 2] = 4
+                facing[:3, :, 3] = np.linalg.norm(wrist[:, :3] - wrist[-1, :3], axis=1)[:, None]
+                facing[3, :, 3] = -SHIRT_EDGE
+                shirt_mesh.surface(band, "Shirt", True, cloth=facing)
 
 
 def outfit(body):

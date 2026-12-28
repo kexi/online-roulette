@@ -20,18 +20,34 @@ def trouser_seat(body, neutral, upright, rest, blend):
     # but the wool above it bridges to the fly before the first pressed fold.
     side = x / 0.100
     thigh = 1 - np.exp(-((side / 0.54) ** 2))
-    ease = (0.009 + 0.014 * thigh) * np.exp(-(((y - 0.737) / 0.064) ** 2))
+    ease = (0.012 + 0.022 * thigh) * np.exp(-(((y - 0.704) / 0.083) ** 2))
     fly = np.clip((y - 0.782) / 0.042, 0, 1) * np.exp(-(((x - 0.005) / 0.025) ** 4))
     tension = y - 0.794 - 0.38 * np.abs(x) - 0.008 * side
     fold = 0.0066 * np.exp(-((tension / 0.015) ** 2)) - 0.0042 * np.exp(-(((tension + 0.016) / 0.013) ** 2))
     fold += 0.0038 * np.exp(-(((tension - 0.039) / 0.019) ** 2))
-    face = depth + 0.002 + 0.67 * (z - axis) + ease + 0.0025 * fly + fold * thigh
+    # The press continues past the top of the thigh and fades at the hip.
+    # Incidental folds gather obliquely where the pocket meets the quarter.
+    crease = np.abs(x) - 0.108 + 0.089 * (y - 0.71)
+    press = np.exp(-np.abs(crease) / 0.010) * np.clip((0.847 - y) / 0.067, 0, 1)
+    pocket = y - 0.748 - 0.63 * np.abs(x) + 0.005 * side
+    ripple = np.exp(-(((np.abs(x) - 0.118) / 0.047) ** 2)) * np.sin(136 * pocket)
+    fold += 0.006 * ripple * np.exp(-((pocket / 0.051) ** 2))
+    face = depth + 0.002 + 0.67 * (z - axis) + ease + 0.0025 * fly + fold * thigh + 0.009 * press
     # The raised inseam of the body scan produces a sharp horizontal pinch.
     # Drop the fork into the space between the two pressed creases, leaving
     # the waist and the outside leg lengths unchanged.
-    fork = np.exp(-(((y - 0.774) / 0.054) ** 2) - (x / 0.103) ** 2)
-    neutral[:, 1] -= blend * 0.009 * fork
-    neutral[:, 2] = upright[:, 2] + front * (face + 0.006 * fork - upright[:, 2])
+    fork = np.exp(-(((y - 0.752) / 0.085) ** 2) - (x / 0.124) ** 2)
+    neutral[:, 1] -= blend * 0.012 * fork
+    neutral[:, 2] = upright[:, 2] + front * (face + 0.004 * fork - upright[:, 2])
+
+    # Releasing the pleat below the pocket throws short diagonal folds
+    # across the pressed crease. Relaxing them with the seat flattens the
+    # yarn into a continuous smooth cylinder.
+    draw = y - 0.779 + 0.39 * (np.abs(x) - 0.057) + 0.005 * side
+    gather = np.exp(-((draw / 0.013) ** 2)) - 0.72 * np.exp(-(((draw - 0.014) / 0.011) ** 2))
+    gather += 0.58 * np.exp(-(((draw + 0.025 + 0.112 * x) / 0.012) ** 2))
+    slack = np.exp(-(((np.abs(x) - 0.104) / 0.062) ** 2))
+    return front * (0.0045 * gather * slack + 0.0030 * press)
 
 
 def waistband(body, base, panel, y, average, cloth):
@@ -82,6 +98,31 @@ def belt(body, bottoms):
     z = depth - 0.012 + (0.103 + radius) * np.cos(phi)
     bottoms.surface(np.stack((x, y, z), axis=2), "Belt", True)
 
+    # A snug leather keeper wraps both edges of the strap. A detached
+    # tube would stand clear of the leather at the top and the back.
+    angle = np.linspace(0.186, 0.248, 8)
+    r, h = np.array(
+        [
+            [-0.002, 0.034],
+            [0.002, 0.034],
+            [0.0037, 0.035],
+            [0.0048, 0.037],
+            [0.0048, 0.065],
+            [0.0037, 0.067],
+            [0.002, 0.068],
+            [-0.002, 0.068],
+        ]
+    ).T[:, :, None]
+    keeper = np.stack(
+        (
+            (0.146 + r) * np.sin(angle),
+            hip + h - 0.003 * np.cos(angle),
+            depth - 0.012 + (0.103 + r) * np.cos(angle),
+        ),
+        axis=2,
+    )
+    bottoms.surface(keeper, "Belt")
+
     # Brushed, rounded rectangular frame. The prong turns on the left bar.
     corners = []
     for i in range(4):
@@ -93,6 +134,7 @@ def belt(body, bottoms):
     path = np.concatenate(corners + [corners[0][:1]])
     bottoms.tube(center + path, 0.0015, "Buckle", 10, caps=False)
     bottoms.tube(center + [[-0.019, 0, 0], [-0.006, 0, 0.001], [0.020, 0, 0.001]], 0.00087, "Buckle", 8)
+    bottoms.tube(center + [[-0.019, -0.0032, 0], [-0.019, 0.0032, 0]], 0.0020, "Buckle", 12)
     # Zero limb ownership keeps the belt on the pelvis. Without it the rig
     # classifies every rigid part of the bottoms as footwear.
     for material in ("Belt", "Buckle"):
@@ -272,6 +314,11 @@ def shirt_collar(body, shirt, edge, phi, support, thickness):
         wing = start[None] + (hem - start)[None] * t[:, :, None]
         wing[:, :, 2] += roll * (0.0215 * arc**2 + 0.0037 * arc)
         wing[:, :, 0] += side * np.sin(np.pi * t) * (0.004 * arc + 0.001 * np.sin(phi[: mid + 1]))
+        # Bend the point by less than the hem thickness to soften the
+        # corner without lifting the cotton away from the chest.
+        tip = np.exp(-(((1 - t) / 0.095) ** 2) - (phi[: mid + 1] / 0.073) ** 2)
+        wing[:, :, 1] += 0.00072 * tip
+        wing[:, :, 2] += 0.00067 * tip * side
         # Only the free edges turn under. Capping the entire back would make
         # a solid triangular wedge in profile.
         normal = unit(np.cross(np.gradient(wing, axis=0), np.gradient(wing, axis=1))) * side
@@ -439,11 +486,12 @@ def necktie(body, support):
 
     # Leave the full width of the blade intact behind the lapels. Only the
     # turned edge meets the shirt. Its small offset avoids a hard paper edge.
-    y = np.linspace(0.896, top - 0.041, 44)[:, None]
+    turn = np.linspace(top - 0.071, top - 0.041, 21)
+    y = np.r_[np.linspace(0.896, top - 0.071, 40, endpoint=False), turn][:, None]
     distance = top - y
     radius = PchipInterpolator(
-        [0.041, 0.050, 0.074, 0.106, 0.149, 0.21, 0.285],
-        [0.009, 0.010, 0.019, 0.024, 0.027, 0.029, 0.031],
+        [0.041, 0.047, 0.052, 0.074, 0.106, 0.149, 0.21, 0.285],
+        [0.0057, 0.0075, 0.0103, 0.019, 0.024, 0.027, 0.029, 0.031],
     )(distance)
     x = radius * u + 0.0014 * np.sin(17 * distance - 0.7)
     tucked = np.clip((y - 0.920) / 0.081, 0, 1)
@@ -454,23 +502,26 @@ def necktie(body, support):
     lift = tucked * (arch + neck * (0.0074 + 0.0016 * np.cos(u * 7)) - 0.0089 * dimple)
     lift += 0.00125 * bevel
     lift += 0.0015 * neck * np.exp(-(((np.abs(u + 0.106) - 0.40) / 0.22) ** 2))
+    # Compress the blade inside the knot. With the full arch behind it,
+    # the bright narrow stripe on the front blade pierced the lower turn.
+    lift *= 1 - 0.72 * np.exp(-(((distance - 0.042) / 0.012) ** 2))
     front = support(x, y) + 0.0014 + lift
     silk(x, y, front, front - 0.0009 - 0.0016 * bevel)
 
     # A four-in-hand narrows just above the dimple. Its diagonal turn tucks
     # beneath the wing on one side instead of ending in a horizontal disc.
-    s = np.linspace(0, 1, 25)[:, None]
+    s = np.sort(np.r_[0.009, 0.021, 0.061, 0.096, np.linspace(0, 1, 25)])[:, None]
     width, height, depth = np.moveaxis(
         PchipInterpolator(
             [0, 0.06, 0.24, 0.58, 0.77, 0.92, 1],
             [
-                [0.0092, -0.048, 0.091],
-                [0.0101, -0.047, 0.093],
+                [0.0086, -0.0484, 0.090],
+                [0.0101, -0.047, 0.094],
                 [0.0114, -0.038, 0.095],
                 [0.0179, -0.025, 0.094],
                 [0.0193, -0.014, 0.090],
-                [0.0146, -0.008, 0.082],
-                [0.0079, -0.0039, 0.067],
+                [0.0146, -0.008, 0.075],
+                [0.0079, -0.0014, 0.057],
             ],
         )(s),
         2,
@@ -478,6 +529,10 @@ def necktie(body, support):
     )
     x = width * u - 0.0013 * np.sin(3.5 * s)
     y = top + height - 0.0032 * s * u**2 + 0.0009 * u * (1 - 2 * s)
+    # Turn the lower lip into the dimple. A flat cap would leave sharp
+    # corners at both sides even though the knot narrows above the blade.
+    lip = np.exp(-((s / 0.16) ** 2))
+    y += lip * (0.0025 * (1 - bevel) + 0.0008 * u**2)
     front = body.center + depth - (0.007 + 0.0058 * s) * (1 - bevel)
     front += 0.0005 * np.cos(4 * s + 3 * u) - 0.0013 * u
     front -= 0.00085 * np.exp(-(((s - 0.77 + 0.07 * u) / 0.043) ** 2))
