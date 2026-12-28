@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from geometry import cubic_midpoints, normals, split_patch
+from geometry import cubic_midpoints, morph_delta, normals, split_patch
 
 
 def test_partial_patch_has_no_duplicate_or_dangling_midpoints():
@@ -33,3 +33,12 @@ def test_cubic_midpoint_preserves_convexity_and_orientation_independence():
     np.testing.assert_allclose(middle[0], middle[1])
     assert 0.9 < middle[0, 1] < 1
     assert np.isclose(middle[0, 0], 0)
+
+
+def test_morph_target_deltas_preserve_motion_and_normal_magnitude():
+    values = np.linspace(-0.05, 0.05, 30003).reshape(-1, 3)
+    for semantic, limit in (("POSITION", 3.31e-6), ("NORMAL", 2.12e-4)):
+        encoded = morph_delta(values, semantic)
+        assert np.linalg.norm(encoded - values, axis=1).max() < limit
+        np.testing.assert_array_equal(morph_delta(encoded, semantic), encoded)
+        assert not np.signbit(encoded[encoded == 0]).any()

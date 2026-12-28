@@ -192,6 +192,13 @@ class Mesh:
                 self.add(v[::sign], [[0, 1, 2], [0, 2, 3]], mat)
 
 
+def morph_delta(values, semantic):
+    # 表情の差分は単位ベクトルでないため、法線の八面体圧縮では長さが失われる。
+    # 位置は約 3.8 µm、法線は 1/4096 刻み。負のゼロもまとめて meshopt の予測を効かせる。
+    scale = {"POSITION": 2**18, "NORMAL": 2**12}[semantic]
+    return np.rint(values * scale) / scale + 0.0
+
+
 def glb(filename, objects):
     payload = bytearray()
     doc = {
@@ -268,7 +275,7 @@ def glb(filename, objects):
                 values = np.concatenate([a[attr] for a, _ in parts])[use]
                 if "/" in attr:
                     key, semantic = attr.split("/")
-                    targets[key][semantic] = accessor(values, semantic)
+                    targets[key][semantic] = accessor(morph_delta(values, semantic), semantic)
                 else:
                     prim["attributes"][attr] = accessor(values, attr)
             if targets:
