@@ -41,6 +41,8 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
   const useRest = options.space === "rest";
   material.onBeforeCompile = shader => {
     shader.uniforms.uDetail = { value: options.texture };
+    // メートルを小数第4位で丸めると、50µm 未満の凹凸がすべて消える。
+    if (bump > 0) shader.uniforms.uDetailHeight = { value: bump };
     if (options.uniforms) Object.assign(shader.uniforms, options.uniforms);
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -79,6 +81,7 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
         "#include <common>",
         `#include <common>
         uniform highp sampler3D uDetail;
+        ${bump > 0 ? "uniform float uDetailHeight;" : ""}
         ${useRest ? "varying vec3 vRestView;" : ""}
         varying vec3 vDetailPos;
         ${options.declarations ?? ""}
@@ -127,14 +130,14 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
               : ""
           }
           float h = detail.a;
-          vec2 dHdxy = vec2(dFdx(h), dFdy(h)) * ${bump.toFixed(4)};
+          vec2 dHdxy = vec2(dFdx(h), dFdy(h)) * uDetailHeight;
           normal = detailBump(-vViewPosition, normal, dHdxy, faceDirection);
         }`
       );
     }
   };
   material.customProgramCacheKey = () =>
-    `detail:${options.space}:${options.dynamicNormals}:${swizzle}:${bump}:${options.period}:${options.color ?? ""}:${options.roughness ?? ""}:${options.lighting ?? ""}`;
+    `detail:${options.space}:${options.dynamicNormals}:${swizzle}:${bump > 0}:${options.period}:${options.declarations ?? ""}:${options.color ?? ""}:${options.roughness ?? ""}:${options.lighting ?? ""}`;
   return material;
 };
 
