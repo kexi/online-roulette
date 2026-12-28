@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { CastAssets } from "./newsWardrobe";
+import { followLips } from "./newsMouth";
 import { followEyelids } from "./newsEyes";
 import { lashes } from "./newsLashes";
 import { takeNode, type ModelPart } from "./models";
@@ -9,6 +10,7 @@ export type PersonMaterial = (part: ModelPart) => THREE.Material;
 
 export interface Articulation {
   lips?: number;
+  tongue?: number;
   brows?: number;
   cheek?: number;
   reveal?: number;
@@ -30,6 +32,8 @@ const expressions = [
   "Alert",
   "Concern",
   "Tighten",
+  "Tongue",
+  "Funnel",
 ] as const;
 const { clamp, smoothstep } = THREE.MathUtils;
 
@@ -106,6 +110,10 @@ export class NewsHead extends THREE.Bone {
     const rows = files.human.scene.getObjectByName(this.name)?.userData.eyelids;
     const profiled = rows && face instanceof THREE.Mesh && eyes instanceof THREE.Mesh;
     if (profiled) followEyelids(face, eyes, rows, person);
+    const teeth = this.getObjectByName("Teeth");
+    const inside = this.getObjectByName("MouthInner");
+    const articulate = face instanceof THREE.Mesh && teeth instanceof THREE.Mesh && inside instanceof THREE.Mesh;
+    if (articulate) followLips(face, teeth, inside);
   }
 
   /** UV1 は虹彩半径単位。左右の瞳の頂点数が違うので各眼の重心を等分する。 */
@@ -162,6 +170,7 @@ export class NewsHead extends THREE.Bone {
     const squint = 0.32 * smoothstep(cheek, 0.19, 0.8);
     const tighten = clamp(articulation?.tighten ?? Math.max(squint, -0.55 * brows), 0, 1);
     const reveal = articulation?.reveal ?? smile * smoothstep(jaw, 0.05, 0.59);
+    const pucker = clamp(lips, 0, 1);
     const effort = 1 - 0.47 * concern - 0.17 * tighten;
     this.blink = clamp(closure, 0, 1);
     this.alert = articulation?.alert ?? 0.34 * Math.max(0, brows);
@@ -169,12 +178,16 @@ export class NewsHead extends THREE.Bone {
     // まばたきの間も口角と歯列はそのまま。瞼に重なる筋肉だけを緩める。
     for (const { weights, targets } of this.expressions) {
       weights[targets.Speech] = jaw;
-      weights[targets.Smile] = smile;
+      weights[targets.Tongue] = clamp(articulation?.tongue ?? 0, 0, 1);
+      // 発音に入ると頬の表情は残り、唇を横へ引く力だけが緩む。
+      weights[targets.Smile] = smile * (1 - 0.49 * pucker);
       weights[targets.Cheek] = clamp(cheek, 0, 1) * (1 - 0.09 * this.blink);
-      weights[targets.Reveal] = Math.min(clamp(reveal, 0, 1), effort) * smoothstep(jaw, 0.015, 0.18);
+      weights[targets.Reveal] =
+        Math.min(clamp(reveal, 0, 1), effort) * smoothstep(jaw, 0.015, 0.18) * (1 - 0.56 * pucker);
       weights[targets.Concern] = concern;
       weights[targets.Tighten] = tighten * (1 - this.blink);
-      weights[targets.Round] = clamp(lips, 0, 1);
+      weights[targets.Round] = pucker;
+      weights[targets.Funnel] = jaw * pucker;
       weights[targets.Wide] = clamp(-lips, 0, 1);
       weights[targets.Brow] = clamp(brows, 0, 1);
       weights[targets.Focus] = clamp(-brows, 0, 1);

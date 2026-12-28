@@ -2,6 +2,7 @@ import { fibers, type HairLights } from "./newsFibers";
 import { palmMaterial, palmPattern } from "./newsPalm";
 import * as THREE from "three";
 import { cornea } from "./newsEyes";
+import { lipLighting, lipSurface, moistSurface, oralLights, oralMaterial } from "./newsMouth";
 import { lashMaterial } from "./newsLashes";
 import presenterPoints from "../../../../tools/news/presenter_points.json";
 import { addDetail } from "./newsMaterials";
@@ -199,8 +200,8 @@ const faceColor = /* glsl */ `
   photo *= 1.-lashInk;
   low *= 1.-lashInk;
   float lip = saturate(vAnatomy.x);
-  float inside = max(0.,vAnatomy.y);
-  float cavity = saturate(-vAnatomy.y);
+  float inside = max(0.,vAnatomy.y-.04*lip);
+  float cavity = saturate(-vAnatomy.y-.04*lip);
   float front = smoothstep(28., 78., p.z) * smoothstep(-121., -94., p.y)
     * (1. - smoothstep(58., 84., p.y)) * (1. - smoothstep(51., 73., abs(p.x)));
   // 正面写真の顎の輪郭やその下の影を首の側面まで投影しない。
@@ -362,36 +363,15 @@ const faceColor = /* glsl */ `
   diffuseColor.rgb *= vec3(1.) + surfaceMask*vec3(.20,1.04,1.26)*flushVariation
     + capillary*vec3(.026,-.014,-.015) + skinDetail*(skinGrain.r-.498)*vec3(.66,1.,1.11)
     + .46*relief - .113*pore;
-  // 唇の溝は中央から外側に開く。一定間隔の縦線になるのを組織の揺らぎで防ぐ。
-  float ridge = p.x*(.91+.006*(p.y+60.))+.14*sin(1.4*p.x)+3.6*detail.b+2.7*skinGrain.r;
-  float vermilion = lip*surfaceMask*(1.-smoothstep(12.,23.,abs(p.x)));
-  // 唇の縦皺は途中で枝分かれし、隣の溝へつながる。周期だけでは均一な縞が残る。
-  float lipPhase = 6.283185*ridge + 1.78*sin(.33*p.y+5.*detail.r)+7.3*(skinGrain.g-.48);
-  float lipLine = (.37*cos(lipPhase)+.24*cos(lipPhase*.63+.19*p.y+3.2*detail.b))
-      *vermilion*(1.-smoothstep(.22,.74,fwidth(ridge)));
-  diffuseColor.rgb *= 1.+.058*lipLine;
   // 頬骨の上だけ反射が広がる。小鼻や瞼まで同じ強さで光らせない。
   vec2 cheekbone = (vec2(abs(p.x),p.y)-vec2(39.,-22.))/vec2(19.,14.);
   float blush = skinFront*(1.-lip)*exp(-dot(cheekbone,cheekbone))*smoothstep(8.,17.,-p.y);
   float warmth = clamp(5.*(dermis.r-.5)+2.*(dermis.b-.49),-.65,.65);
   diffuseColor.rgb *= 1.+blush*(vec3(.010,-.017,-.011)+warmth*vec3(.028,-.051,-.042));
-  // 口を閉じた写真の唇の境だけを和らげる。口腔は発話中も暗く保つ。
-  float lipEdge = lip*skinFront*smoothstep(.10,.31,low.r);
-  diffuseColor.rgb += lipEdge*clamp(scattered-low,-.12,.12)*vec3(.31,.24,.21);
-  // 上唇の影では赤の比率が大きくなる。光を受けた下唇や口内の色は保つ。
-  float lipChroma = lipEdge*smoothstep(.08,.32,low.r-low.g);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb,vec3(.4,.45,.15))),.17*lipChroma);
-  // 上唇と下唇の境界では、相手の唇が近いところほど拡散光が届きにくい。
-  // 閉口の影を写真に残すと、発話で両唇に同じ横線が現れる。
-  float seal = sub*smoothstep(.18,.85,vAnatomy.x-1.)*(1.-.85*smoothstep(.02,.44,vJaw));
-  float lowerTint = smoothstep(65.,69.,-p.y);
-  diffuseColor.rgb *= mix(vec3(1.),vec3(1.,.82,.86),lipEdge*lowerTint);
-  diffuseColor.rgb *= 1.-seal*vec3(.22,.28,.26);
-  float redLip = exp(-pow(abs(p.y+69.)/3.7,2.))*vermilion;
-  diffuseColor.rgb *= 1.-redLip*vec3(.045,.113,.080);
+  ${lipSurface}
   float bow = skinFront*(1.-smoothstep(8.,22.,abs(p.x)))*(1.-smoothstep(1.,7.,abs(p.y+54.)));
   diffuseColor.rgb += bow * .082 * neckPixel;
-  float localSheen = blush*(.062+.09*warmth)+lipEdge*(.082*warmth-.009)-.29*seal;
+  float localSheen = blush*(.062+.09*warmth)+lipEdge*(.067*warmth+.034)-.213*seal;
   // 映像の眉の暗部にだけ細かい毛流れを足す。左右の輪郭は別々に追う。
   float closeFace = skinFront*(1.-smoothstep(.21,.52,footprint));
   // 眉の高さは映像の左右別の実測値。毛の向きまで折れ線に沿わせると、
@@ -440,7 +420,7 @@ const faceColor = /* glsl */ `
   // 個人の写真にある細かい溝だけを高さ・粗さに伝える。頬の大きい陰影は除く。
   float fine = clamp(dot(photo-low,vec3(.3,.6,.1)),-.08,.08)*front;
   detail.a = detail.a * (1.-lip*.68) + fine*1.35*(1.-ink) + grain.g*contour-.09*folds;
-  detail.a += .146*lipLine-.09*pore+1.46*relief+.035*browHair+.038*lashes;
+  detail.a += .131*lipLine-.09*pore+1.46*relief+.035*browHair+.038*lashes;
 `;
 
 const hairColor = /* glsl */ `
@@ -1057,6 +1037,8 @@ export function personMaterial(
       roughness: lapel ? 0.41 : 0.28,
     });
   }
+  const oral = name === "MouthInner" || name === "Teeth";
+  if (oral) return oralMaterial(role, name === "Teeth", detail.skin, portrait.lamps);
   if (name === "Cornea") return cornea(role, portrait);
   const lashes = name === "Lashes";
   if (lashes) return lashMaterial();
@@ -1245,15 +1227,19 @@ export function personMaterial(
     texture: hair ? detail.hair : detail.skin,
     period: hair ? 0.08 : 0.018,
     space: hair ? "rest" : "object",
-    uniforms: { ...imageUniforms(role, portrait), ...(face ? { uFilmFeatures: { value: filmFeatures } } : {}) },
-    declarations: faceViews + (face ? faceDetail : ""),
+    uniforms: {
+      ...imageUniforms(role, portrait),
+      ...(face ? { ...oralLights(portrait.lamps), uFilmFeatures: { value: filmFeatures } } : {}),
+    },
+    declarations: faceViews + (face ? faceDetail + moistSurface : ""),
+    lighting: face ? lipLighting : undefined,
     color: locks ? hairColor + lockTips : hair ? hairColor + (role === "AnchorF" ? bobTips : "") : faceColor,
     roughness: hair
       ? "roughnessFactor += 0.16 * (detail.b - 0.5) + .14*smoothstep(78.,111.,p.y) + closeHair*.092;"
       : `float tZone = (1.-smoothstep(8., 28., abs(p.x))) * front;
          float skinSheen = .73*relief+.063*pore-.044*lipLine+.42*surfaceMask*(dermis.b-.49);
-         float lipGloss = lip*(.16-.058*sub);
-         roughnessFactor = clamp(roughnessFactor + (.24+.68*sub)*(detail.b-.5) - lipGloss - .08*tZone - fine*.48 + skinSheen-localSheen, .32+.05*lip*sub,.76);`,
+         float lipGloss = lip*(.12-.019*sub)+.084*wet;
+         roughnessFactor = clamp(roughnessFactor + (.24+.68*sub)*(detail.b-.5) - lipGloss - .08*tZone - fine*.48 + skinSheen-localSheen, .32-.031*wet,.76);`,
     bump: hair ? 0.0001 : role === "AnchorF" ? 0.0002 : 0.0003,
   });
   if (face) {

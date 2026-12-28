@@ -7,7 +7,8 @@ from pathlib import Path
 from urllib.request import urlopen
 
 import numpy as np
-from geometry import Mesh, normals, unit
+from geometry import Mesh, cubic_midpoints, normals, split_patch, unit
+from mouth import fit_mouth
 from scipy.interpolate import PchipInterpolator
 from scipy.spatial import cKDTree
 from video_landmarks import CENTRE, PIXELS_PER_MM
@@ -569,14 +570,35 @@ def eyelid_rows(vertices, faces, groups, blink):
     return rows
 
 
+def add_head_surface(mesh, vertices, faces, mat, uv, mask, shapes, active):
+    """Refine specular silhouettes without changing the GNM control cage."""
+    if not active.any():
+        mesh.add(vertices, faces, mat, uv, mask, shapes)
+        return
+    surface, edges = split_patch(faces, active)
+    strength = 0.79 if mat == "Face" else 0.93
+
+    def curves(points):
+        return cubic_midpoints(points, edges, normals(points, faces), strength)
+
+    def average(data):
+        return np.vstack([data, data[edges].mean(1)])
+
+    centre = curves(vertices)
+    targets = {}
+    for name, delta in shapes.items():
+        # A curved bind pose with linear offsets would leave permanent
+        # dimples when the original edges rotate away from the viewer.
+        target = curves(vertices + delta) - centre if np.any(delta[active]) else np.zeros_like(centre)
+        targets[name] = np.vstack([delta, target])
+    mesh.add(np.vstack([vertices, centre]), surface, mat, average(uv), average(mask), targets)
+
+
 def build_head(role, joint, eye_y, neck_radius):
     model = np.load(checked("head.npz"), allow_pickle=False)
     vertices, uv, speech, blink, corner = fit(model, role)
     groups = dict(zip(model["vertex_group_names"], model["vertex_groups"]))
     teeth = groups["upper_teeth_and_gums"] > 0
-    incisors = np.clip((vertices[:, 2] - 0.091) / 0.032, 0, 1)
-    # A little more of the upper incisors is visible during a vowel.
-    speech[teeth, 1] -= 0.0028 * incisors[teeth]
     eyes = groups["eye_exteriors"] > 0
     # The corneal dome must stay below the closing eyelid after the identity fit.
     blink[eyes, 2] -= 0.0022
@@ -758,15 +780,6 @@ def build_head(role, joint, eye_y, neck_radius):
     horizon = (direction * n[:, None]).sum(2).clip(0, 1) * np.maximum(0, 1 - distance / 0.016)
     cavity = np.partition(horizon, -16, axis=1)[:, -16:].mean(1)
     mask[near, 1] = -np.clip((cavity - 0.19) * 1.55, 0, 1)
-    if role == "AnchorF":
-        # Encode how far light can enter the resting lip seal above the
-        # ordinary [0, 1] lip mask. A stroke on the face texture would
-        # stretch twice when the upper and lower lip move independently.
-        for rim, other in ((upper, lower), (lower, upper)):
-            gap, _ = cKDTree(vertices[other]).query(vertices[rim], k=3)
-            span = np.sqrt(np.mean(gap**2, axis=1))
-            proximity = np.exp(-((span / 0.0034) ** 2))
-            mask[rim, 0] += proximity
     mask[eyes] = eye_uv[eyes]
     labels = np.zeros(len(faces), dtype=np.int32)
     labels[eyes[faces].any(1)] = 1
@@ -796,6 +809,8 @@ def build_head(role, joint, eye_y, neck_radius):
         "Alert": 0.38 * pair("upper_lid_raiser"),
         "Concern": 0.48 * pair("inner_brow_raiser") + 0.32 * pair("lip_corner_depressor"),
         "Tighten": 0.47 * pair("lid_tightener"),
+        # A lingual consonant can raise the tip without lifting the jaw.
+        "Tongue": (0.365 * expr["tongue_up"] + 0.089 * expr["tongue_out"]) * groups["tongue"][:, None],
     }
     if role == "AnchorF":
         # The brow-lowering morph folds the open lid under the lash line.
@@ -835,9 +850,19 @@ def build_head(role, joint, eye_y, neck_radius):
     arc = surface * sweep * np.minimum(np.abs(x) / half, 1)
     shapes["Smile"][:, 1] += (0.0042 if role == "AnchorF" else 0.0051) * arc
     shapes["Smile"][:, 2] -= 0.0015 * arc
+    tongue = groups["tongue"] > 0
+    speech[tongue] += 0.108 * expr["tongue_up"][tongue] + 0.071 * expr["tongue_out"][tongue]
+    fit_mouth(role, vertices, faces, groups, shapes, uv, mask)
     mesh = Mesh(f"{role}_Head", location=joint)
     mesh.extras["eyelids"] = eyelid_rows(vertices, faces[labels == 0], groups, blink)
+    # Add one ring of neighbouring tissue to avoid a sharp transition
+    # from the vermilion to the cheek. Preserve original eyelid indices.
+    mouth = lip.copy()
+    mouth[faces[lip[faces].any(1)]] = True
+    enamel = (groups["teeth"] > 0) & (np.abs(x) < 0.020) & (np.abs(mask[:, 1]) < 0.63)
+    refinement = {"Face": mouth, "Teeth": enamel}
     for index, mat in enumerate(("Face", "Cornea", "MouthInner", "Teeth")):
-        mesh.add(vertices, faces[labels == index], mat, uv, mask, shapes)
+        active = refinement.get(mat, np.zeros(len(vertices), dtype=bool))
+        add_head_surface(mesh, vertices, faces[labels == index], mat, uv, mask, shapes, active)
     lobes = (groups["ears"] > 0.9) & (np.abs(vertices[:, 0]) > 0.062) & (vertices[:, 2] < 0.03)
     return mesh, vertices[lobes]

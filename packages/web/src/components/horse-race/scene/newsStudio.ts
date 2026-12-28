@@ -749,21 +749,6 @@ export class NewsStudio {
           color: `diffuseColor.rgb *= 1. + .95 * (detail.g - .5);`,
           lighting: `outgoingLight*=sleeveShadow(vDetailPos*.023);`,
         });
-      // ----- キャスター -----
-      case "MouthInner":
-        return physical({ roughness: 0.86, envMapIntensity: 0.04, specularIntensity: 0.08 });
-      case "Teeth":
-        return addDetail(physical({ roughness: 0.38, envMapIntensity: 0.06, specularIntensity: 0.16 }), {
-          texture: detail.skin,
-          space: "object",
-          period: 0.013,
-          color: `vec3 dental=vDetailPos*.013;
-            float depth=smoothstep(.074,.101,dental.z);
-            float anterior=1.-smoothstep(.012,.023,abs(dental.x));
-            float visibility=depth*(.08+.92*anterior);
-            diffuseColor.rgb*=mix(vec3(.018,.005,.006),vec3(.59,.55,.5),visibility);
-            totalEmissiveRadiance+=vec3(.049,.042,.035)*visibility;`,
-        });
       default:
         return physical({ roughness: 0.6 });
     }
