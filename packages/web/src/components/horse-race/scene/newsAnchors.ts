@@ -175,6 +175,7 @@ export class NewsAnchor {
     this.head.setExpression(speech ?? this.open, Math.max(blink, closure ?? 0, lowered, 0.068 * pause), smile, {
       lips: delivery?.lips ?? (pose.dance ? 0 : vowels * Math.min(1, this.open * 1.55)),
       reveal: delivery?.teeth,
+      tongue: delivery?.tongue,
       tighten: lowerLid,
       cheek: 0.8 * (cornerLift ?? relaxed) + (delivery ? 0.23 * this.open : 0),
       brows: pose.dance ? 0.27 * smile + 0.19 * (speech ?? 0) : eyebrow,

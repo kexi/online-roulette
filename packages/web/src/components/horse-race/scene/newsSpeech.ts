@@ -7,19 +7,20 @@ interface Viseme {
   jaw: number;
   lips: number;
   teeth: number;
+  tongue: number;
 }
 interface Beat extends Viseme {
   seal: boolean;
   length: number;
 }
 
-const rest = { jaw: 0, lips: 0, teeth: 0 };
+const rest = { jaw: 0, lips: 0, teeth: 0, tongue: 0 };
 const vowels = [
-  { text: "あぁかさたなはまやゃらわがざだばぱa", jaw: 0.69, lips: -0.12, teeth: 0.46 },
+  { text: "あぁかさたなはまやゃらわがざだばぱa", jaw: 0.768, lips: -0.12, teeth: 0.46 },
   { text: "いぃきしちにひみりぎじぢびぴiy", jaw: 0.24, lips: -0.68, teeth: 0.66 },
   { text: "うぅくすつぬふむゆゅるぐずづぶぷゔu", jaw: 0.27, lips: 0.68, teeth: 0.07 },
-  { text: "えぇけせてねへめれげぜでべぺe", jaw: 0.48, lips: -0.47, teeth: 0.59 },
-  { text: "おぉこそとのほもよょろをごぞどぼぽo", jaw: 0.54, lips: 0.78, teeth: 0.13 },
+  { text: "えぇけせてねへめれげぜでべぺe", jaw: 0.425, lips: -0.49, teeth: 0.59 },
+  { text: "おぉこそとのほもよょろをごぞどぼぽo", jaw: 0.572, lips: 0.849, teeth: 0.105 },
 ];
 
 // 定型句は読みを優先。任意入力の馬名には読み仮名がないので音の数と開閉を近似する。
@@ -52,6 +53,8 @@ const phrase = new RegExp(Object.keys(phrases).join("|"), "gu");
 const bilabial = /[まみむめもばびぶべぼぱぴぷぺぽbmp]/u;
 const mora = /[ゃゅょぁぃぅぇぉ]/u;
 const pause = /[、，,。.!！?？]/u;
+const lingual = /[たちつてとだぢづでどなにぬねのらりるれろtdnrl]/u;
+const fricative = /[さしすせそざじずぜぞsz]/u;
 const unvoiced = /[んっ]/u;
 
 function beats(line: string) {
@@ -89,7 +92,8 @@ function beats(line: string) {
     }
     const fallback = vowels[(c.codePointAt(0)! + result.length * 3) % 5];
     const { jaw, lips, teeth } = vowel ?? fallback;
-    result.push({ jaw, lips, teeth, seal: closed, length: vowel ? 1 : 1.22 });
+    const tongue = contracted ? previous.tongue : lingual.test(c) ? 1 : fricative.test(c) ? 0.54 : 0;
+    result.push({ jaw, lips, teeth, tongue, seal: closed, length: vowel ? 1 : 1.22 });
     closed = false;
   }
   return result;
@@ -114,10 +118,14 @@ export function speechTrack(caption: string, seconds: number) {
     if (silent) return rest;
     const i = points.findIndex(p => p > beat) - 1;
     const note = notes[i];
-    if (!note.jaw) return rest;
     const prev = notes[i - 1] ?? rest;
     const next = notes[i + 1] ?? rest;
     const phase = (beat - points[i]) / note.length;
+    // 歯茎へ寄せる舌先は次の子音より先に上げ、後続母音で戻す。
+    // 閉口の間も姿勢を更新し、次の音で舌が途中から現れるのを避ける。
+    const tongue = note.tongue * (1 - smoothstep(phase, 0.11, 0.63)) + next.tongue * smoothstep(phase, 0.66, 1);
+    const silentMora = note.jaw === 0;
+    if (silentMora) return { ...rest, tongue };
     const seal = notes[i + 1]?.seal || !next.jaw;
     const from = note.seal ? 0 : Math.min(prev.jaw, note.jaw) * 0.57;
     const to = seal ? 0 : Math.min(note.jaw, next.jaw) * 0.57;
@@ -132,6 +140,6 @@ export function speechTrack(caption: string, seconds: number) {
     );
     const weight = smoothstep(jaw, 0, 0.18);
     const teeth = lerp(lerp((prev.teeth + note.teeth) * 0.5, note.teeth, rise), (note.teeth + next.teeth) * 0.5, fall);
-    return { jaw, lips: lips * weight, teeth: teeth * weight };
+    return { jaw, lips: lips * weight, teeth: teeth * weight, tongue };
   };
 }

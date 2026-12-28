@@ -17,11 +17,24 @@ const closing: NewsSegment = {
 it("同じ発話時刻でもアは顎を下げ、イは口角を引き、ウは唇を前に出す", () => {
   const vowel = (c: string) => speechTrack(c, 1)(0.467);
   expect(vowel("あ").jaw).toBeGreaterThan(2 * vowel("イ").jaw);
+  expect(vowel("ア").jaw).toBeGreaterThan(1.6 * vowel("エ").jaw);
+  expect(vowel("オ").lips).toBeGreaterThan(vowel("ウ").lips);
+  expect(vowel("オ").jaw).toBeGreaterThan(1.8 * vowel("ウ").jaw);
   expect(vowel("イ").lips).toBeLessThan(-0.45);
   expect(vowel("ウ").lips).toBeGreaterThan(0.5);
   expect(vowel("マ").jaw).toBeGreaterThan(0.5);
   expect(speechTrack("マ", 1)(0.165).jaw).toBe(0);
   expect(speechTrack("ア、ア", 1)(0.5).jaw).toBe(0);
+});
+
+it("歯茎音の手前で舌先を上げ、母音と無音で戻す", () => {
+  const onset = speechTrack("アタ", 1);
+  const vowel = speechTrack("アア", 1);
+  expect(onset(0.459).tongue).toBeGreaterThan(0.95);
+  expect(vowel(0.459).tongue).toBe(0);
+  expect(onset(0.79).tongue).toBe(0);
+  expect(onset(1).tongue).toBe(0);
+  expect(speechTrack("りゃ", 1)(0.098).tongue).toBeGreaterThan(0.9);
 });
 
 describe.each([
@@ -43,6 +56,8 @@ describe.each([
       expect(Math.abs(value.lips)).toBeLessThanOrEqual(1);
       expect(value.jaw).toBeGreaterThanOrEqual(0);
       expect(value.jaw).toBeLessThanOrEqual(1);
+      expect(value.tongue).toBeGreaterThanOrEqual(0);
+      expect(value.tongue).toBeLessThanOrEqual(1);
       expect(value.teeth).toBeGreaterThanOrEqual(0);
       expect(value.teeth).toBeLessThanOrEqual(1);
     }
