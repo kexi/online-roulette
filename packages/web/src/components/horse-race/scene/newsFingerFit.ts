@@ -45,32 +45,33 @@ function patch(geometry: BufferGeometry, select: (i: number) => boolean) {
       faces.push(map[i]);
     }
   }
-  const outward = sites.map(() => new Vector3());
+  // 各頂点を Vector3 に転記せず、指をならした倍精度座標のまま面法線を足す。
+  const outward = new Float64Array(3 * sites.length);
   const triangles = new Uint32Array(faces);
-  function normals(points: Vector3[]) {
-    for (const n of outward) n.set(0, 0, 0);
+  function normals(points: Float64Array) {
+    outward.fill(0);
     for (let k = 0; k < triangles.length; k += 3) {
-      const a = triangles[k],
-        b = triangles[k + 1],
-        c = triangles[k + 2];
-      const o = points[a],
-        p = points[b],
-        q = points[c];
-      const dx = p.x - o.x,
-        dy = p.y - o.y,
-        dz = p.z - o.z;
-      const ux = q.x - o.x,
-        uy = q.y - o.y,
-        uz = q.z - o.z;
+      const a = triangles[k] * 3,
+        b = triangles[k + 1] * 3,
+        c = triangles[k + 2] * 3;
+      const dx = points[b] - points[a],
+        dy = points[b + 1] - points[a + 1],
+        dz = points[b + 2] - points[a + 2];
+      const ux = points[c] - points[a],
+        uy = points[c + 1] - points[a + 1],
+        uz = points[c + 2] - points[a + 2];
       const x = dy * uz - dz * uy,
         y = dz * ux - dx * uz,
         z = dx * uy - dy * ux;
-      for (let i = k; i < k + 3; ++i) {
-        const normal = outward[triangles[i]];
-        normal.x += x;
-        normal.y += y;
-        normal.z += z;
-      }
+      outward[a] += x;
+      outward[a + 1] += y;
+      outward[a + 2] += z;
+      outward[b] += x;
+      outward[b + 1] += y;
+      outward[b + 2] += z;
+      outward[c] += x;
+      outward[c + 1] += y;
+      outward[c + 2] += z;
     }
     return outward;
   }
@@ -92,22 +93,25 @@ function cardPressure(hand: Hand, pads: Contact[]) {
   const spread = cardGrip.crew ? 1.13 : 1;
   const inverse = new Matrix4();
   const p = new Vector3();
-  return (points: Vector3[]) => {
+  return (points: Float64Array) => {
     const { plane, pressure, size } = cardGrip;
     if (!pressure) return;
     inverse.copy(plane).invert();
     for (const c of centers) c.z = Infinity;
     for (const { index, finger, distal } of pads) {
       if (!distal) continue;
-      p.subVectors(points[index], hand.arm.end).applyMatrix4(plane);
+      p.fromArray(points, 3 * index)
+        .sub(hand.arm.end)
+        .applyMatrix4(plane);
       const c = centers[finger];
       const d = finger === 0 ? -0.0155 * size - p.z : p.z;
       const near = d >= 0 && d < c.z && Math.abs(p.x) < 0.2 * size;
       if (near) c.set(p.x, p.y, d);
     }
     for (const { index, finger, distal, web } of pads) {
-      const v = points[index];
-      p.subVectors(v, hand.arm.end).applyMatrix4(plane);
+      p.fromArray(points, 3 * index)
+        .sub(hand.arm.end)
+        .applyMatrix4(plane);
       if (distal) {
         const c = centers[finger];
         const thumb = finger === 0;
@@ -137,7 +141,9 @@ function cardPressure(hand: Hand, pads: Contact[]) {
         p.x -= sign * shift;
         if (web) p.z += slope * shift;
       }
-      v.copy(p).applyMatrix4(inverse).add(hand.arm.end);
+      p.applyMatrix4(inverse)
+        .add(hand.arm.end)
+        .toArray(points, 3 * index);
     }
   };
 }
@@ -191,7 +197,7 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
     const point = new Vector3().fromBufferAttribute(position, i);
     return { i, point, a: id < 0 ? wrist : root(id), b: frame[id] ?? wrist, t: uv1.getY(i) };
   });
-  const points = samples.map(() => new Vector3());
+  const p = new Vector3();
   // 繰り返しごとに各頂点の隣接配列を辿らず、座標と重みを連続して読む。
   // 指先の接触が0.1mm未満で変わるので、逆変換までは倍精度を使う。
   const current = new Float64Array(samples.length * 3);
@@ -211,6 +217,8 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
   });
   const indices = new Uint32Array(neighbors);
   const weights = new Float64Array(coefficients);
+  // 各行は直前の反復だけを読む。同じ隣接数をまとめても、行内の加算順は変えない。
+  rows.sort((a, b) => a.end - a.start - (b.end - b.start));
   const press = cardPressure(hand, pads);
   let wasPressed = 0;
   const matrix = new Matrix4();
@@ -229,8 +237,16 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
     }
     for (let j = 0; j < samples.length; ++j) {
       const { point, a, b, t } = samples[j];
-      points[j].copy(point).applyMatrix4(a).lerp(v.copy(point).applyMatrix4(b), t);
-      points[j].toArray(current, 3 * j);
+      const { x, y, z } = point;
+      // 指の行列はアフィン変換なので同次座標の除算を省ける。
+      // 行列を先に混ぜると丸めが変わるため、変換した両端の座標を補間する。
+      const left = a.elements,
+        right = b.elements;
+      for (let row = 0; row < 3; ++row) {
+        const start = left[row] * x + left[row + 4] * y + left[row + 8] * z + left[row + 12];
+        const end = right[row] * x + right[row + 4] * y + right[row + 8] * z + right[row + 12];
+        current[j * 3 + row] = start + (end - start) * t;
+      }
     }
     for (let finger = 1; finger < 5; ++finger) {
       const hinge = 3 * finger + 1;
@@ -268,12 +284,8 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
         dst[offset + 2] = z;
       }
     }
-    for (let j = 0; j < rows.length; ++j) {
-      const { offset } = rows[j];
-      points[offset / 3].fromArray(current, offset);
-    }
-    press(points);
-    const outward = normals(points);
+    press(current);
+    const outward = normals(current);
     // three.js が位置と法線に再度スキニングを掛けるため、同じ混合行列で逆変換する。
     for (let j = 0; j < count; ++j) {
       const { i, a, b, t } = samples[j];
@@ -281,20 +293,26 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
       const left = a.elements,
         right = b.elements;
       const rest = 1 - t;
-      const p = points[j];
+      p.fromArray(current, j * 3);
       p.x -= left[12] * rest + right[12] * t;
       p.y -= left[13] * rest + right[13] * t;
       p.z -= left[14] * rest + right[14] * t;
-      const m = inverse.elements;
-      for (let col = 0; col < 3; ++col) {
-        const source = col * 4;
-        const target = col * 3;
-        m[target] = left[source] * rest + right[source] * t;
-        m[target + 1] = left[source + 1] * rest + right[source + 1] * t;
-        m[target + 2] = left[source + 2] * rest + right[source + 2] * t;
-      }
+      inverse.set(
+        left[0] * rest + right[0] * t,
+        left[4] * rest + right[4] * t,
+        left[8] * rest + right[8] * t,
+        left[1] * rest + right[1] * t,
+        left[5] * rest + right[5] * t,
+        left[9] * rest + right[9] * t,
+        left[2] * rest + right[2] * t,
+        left[6] * rest + right[6] * t,
+        left[10] * rest + right[10] * t
+      );
       p.applyMatrix3(inverse.invert());
-      const n = outward[j].applyMatrix3(inverse).normalize();
+      const n = v
+        .fromArray(outward, j * 3)
+        .applyMatrix3(inverse)
+        .normalize();
       position.setXYZ(i, p.x, p.y, p.z);
       normal.setXYZ(i, n.x, n.y, n.z);
     }
@@ -319,7 +337,8 @@ export function wristNormals(mesh: SkinnedMesh, hand: Hand) {
     const influence = smoothstep(t, 0, 0.1) * smoothstep(1 - t, 0, 0.1);
     return { i, t, start, source, influence };
   });
-  const points = sites.map(() => new Vector3());
+  const points = new Float64Array(sites.length * 3);
+  const v = new Vector3();
   const previous = new Quaternion(0, 0, 0, 0),
     p = new Vector3();
   const rotation = new Matrix4(),
@@ -332,7 +351,9 @@ export function wristNormals(mesh: SkinnedMesh, hand: Hand) {
     basis.setFromMatrix4(rotation.makeRotationFromQuaternion(previous));
     for (let k = 0; k < vertices.length; k++) {
       const { start, t } = vertices[k];
-      points[k].copy(start).lerp(p.copy(start).applyMatrix3(basis), t);
+      v.copy(start)
+        .lerp(p.copy(start).applyMatrix3(basis), t)
+        .toArray(points, 3 * k);
     }
     const outward = normals(points);
     for (let k = 0; k < count; k++) {
@@ -342,7 +363,10 @@ export function wristNormals(mesh: SkinnedMesh, hand: Hand) {
       m[0] += 1 - t;
       m[4] += 1 - t;
       m[8] += 1 - t;
-      const n = outward[k].applyMatrix3(inverse.invert()).normalize();
+      const n = v
+        .fromArray(outward, k * 3)
+        .applyMatrix3(inverse.invert())
+        .normalize();
       p.copy(source).lerp(n, influence).normalize();
       normal.setXYZ(i, p.x, p.y, p.z);
     }
