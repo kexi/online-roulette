@@ -65,67 +65,71 @@ class ContactSurface {
 // ボーン番号と重みは NewsSkeleton の各 4 要素。姿勢ごとに変わる座標は
 // glTF で属性を交互配置する場合もあるため、連続した Float32 だけ直接読む。
 class ContactPose {
-  readonly local = new Vector3();
   private readonly inverse = new Matrix4();
-  private readonly direct;
   private readonly position;
+  private readonly direct;
   private readonly indices;
   private readonly weights;
-  private first!: Matrix4;
-  private second!: Matrix4;
-  private blend = 0;
   constructor(mesh: SkinnedMesh) {
     const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
-    this.position = position;
-    const packed = (attr: typeof position, size: number) =>
-      attr instanceof BufferAttribute && attr.itemSize === size && !attr.normalized;
-    this.direct =
+    const packed = (attr: typeof position, n: number) =>
+      attr instanceof BufferAttribute && attr.itemSize === n && !attr.normalized;
+    const standard =
       packed(position, 3) &&
       position.array instanceof Float32Array &&
       packed(skinIndex, 4) &&
       skinIndex.array instanceof Uint16Array &&
       packed(skinWeight, 4) &&
       skinWeight.array instanceof Float32Array;
+    this.direct = standard ? { positions: position.array, bones: skinIndex.array, blend: skinWeight.array } : undefined;
+    this.position = position;
     this.indices = skinIndex;
     this.weights = skinWeight;
   }
   read(target: Vector3, i: number, palette: Matrix4[]) {
-    if (this.direct) {
-      const j = i * 4;
-      this.first = palette[this.indices.array[j]];
-      this.second = palette[this.indices.array[j + 1]];
-      this.blend = this.weights.array[j + 1];
-      this.local.fromArray(this.position.array, 3 * i);
+    const source = this.direct;
+    let x: number, y: number, z: number, first: Matrix4, second: Matrix4, t: number;
+    if (source) {
+      const j = 4 * i;
+      first = palette[source.bones[j]];
+      second = palette[source.bones[j + 1]];
+      t = source.blend[j + 1];
+      const p = 3 * i;
+      x = source.positions[p];
+      y = source.positions[p + 1];
+      z = source.positions[p + 2];
     } else {
-      this.first = palette[this.indices.getX(i)];
-      this.second = palette[this.indices.getY(i)];
-      this.blend = this.weights.getY(i);
-      this.local.fromBufferAttribute(this.position, i);
+      first = palette[this.indices.getX(i)];
+      second = palette[this.indices.getY(i)];
+      t = this.weights.getY(i);
+      x = this.position.getX(i);
+      y = this.position.getY(i);
+      z = this.position.getZ(i);
     }
     // ボーンはアフィン変換なので射影用の内積が要らない。逆行列の丸めも
     // applyMatrix4 と揃えるため、同次座標の w は残してから補間する。
-    const { x, y, z } = this.local;
-    const a = this.first.elements;
+    const a = t === 1 ? second.elements : first.elements;
     const scale = 1 / a[15];
     target.set(
       (a[0] * x + a[4] * y + a[8] * z + a[12]) * scale,
       (a[1] * x + a[5] * y + a[9] * z + a[13]) * scale,
       (a[2] * x + a[6] * y + a[10] * z + a[14]) * scale
     );
-    const t = this.blend;
-    const rigid = t === 0 || this.first === this.second;
+    const rigid = t === 0 || t === 1 || first === second;
     if (rigid) return target;
-    const b = this.second.elements;
+    const b = second.elements;
     const nextScale = 1 / b[15];
     target.x += ((b[0] * x + b[4] * y + b[8] * z + b[12]) * nextScale - target.x) * t;
     target.y += ((b[1] * x + b[5] * y + b[9] * z + b[13]) * nextScale - target.y) * t;
     target.z += ((b[2] * x + b[6] * y + b[10] * z + b[14]) * nextScale - target.z) * t;
     return target;
   }
-  toPattern() {
+  toPattern(i: number, palette: Matrix4[]) {
     const m = this.inverse.elements;
-    const t = this.blend;
-    for (let j = 0; j < 16; j++) m[j] = this.first.elements[j] * (1 - t) + this.second.elements[j] * t;
+    const t = this.weights.getY(i);
+    const a = palette[this.indices.getX(i)].elements;
+    const b = palette[this.indices.getY(i)].elements;
+    for (let j = 0; j < 16; j++) m[j] = a[j] * (1 - t) + b[j] * t;
     return this.inverse.invert();
   }
 }
@@ -161,7 +165,6 @@ class Layer {
     const tailored = this.mesh.name === "SuitM";
     const polo = this.mesh.name === "StaffShirt";
     const a = this.point,
-      p = this.pose.local,
       n = this.direction;
     let moved = false;
     const loose = this.mesh.name === "StaffPants";
@@ -212,9 +215,13 @@ class Layer {
           a.addScaledVector(n, push);
           r = Math.sqrt(a.x * a.x + a.z * a.z);
           // 補正を骨盤から型紙の座標へ移す。曲げた胴の回転もここで打ち消す。
-          n.transformDirection(this.pose.toPattern());
-          p.addScaledVector(n, push);
-          position.setXYZ(i, p.x, p.y, p.z);
+          n.transformDirection(this.pose.toPattern(i, palette));
+          position.setXYZ(
+            i,
+            position.getX(i) + n.x * push,
+            position.getY(i) + n.y * push,
+            position.getZ(i) + n.z * push
+          );
           moved = true;
         }
       }
@@ -350,9 +357,13 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
         const d = f - p.z < p.z - b ? f + thickness - p.z : b - thickness - p.z;
         const push = Math.sign(d) * Math.min(0.018, Math.abs(d) + 0.0005 * smoothstep(Math.abs(d), 0, 0.001)) * gain;
         if (!push) continue;
-        const { local } = pose;
-        const m = pose.toPattern().elements;
-        position.setXYZ(i, local.x + push * m[8], local.y + push * m[9], local.z + push * m[10]);
+        const m = pose.toPattern(i, palette).elements;
+        position.setXYZ(
+          i,
+          position.getX(i) + push * m[8],
+          position.getY(i) + push * m[9],
+          position.getZ(i) + push * m[10]
+        );
         moved = true;
       }
       if (moved) {
