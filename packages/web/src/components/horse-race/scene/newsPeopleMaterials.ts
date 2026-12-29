@@ -357,8 +357,25 @@ const faceColor = /* glsl */ `
   float underChin = smoothstep(92.,109.,-p.y)*(1.-smoothstep(54.,78.,p.z))*smoothstep(24.,46.,p.z);
   float jawContact = exp(-pow(abs(p.y+108.+.20*abs(p.x))/16.,2.));
   albedo *= 1.-sub*underChin*jawContact*vec3(.29,.385,.455);
+  // 襟の上端を頭部の座標に投影して採寸。机側の白い襟には回り込みを
+  // 残し、ADの丸首は首の後ろまで密着した陰を落とす。
+  float throatHeight = -p.y;
+  float collarDrop = 124.+ad*17.+mainAnchor*(23.-.86*abs(p.x));
+  float aboveCollar = collarDrop-throatHeight;
+  float underJaw = p.y+105.+ad*7.+vJaw*(7.+3.*sub)+.25*abs(p.x);
+  float recess = neck*smoothstep(-6.,34.,p.z)*exp(-pow(abs(underJaw)/18.,2.));
+  float rimOcclusion = neck*(.45+.39*ad+.14*sub)*(1.-smoothstep(-3.,12.,aboveCollar));
+  // 耳の下から鎖骨に向かって走る筋の両側にくぼみを残す。
+  float cable = p.z-24.+.52*(142.+35.*ad+5.*mainAnchor-throatHeight)+1.6*(detail.g-.5);
+  float tendon = neck*smoothstep(7.,40.,abs(p.x))*smoothstep(-4.,16.,aboveCollar);
+  float neckRelief = tendon*(.165*exp(-pow(abs(cable)/9.,2.))-.22*exp(-pow(abs(cable-14.)/9.,2.)));
+  vec2 larynx = vec2(p.x+1.2,throatHeight-126.+3.*vJaw)/vec2(12.,8.5);
+  float swallow = neck*smoothstep(11.,36.,p.z)*(1.-.77*sub);
+  neckRelief += swallow*(.136*exp(-dot(larynx,larynx))-.214*exp(-pow(abs(larynx.y-1.17),2.)-.6*larynx.x*larynx.x));
+  albedo *= (1.+neckRelief)*(1.-vec3(.44,.53,.57)*rimOcclusion
+    -vec3(.215,.265,.32)*recess*(1.-sub*.65+.36*vJaw));
   float age = .23+.77*uClose.w;
-  float arc = p.y+102.+.005*p.x*p.x+1.28*sin(.067*p.x+.012*p.z)+.47*detail.g;
+  float arc = p.y+102.+ad*16.+vJaw*2.5+.005*p.x*p.x+1.28*sin(.067*p.x+.012*p.z)+.47*detail.g;
   // 首を一周する輪にならないよう、顎下と耳の裏で溝を途切れさせる。
   float slack = smoothstep(.27,.63,detail.r+.42*(detail.b-.5));
   float foldSpan = neck*age*smoothstep(-49.,-7.,p.z);
@@ -366,7 +383,7 @@ const faceColor = /* glsl */ `
   float folds = foldSpan*((.28+.78*slack)*exp(-pow(abs(arc+.44*(detail.b-.49))/.76,2.))
     + (1.-.95*slack)*exp(-pow(abs(secondArc)/.68,2.)));
   float skinRoll = foldSpan*exp(-pow(abs(arc-1.46)/1.35,2.));
-  albedo *= 1.-.15*folds+.034*skinRoll;
+  albedo *= 1.-.18*folds+.043*skinRoll;
   vec3 nostril = mix(vec3(.009,.002,.002),vec3(.026,.007,.005),sub);
   albedo = mix(albedo,nostril,smoothstep(.03+.27*sub+.20*alaSkin,.91+.17*sub,cavity));
   diffuseColor.rgb = mix(albedo, vec3(0.06,0.012,0.008), inside * 0.94);
@@ -498,7 +515,7 @@ const faceColor = /* glsl */ `
   diffuseColor.rgb *= 1.-.4*lashes-.31*fringeLash;
   // 個人の写真にある細かい溝だけを高さ・粗さに伝える。頬の大きい陰影は除く。
   float fine = clamp(dot(photo-low,vec3(.3,.6,.1)),-.08,.08)*front;
-  detail.a = detail.a * (1.-lip*.68) + fine*1.35*(1.-ink) + grain.g*contour-.16*folds+.07*skinRoll;
+  detail.a = detail.a * (1.-lip*.68) + fine*1.35*(1.-ink) + grain.g*contour-.18*folds+.081*skinRoll+.14*neckRelief;
   detail.a += .131*lipLine-.113*pore-.116*cheekFold+1.14*grainMask*relief+(1.27+.59*neckGrain+.55*pinna)*relief+.035*browHair+.038*lashes;
 `;
 
