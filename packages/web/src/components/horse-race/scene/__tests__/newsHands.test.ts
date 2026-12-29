@@ -719,3 +719,28 @@ it("カンペの表紙と裏表紙の影は3人それぞれの実際の指腹に
     }
   }
 });
+
+it("藤沢のTポーズでは両手の親指が掌の下に沿い、4本の指先が扇状に開かない", () => {
+  const skin = skinAt(cast.actors[1], sampleAction("tpose", 0));
+  const { uv1 } = skin.geometry.attributes;
+  const p = new Vector3();
+  for (const side of ["L", "R"]) {
+    const wrist = skin.skeleton.getBoneByName("Wrist" + side)!.getWorldPosition(new Vector3());
+    const sign = side === "L" ? 1 : -1;
+    const thumb = new Box3();
+    const fingers = new Box3();
+    for (let i = 0; i < uv1.count; i++) {
+      const part = uv1.getX(i) * sign;
+      const distal = part > 0 && part % 3 === 0;
+      if (!distal) continue;
+      skin.getVertexPosition(i, p).applyMatrix4(skin.matrixWorld).sub(wrist);
+      const tip = part === 3 ? thumb : fingers;
+      tip.expandByPoint(p);
+    }
+    expect(thumb.min.y).toBeGreaterThan(-0.034);
+    expect(thumb.max.y).toBeLessThan(fingers.min.y);
+    expect(fingers.max.y).toBeLessThan(0.012);
+    expect(fingers.max.z - fingers.min.z).toBeGreaterThan(0.052);
+    expect(fingers.max.z - fingers.min.z).toBeLessThan(0.064);
+  }
+});

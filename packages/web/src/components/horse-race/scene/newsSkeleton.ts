@@ -548,15 +548,23 @@ class Side {
       const fingerBase = pose.tpose && this.skirted && digit > 0 && i % 3 === 0;
       if (fingerBase) {
         const axis = this.target.copy(forward).applyQuaternion(this.turn.copy(this.grip).invert());
-        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * 0.22));
-      }
-      const flatThumb = pose.tpose && i === 0;
-      if (flatThumb) {
-        this.turn.copy(this.grip).invert();
-        const axis = this.target.copy(forward).applyQuaternion(this.turn);
-        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * 0.23));
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * 0.2));
         axis.copy(up).applyQuaternion(this.turn);
-        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * 0.13));
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * (2 - digit) * 0.05));
+      }
+      // 藤沢の回転映像では親指が掌の下に沿う。付け根だけで持ち上げると
+      // 水かきが折り重なるので、次の関節にも曲げと内寄せを分ける。
+      const thumbJoint = this.skirted && i === 1;
+      const flatThumb = pose.tpose && (i === 0 || thumbJoint);
+      if (flatThumb) {
+        this.turn.copy(this.grip);
+        if (thumbJoint) this.turn.multiply(this.fingers[0].quaternion);
+        this.turn.invert();
+        const axis = this.target.copy(forward).applyQuaternion(this.turn);
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * (this.skirted ? 0.3 : 0.23)));
+        axis.copy(up).applyQuaternion(this.turn);
+        const inward = this.skirted ? (thumbJoint ? 0.2 : 0.06) : 0.13;
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * inward));
       }
       const thumb = i === 0 && seated > 0 && !pose.walkOn;
       if (thumb) {
