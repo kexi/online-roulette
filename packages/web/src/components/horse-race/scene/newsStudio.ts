@@ -22,9 +22,11 @@ import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { NewsSegment, NewsShot } from "../../../utils/raceNews";
 import { loadModel, takeNode, type ModelPart } from "./models";
 import { NewsAnchor, type AnchorRole } from "./newsAnchors";
+import { assemble, betweenFrames, complete, type Schedule } from "./newsAssembly";
 import { personMaterial } from "./newsPeopleMaterials";
-import type { Person } from "./newsHead";
+import type { Person, PersonMaterial } from "./newsHead";
 import { NewsCrew } from "./newsCrew";
+import type { CastAssets } from "./newsWardrobe";
 import { addDetail, addPlanarReflection, PlanarReflection } from "./newsMaterials";
 import { createFloorMonitorScreen, createProgramLogo, createSideScreenBackground } from "./newsGraphicsTextures";
 import { NewsScreens, type NewsWallInfo } from "./newsScreens";
@@ -186,10 +188,10 @@ export class NewsStudio {
   private readonly rims: THREE.SpotLight[] = [];
   private depth = -0.55;
   private readonly reflection = new PlanarReflection(STAGE_TOP);
-  private readonly anchors: Record<AnchorRole, NewsAnchor>;
+  private anchors!: Record<AnchorRole, NewsAnchor>;
   private crew: NewsCrew | null = null;
   private standby: NewsCrew | null = null;
-  private assembleCrew?: () => NewsCrew;
+  private assembleCrew?: Generator<void, NewsCrew>;
   private disposed = false;
   private info: NewsWallInfo | null = null;
   /** カットの始まりの時点の、番組の残り時間（秒） */
@@ -210,19 +212,28 @@ export class NewsStudio {
   /** 試着・回転ビューは本番カメラの外も描画する。 */
   freeCamera = false;
   private readonly handPositions = Array.from({ length: 4 * armJoints.length }, () => new THREE.Vector3());
-  private readonly contacts: THREE.Object3D[];
+  private contacts!: THREE.Object3D[];
   private readonly frameSize = new THREE.Vector2(1, 1);
   private onAir = false;
   private readonly motion = new MotionBudget();
   /** 映す前に、シェーダーとテクスチャを少しずつ用意する（進めるのはシーン側） */
   readonly shaders: ShaderWarmup;
 
+  /** 中継の合間だけ進める。準備中の人物はまだカメラやシェーダーに渡さない。 */
+  static *assemble(renderer: THREE.WebGLRenderer, models: NewsModels, room: THREE.Texture) {
+    const screens = createNewsScreens(models);
+    yield;
+    return yield* betweenFrames(assemble(defer => new NewsStudio(renderer, models, screens, room, defer)));
+  }
+
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
-    { studio, anchors, wardrobe, equipment, crew, pendingCrew, skyline, main, sub, wool }: NewsModels,
+    models: NewsModels,
     private readonly screens: NewsScreens,
-    room: THREE.Texture
+    room: THREE.Texture,
+    schedule: Schedule = complete
   ) {
+    const { studio, skyline, wool } = models;
     this.scene.background = new THREE.Color("#04060b");
     this.scene.environment = room;
     this.scene.environmentIntensity = 0.18;
@@ -260,32 +271,7 @@ export class NewsStudio {
     this.graphicsCamera.position.z = 1;
     this.graphics.add(this.resultPanel);
 
-    this.buildSet(studio, city);
-    const cast = { human: anchors, wardrobe, equipment };
-    this.anchors = {
-      main: new NewsAnchor(cast, "main", dress("AnchorM", main)),
-      sub: new NewsAnchor(cast, "sub", dress("AnchorF", sub)),
-    };
-    this.scene.add(this.anchors.main.group, this.anchors.sub.group);
-    this.contacts = Object.values(this.anchors).flatMap(actor =>
-      ["L", "R"].flatMap(side => armJoints.map(name => actor.group.getObjectByName(name + side)!))
-    );
-    for (const anchor of Object.values(this.anchors)) this.feet.push(shoeContacts(anchor.group, false));
-    const makeCrew = ({ model, images }: NonNullable<NewsModels["crew"]>) => {
-      const actor = new NewsCrew({ human: model, wardrobe, equipment }, dress("AD", images));
-      actor.group.position.copy(CREW_POSITION);
-      actor.group.rotation.y = Math.PI;
-      this.scene.add(actor.group);
-      this.feet.push(shoeContacts(actor.group, true));
-      return actor;
-    };
-    if (crew) this.crew = makeCrew(crew);
-    // ネットワークの完了通知で重い組み立てを始めると、その瞬間のカットが止まる。
-    void pendingCrew?.then(data => {
-      if (!data || this.disposed) return;
-      this.assembleCrew = () => makeCrew(data);
-    });
-
+    schedule(this.buildSet(studio, city));
     const target = new THREE.WebGLRenderTarget(1, 1, {
       type: THREE.HalfFloatType,
       samples: 4,
@@ -300,7 +286,41 @@ export class NewsStudio {
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.shaders = new ShaderWarmup(renderer, this.scene, this.camera, target);
+    schedule(this.assembleCast(models, dress));
+  }
+
+  private *assembleCast(
+    { anchors, wardrobe, equipment, crew, pendingCrew, main, sub }: NewsModels,
+    dress: (role: Person, images: PortraitImages) => PersonMaterial
+  ) {
+    const cast = { human: anchors, wardrobe, equipment };
+    const lead = yield* NewsAnchor.assemble(cast, "main", dress("AnchorM", main));
+    yield;
+    const partner = yield* NewsAnchor.assemble(cast, "sub", dress("AnchorF", sub));
+    this.anchors = { main: lead, sub: partner };
+    this.scene.add(this.anchors.main.group, this.anchors.sub.group);
+    this.contacts = Object.values(this.anchors).flatMap(actor =>
+      ["L", "R"].flatMap(side => armJoints.map(name => actor.group.getObjectByName(name + side)!))
+    );
+    for (const anchor of Object.values(this.anchors)) this.feet.push(shoeContacts(anchor.group, false));
+    const makeCrew = ({ model, images }: NonNullable<NewsModels["crew"]>) =>
+      this.installCrew({ human: model, wardrobe, equipment }, () => dress("AD", images));
+    if (crew) this.crew = yield* makeCrew(crew);
+    // ネットワークの完了通知で重い組み立てを始めると、その瞬間のカットが止まる。
+    void pendingCrew?.then(data => {
+      if (!data || this.disposed) return;
+      this.assembleCrew = betweenFrames(makeCrew(data));
+    });
     this.shaders.add(this.scene);
+  }
+
+  private *installCrew(files: CastAssets, material: () => PersonMaterial) {
+    const actor = yield* NewsCrew.assemble(files, material());
+    actor.group.position.copy(CREW_POSITION);
+    actor.group.rotation.y = Math.PI;
+    this.scene.add(actor.group);
+    this.feet.push(shoeContacts(actor.group, true));
+    return actor;
   }
 
   lightDancers(depth: number, progress = 1) {
@@ -352,18 +372,21 @@ export class NewsStudio {
   /** 画面外のADにも先にシェーダーを用意し、コンパイル中は出演者に含めない。 */
   prepareStep() {
     if (this.shaders.step()) return true;
-    const next = this.assembleCrew;
-    if (!this.standby && !next) return false;
+    const assembly = this.assembleCrew;
+    if (!this.standby && !assembly) return false;
     if (!this.shaders.isIdle) return false;
-    if (next) {
-      this.assembleCrew = undefined;
+    if (assembly) {
       try {
-        this.standby = next();
+        const step = assembly.next();
+        const preparing = !step.done;
+        if (preparing) return true;
+        this.standby = step.value;
         this.standby.group.visible = false;
         this.shaders.add(this.standby.group);
       } catch (error) {
         console.warn("Failed to prepare news crew", error);
       }
+      this.assembleCrew = undefined;
       return true;
     }
     // ADが間に合わず結果画面で始めたカットの途中で、映像をすり替えない。
@@ -591,7 +614,7 @@ export class NewsStudio {
   }
 
   /** セットのノードを並べる。画面は画面ごとのテクスチャ、それ以外はマテリアル名で材質を決める */
-  private buildSet(gltf: GLTF, city: THREE.Texture) {
+  private *buildSet(gltf: GLTF, city: THREE.Texture) {
     const screenTexture: Record<string, THREE.Texture> = {
       VideoWallScreen: this.screens.wall,
       SideScreenL: this.screens.side,
@@ -630,6 +653,7 @@ export class NewsStudio {
         group.add(mesh);
       }
       this.scene.add(group);
+      yield;
     }
   }
 

@@ -1,3 +1,4 @@
+import { complete, type Schedule } from "./newsAssembly";
 import { Bone, Group, MathUtils, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
 import type { TissueState } from "./newsTissue";
 
@@ -850,12 +851,17 @@ export class SleeveFit {
   private readonly arms: Lift[];
   private readonly fit: (() => void)[] = [];
 
-  constructor(body: Group, arms: Arm[], crew: boolean) {
+  constructor(body: Group, arms: Arm[], crew: boolean, schedule: Schedule = complete) {
     const skin = crew ? undefined : (body.getObjectByName("Skin") as SkinnedMesh);
     const blouse = !!body.getObjectByName("StudioBlouse");
     const shirt = !!body.getObjectByName("SleeveM");
     this.arms = arms.map(arm => new Lift(arm, skin, blouse, shirt));
+    schedule(this.bind(body, crew));
+  }
+
+  private *bind(body: Group, crew: boolean) {
     for (const mesh of body.children) {
+      yield;
       if (!(mesh instanceof SkinnedMesh)) continue;
       const sleeve = mesh.name.endsWith("Sleeve") || ["SleeveF", "SleeveM"].includes(mesh.name);
       const torso = ["SuitM", "JacketF", "StudioBlouse", "StaffShirt", "Blouse", "Shirt"].includes(mesh.name);

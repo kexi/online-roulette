@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { loadNewsModels } from "../newsStudio";
+import { loadNewsModels, NewsStudio, type NewsModels } from "../newsStudio";
 import { RaceScene } from "../RaceScene";
 import { StepQueue } from "../stepQueue";
 import { fetchModel } from "../models";
@@ -11,7 +11,7 @@ vi.mock("../models", async importOriginal => ({
 }));
 
 vi.mock("../newsEnding", () => ({ planNewsEnding: () => () => undefined }));
-vi.mock("../newsStudio", () => ({ NewsStudio: vi.fn(), StudioRoom: vi.fn(), loadNewsModels: vi.fn() }));
+vi.mock("../newsStudio", () => ({ NewsStudio: { assemble: vi.fn() }, StudioRoom: vi.fn(), loadNewsModels: vi.fn() }));
 
 it("スタジオのコードが届く前に画面を閉じたら、モデルも 3D テクスチャも頼まない", async () => {
   const scene = Object.assign(Object.create(RaceScene.prototype), { disposed: false, studioLoading: null });
@@ -117,4 +117,58 @@ it("出走時は取得だけを始め、入線後は一度に一つずつ展開�
   scene.prepareNewsStep();
   await Promise.all([anchors, studio]);
   expect(unpack).toHaveBeenCalledTimes(2);
+});
+
+async function stagedStudio() {
+  const scene = Object.assign(Object.create(RaceScene.prototype), {
+    container: { clientWidth: 1000, clientHeight: 618 },
+    studioRoom: { isReady: true, draw: vi.fn() },
+    newsroom: new StepQueue(),
+    winnerCrossed: false,
+    studio: null,
+    news: null,
+  });
+  const studio = { setSize: vi.fn(), dispose: vi.fn() };
+  const progress = vi.fn();
+  vi.mocked(loadNewsModels).mockResolvedValueOnce({} as NewsModels);
+  vi.mocked(NewsStudio.assemble).mockImplementationOnce(function* () {
+    progress();
+    yield;
+    progress();
+    yield;
+    progress();
+    return studio as unknown as NewsStudio;
+  });
+  const ready = scene.prepareNews();
+  await vi.dynamicImportSettled();
+  return { scene, studio, progress, ready };
+}
+
+it("組立も入線後の一歩ずつ進め、完成したスタジオだけを現在の画面サイズで使う", async () => {
+  const { scene, studio, progress, ready } = await stagedStudio();
+  scene.prepareNewsStep();
+  expect(progress).not.toHaveBeenCalled();
+  scene.winnerCrossed = true;
+  scene.prepareNewsStep();
+  expect(progress).toHaveBeenCalledOnce();
+  scene.prepareNewsStep();
+  expect(progress).toHaveBeenCalledTimes(2);
+  expect(scene.studio).toBeNull();
+  scene.container.clientWidth = 630;
+  scene.newsroom.finish();
+  expect(await ready).toBe(studio);
+  expect(scene.studio).toBe(studio);
+  expect(progress).toHaveBeenCalledTimes(3);
+  expect(studio.setSize).toHaveBeenCalledExactlyOnceWith(630, 618);
+});
+
+it("組立完了と同じコマで画面を閉じたら、完成品を使わず破棄する", async () => {
+  const { scene, studio, ready } = await stagedStudio();
+  scene.winnerCrossed = true;
+  scene.newsroom.finish();
+  scene.disposed = true;
+  expect(await ready).toBeNull();
+  expect(studio.dispose).toHaveBeenCalledOnce();
+  expect(studio.setSize).not.toHaveBeenCalled();
+  expect(scene.studio).toBeNull();
 });

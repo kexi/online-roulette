@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { complete, type Schedule } from "./newsAssembly";
 import type { Person } from "./newsHead";
 import { HairContact } from "./newsHairContact";
 import { AirSurface, stillAir, type NewsWind, type SurfaceKind } from "./newsWind";
@@ -656,18 +657,24 @@ export class NewsDynamics {
   constructor(
     role: Person,
     private readonly body: THREE.Group,
-    private readonly head: THREE.Object3D
+    private readonly head: THREE.Object3D,
+    schedule: Schedule = complete
   ) {
     const female = role === "AnchorF",
       crew = role === "AD";
-    const shoulder = crew ? 1.395 : female ? 1.049 : 1.101;
-    const center = crew ? 0.083 : -0.024;
     this.contact = new HairContact(role, head, body);
     this.hair = new Lattice("hair", 16, 6, (angle, t) => {
       const radius = 0.03 + 0.073 * Math.sin(t * 2.1);
       const length = 0.118 + (female ? 0.11 : 0.064) * (1 - Math.cos(angle)) * 0.5;
       return new THREE.Vector3(radius * Math.sin(angle), (crew ? 0.243 : 0.212) - length * t, radius * Math.cos(angle));
     });
+    schedule(this.bind(female, crew));
+  }
+
+  private *bind(female: boolean, crew: boolean) {
+    const { head, body } = this;
+    const shoulder = crew ? 1.395 : female ? 1.049 : 1.101;
+    const center = crew ? 0.083 : -0.024;
     const cloth = new Lattice(
       "torso",
       20,
@@ -677,6 +684,7 @@ export class NewsDynamics {
     this.clothing.push(cloth);
     const eyeY = crew ? 0.123 : female ? 0.095 : 0.092;
     for (const mesh of head.children) {
+      yield;
       const cap = mesh.name === "HairF" || mesh.name === "HairM";
       const hair = mesh instanceof THREE.Mesh && (mesh.userData.layer === "hair" || cap);
       if (!hair) continue;
@@ -692,6 +700,7 @@ export class NewsDynamics {
       });
     }
     for (const mesh of body.children) {
+      yield;
       if (!(mesh instanceof THREE.Mesh)) continue;
       const blouse = mesh.name === "StudioBlouse";
       if (blouse) {

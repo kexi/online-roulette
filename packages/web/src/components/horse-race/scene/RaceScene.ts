@@ -76,7 +76,7 @@ import { liveRaceStep, MAX_POST_FINISH_SECONDS, replayStartTime } from "../../..
 import { planNewsEnding } from "./newsEnding";
 import { fetchModel } from "./models";
 import type { NewsStudio, StudioRoom } from "./newsStudio";
-import type { NewsScreens, NewsWallInfo } from "./newsScreens";
+import type { NewsWallInfo } from "./newsScreens";
 import { loadPaddockModels, Paddock, PADDOCK_CENTER, type PaddockBoardLabels, type PaddockEntry } from "./paddock";
 import { isSheltered, RunnerSight } from "./runnerSight";
 import { formatRaceClock, formatRaceTime, marginLabel, winningTimeSeconds } from "../../../utils/raceResult";
@@ -1439,7 +1439,7 @@ export class RaceScene {
   }
 
   private async loadNews() {
-    const { NewsStudio, StudioRoom, createNewsScreens, loadNewsModels } = await import("./newsStudio");
+    const { NewsStudio, StudioRoom, loadNewsModels } = await import("./newsStudio");
     // 画面を閉じた後に読み込むと、スタジオの 3D テクスチャの中身を片付ける機会がもうない
     if (this.disposed) return null;
     const models = await loadNewsModels({ read: file => this.fetchNewsModel(file), deferCrew: true });
@@ -1449,15 +1449,11 @@ export class RaceScene {
     if (this.disposed) return null;
     // 部屋を描くのは、中継のコマの外で済ませる
     const light = this.studioRoom.draw();
+    const assembly = NewsStudio.assemble(this.renderer, models, light);
     const built = new Promise<NewsStudio>((ready, failed) => {
-      let screens: NewsScreens;
-      this.newsroom.add("news screens", () => void (screens = createNewsScreens(models)));
-      this.newsroom.add("studio", () => {
+      this.newsroom.add("studio", function* () {
         try {
-          const studio = new NewsStudio(this.renderer, models, screens, light);
-          studio.setSize(Math.max(1, this.container.clientWidth), Math.max(1, this.container.clientHeight));
-          this.studio = studio;
-          ready(studio);
+          ready(yield* assembly);
         } catch (error) {
           failed(error);
         }
@@ -1465,7 +1461,14 @@ export class RaceScene {
     });
     // もうニュースの時間なら、合間を待たずに組む
     if (this.news) this.newsroom.finish();
-    return built;
+    const studio = await built;
+    if (this.disposed) {
+      studio.dispose();
+      return null;
+    }
+    studio.setSize(Math.max(1, this.container.clientWidth), Math.max(1, this.container.clientHeight));
+    this.studio = studio;
+    return studio;
   }
 
   /**

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { assemble, complete, type Schedule } from "./newsAssembly";
 import type { ClothDetail } from "./newsMotionBudget";
 import { layerContact } from "./newsContact";
 import { deskContact } from "./newsDeskContact";
@@ -547,11 +548,11 @@ export class NewsSkeleton {
     position: THREE.Vector3;
     rotation: THREE.Quaternion;
   }>;
-  private readonly lap: LapContact;
-  private readonly sleeves: SleeveFit;
-  private readonly separate: ReturnType<typeof layerContact>;
+  private lap!: LapContact;
+  private sleeves!: SleeveFit;
+  private separate!: ReturnType<typeof layerContact>;
   private readonly palms: (() => void)[] = [];
-  private readonly deskContact?: () => void;
+  private deskContact?: () => void;
   private atDesk = false;
   private readonly sides: Side[];
   private readonly cardOrigin?: THREE.Vector3;
@@ -569,7 +570,8 @@ export class NewsSkeleton {
     role: Person,
     body: THREE.Group,
     private readonly head: NewsHead,
-    private readonly card?: THREE.Group
+    private readonly card?: THREE.Group,
+    schedule: Schedule = complete
   ) {
     this.cardOrigin = card?.position.clone();
     const poses = files.human.scene.getObjectByName(role + "_Body")!.userData.joints as RestPose[];
@@ -604,8 +606,15 @@ export class NewsSkeleton {
       if (node instanceof THREE.Bone) bones.push(node);
     });
     this.skeleton = new THREE.Skeleton(bones);
+    schedule(this.bind(body, role, chest));
+  }
+
+  private *bind(body: THREE.Group, role: Person, chest: THREE.Vector3) {
+    const layers: THREE.SkinnedMesh[] = [];
     body.traverse(object => {
-      if (!(object instanceof THREE.SkinnedMesh)) return;
+      if (object instanceof THREE.SkinnedMesh) layers.push(object);
+    });
+    for (const object of layers) {
       const hands = object.name === "Skin";
       if (hands) {
         bindPalms(object.geometry, this.sides);
@@ -614,21 +623,28 @@ export class NewsSkeleton {
       this.attach(object, role);
       const uncovered = hands && role === "AD";
       if (uncovered) for (const side of this.sides) this.palms.push(wristNormals(object, side));
-    });
+      yield;
+    }
     // バインド前に頭だけ移すと襟に埋まり、首の下端まで一緒に動く。
     // 胸側の頂点を残して首の両節で詰め、髪やヘッドセットは頭ごと下げる。
     const crew = role === "AD";
     if (crew) {
       this.neck.position.y -= 0.014;
-      head.position.y -= 0.014;
+      this.head.position.y -= 0.014;
     }
     this.separate = layerContact(body, role, this.pelvis, this.hips);
     this.deskContact = deskContact(body, role);
-    this.sleeves = new SleeveFit(
-      body,
-      this.sides.map(side => side.arm),
-      role === "AD"
+    yield;
+    this.sleeves = yield* assemble(
+      defer =>
+        new SleeveFit(
+          body,
+          this.sides.map(side => side.arm),
+          role === "AD",
+          defer
+        )
     );
+    yield;
     this.lap = new LapContact(
       body,
       role,

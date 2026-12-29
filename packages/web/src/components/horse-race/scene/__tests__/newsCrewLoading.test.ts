@@ -66,14 +66,24 @@ it("ADだけ取得に失敗しても結果画面と通常の締めを使える",
 it("シェーダー準備中や結果を表示中のADを画面に出さず、次のカットで合流させる", () => {
   const candidate = { group: new THREE.Group() };
   const shaders = { step: vi.fn(() => false), isIdle: true, add: vi.fn() };
-  const assembleCrew = vi.fn(() => candidate);
+  const assembleCrew = vi.fn(function* () {
+    yield;
+    return candidate;
+  });
   const studio = Object.assign(Object.create(NewsStudio.prototype), {
     shaders,
-    assembleCrew,
+    assembleCrew: assembleCrew(),
     onAir: true,
     segment: { shot: "blooper" },
     crew: null,
   });
+  studio.prepareStep();
+  expect(shaders.add).not.toHaveBeenCalled();
+  expect(studio.crew).toBeNull();
+  shaders.isIdle = false;
+  studio.prepareStep();
+  expect(shaders.add).not.toHaveBeenCalled();
+  shaders.isIdle = true;
   studio.prepareStep();
   expect(shaders.add).toHaveBeenCalledWith(candidate.group);
   expect(candidate.group.visible).toBe(false);

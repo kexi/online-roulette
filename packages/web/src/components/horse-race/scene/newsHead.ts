@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { complete, type Schedule } from "./newsAssembly";
 import type { CastAssets } from "./newsWardrobe";
 import { followLips } from "./newsMouth";
 import { followEyelids } from "./newsEyes";
@@ -53,8 +54,18 @@ export class NewsHead extends THREE.Bone {
   private alert = 0;
   private readonly expressions: { weights: number[]; targets: FaceRig }[] = [];
 
-  constructor(files: CastAssets, person: Person, body: THREE.Vector3, material: PersonMaterial) {
+  constructor(
+    files: CastAssets,
+    person: Person,
+    body: THREE.Vector3,
+    material: PersonMaterial,
+    schedule: Schedule = complete
+  ) {
     super();
+    schedule(this.build(files, person, body, material));
+  }
+
+  private *build(files: CastAssets, person: Person, body: THREE.Vector3, material: PersonMaterial) {
     this.name = `${person}_Head`;
     const parts = ["Head", "Hair", "Strands"];
     if (person === "AnchorF") parts.push("Jewelry");
@@ -104,6 +115,7 @@ export class NewsHead extends THREE.Bone {
           this.add(fringe);
         }
       }
+      yield;
     }
     const face = this.getObjectByName("Face");
     const eyes = this.getObjectByName("Cornea");

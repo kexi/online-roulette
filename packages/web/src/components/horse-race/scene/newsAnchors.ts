@@ -1,5 +1,6 @@
 import { neutral, type NewsPose } from "./newsActions";
 import { NewsSkeleton } from "./newsSkeleton";
+import { assemble, complete } from "./newsAssembly";
 import { NewsCueCard, type CueCardText } from "./newsCueCard";
 import { ClothClock } from "./newsClothClock";
 import { NewsDynamics } from "./newsDynamics";
@@ -28,6 +29,22 @@ const createRandom = (seed: number) => {
   };
 };
 
+function* fitAnchor(files: CastAssets, role: AnchorRole, material: PersonMaterial) {
+  const person = PREFIX[role];
+  const body = new THREE.Group();
+  const origin = dressBody(files, person, body, material);
+  yield;
+  const head = yield* assemble(defer => new NewsHead(files, person, origin, material, defer));
+  yield;
+  const dynamics = yield* assemble(defer => new NewsDynamics(person, body, head, defer));
+  const followLapel = pinToLapel(body);
+  yield;
+  const rig = yield* assemble(defer => new NewsSkeleton(files, person, body, head, undefined, defer));
+  yield;
+  const tissue = new NewsTissue(body, person);
+  return { origin, body, head, dynamics, followLapel, rig, tissue };
+}
+
 export class NewsAnchor {
   readonly group = new THREE.Group();
   private readonly head: NewsHead;
@@ -38,7 +55,7 @@ export class NewsAnchor {
   private readonly rig: NewsSkeleton;
   private readonly followLapel: () => void;
   private readonly handCloth?: ReturnType<typeof handCloth>;
-  private readonly body = new THREE.Group();
+  private readonly body: THREE.Group;
   private readonly random: () => number;
   private speaking = false;
   /** 口の開き 0..1 */
@@ -56,28 +73,34 @@ export class NewsAnchor {
   private nodVelocity = 0;
   private time = 0;
 
+  static *assemble(files: CastAssets, role: AnchorRole, material: PersonMaterial) {
+    const fitted = yield* fitAnchor(files, role, material);
+    return new NewsAnchor(files, role, material, fitted);
+  }
+
   constructor(
     files: CastAssets,
     readonly role: AnchorRole,
-    material: PersonMaterial
+    material: PersonMaterial,
+    fitted = complete(fitAnchor(files, role, material))
   ) {
     const person = PREFIX[role];
     this.clothClock = new ClothClock(role === "sub");
     this.performance = newsCast[person].performance;
     this.random = createRandom(this.performance.seed);
     this.nextBlinkAt = role === "main" ? 1.51 : 2.67;
-    const origin = dressBody(files, person, this.body, material);
     this.group.name = person;
-    this.head = new NewsHead(files, person, origin, material);
-    this.dynamics = new NewsDynamics(person, this.body, this.head);
-    this.followLapel = pinToLapel(this.body);
-    this.rig = new NewsSkeleton(files, person, this.body, this.head);
-    this.tissue = new NewsTissue(this.body, person);
+    this.body = fitted.body;
+    this.head = fitted.head;
+    this.dynamics = fitted.dynamics;
+    this.followLapel = fitted.followLapel;
+    this.rig = fitted.rig;
+    this.tissue = fitted.tissue;
     const skirted = role === "sub";
     if (skirted) this.handCloth = handCloth(this.body);
     this.card = new NewsCueCard(files, person, material);
     this.body.add(this.card);
-    this.group.position.copy(origin);
+    this.group.position.copy(fitted.origin);
     this.group.add(this.body);
   }
 

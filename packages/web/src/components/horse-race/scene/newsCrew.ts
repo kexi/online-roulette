@@ -1,5 +1,6 @@
 import { neutral, type NewsPose } from "./newsActions";
 import { NewsSkeleton } from "./newsSkeleton";
+import { assemble, complete } from "./newsAssembly";
 import { ClothClock } from "./newsClothClock";
 import { NewsDynamics } from "./newsDynamics";
 import { bindRadioContact, bindStrapShadow } from "./newsEquipment";
@@ -8,12 +9,33 @@ import * as THREE from "three";
 import { newsCast } from "./newsCast";
 import { stillAir, type NewsWind } from "./newsWind";
 import { dressBody, type CastAssets } from "./newsWardrobe";
-import type { ModelPart } from "./models";
-import { blinkWeight, NewsHead } from "./newsHead";
+import { blinkWeight, NewsHead, type PersonMaterial } from "./newsHead";
 import { NewsCueCard, type CueCardText } from "./newsCueCard";
 
+function* fitCrew(files: CastAssets, material: PersonMaterial) {
+  const group = new THREE.Group();
+  const origin = dressBody(files, "AD", group, material);
+  group.name = "AD";
+  yield;
+  bindStrapShadow(group);
+  yield;
+  const head = yield* assemble(defer => new NewsHead(files, "AD", origin, material, defer));
+  yield;
+  const dynamics = yield* assemble(defer => new NewsDynamics("AD", group, head, defer));
+  const card = new NewsCueCard(files, "AD", material);
+  card.position.copy(card.restOrigin).sub(origin);
+  group.add(card);
+  yield;
+  const rig = yield* assemble(defer => new NewsSkeleton(files, "AD", group, head, card, defer));
+  yield;
+  const seatRadio = bindRadioContact(group);
+  yield;
+  const tissue = new NewsTissue(group, "AD");
+  return { group, head, dynamics, card, rig, seatRadio, tissue };
+}
+
 export class NewsCrew {
-  readonly group = new THREE.Group();
+  readonly group: THREE.Group;
   private readonly head: NewsHead;
   private readonly dynamics: NewsDynamics;
   readonly clothClock = new ClothClock(false);
@@ -24,19 +46,20 @@ export class NewsCrew {
   private readonly cardHeight: number;
   private time = 0;
 
-  constructor(files: CastAssets, material: (part: ModelPart) => THREE.Material) {
-    const bodyOrigin = dressBody(files, "AD", this.group, material);
-    this.group.name = "AD";
-    bindStrapShadow(this.group);
-    this.head = new NewsHead(files, "AD", bodyOrigin, material);
-    this.dynamics = new NewsDynamics("AD", this.group, this.head);
-    this.card = new NewsCueCard(files, "AD", material);
-    this.card.position.copy(this.card.restOrigin).sub(bodyOrigin);
-    this.group.add(this.card);
+  static *assemble(files: CastAssets, material: PersonMaterial) {
+    const fitted = yield* fitCrew(files, material);
+    return new NewsCrew(files, material, fitted);
+  }
+
+  constructor(files: CastAssets, material: PersonMaterial, fitted = complete(fitCrew(files, material))) {
+    this.group = fitted.group;
+    this.head = fitted.head;
+    this.dynamics = fitted.dynamics;
+    this.card = fitted.card;
     this.cardHeight = this.card.position.y - 0.038;
-    this.rig = new NewsSkeleton(files, "AD", this.group, this.head, this.card);
-    this.seatRadio = bindRadioContact(this.group);
-    this.tissue = new NewsTissue(this.group, "AD");
+    this.rig = fitted.rig;
+    this.seatRadio = fitted.seatRadio;
+    this.tissue = fitted.tissue;
   }
 
   /** カンペに書くこと。変わったときだけ描き直し、めくった勢いで少し揺らす */
