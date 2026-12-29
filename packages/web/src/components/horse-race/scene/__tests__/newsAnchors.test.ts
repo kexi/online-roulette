@@ -529,6 +529,30 @@ it("杉浦の袖を横や上に開いても脇身頃は胸に沿い、下のシ�
   actor.dispose();
 });
 
+it("杉浦のラペルは挙手中も胸に沿い、刻みの両側が膨らまない", async () => {
+  const actor = await buildActor("main");
+  const torso = actor.group.getObjectByName("Torso")!;
+  const jacket = mesh(actor.group, "SuitM");
+  const cut = jacket.geometry.attributes._cloth;
+  (jacket.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  for (const pose of ["program", "raise"] as const) {
+    actor.update(1 / 30, sampleAction(pose, 1.3));
+    actor.group.updateMatrixWorld(true);
+    const toward = new THREE.Vector3(0, 0, -1).transformDirection(torso.matrixWorld);
+    for (const x of [-0.074, 0.074]) {
+      for (const y of [0.018, 0.056]) {
+        const from = torso.localToWorld(new THREE.Vector3(x, y, 0.18));
+        const hits = new THREE.Raycaster(from, toward).intersectObject(jacket, false);
+        const panel = (part: number) => hits.find(hit => cut.getZ(hit.face!.a) === part)!.distance;
+        const roll = panel(0) - panel(1);
+        expect(roll).toBeGreaterThan(0.0025);
+        expect(roll).toBeLessThan(0.0083);
+      }
+    }
+  }
+  actor.dispose();
+});
+
 it("杉浦の台襟は前下がりで両方の襟先が胸に沿い、ネクタイの結び目が大剣を覆う", async () => {
   const actor = await buildActor("main");
   const bounds = (name: string, panel: number, select: (v: THREE.Vector3) => boolean) => {
@@ -580,8 +604,10 @@ it("杉浦の台襟は前下がりで両方の襟先が胸に沿い、ネクタ�
     const silk = ray.intersectObject(tie, false)[0].distance;
     const gap = ray.intersectObject(cotton, false)[0].distance - silk;
     const center = x === 0;
-    if (center) expect(gap).toBeGreaterThan(0.02);
-    else expect(gap).toBeLessThan(-0.0007);
+    if (center) {
+      expect(gap).toBeGreaterThan(0.02);
+      expect(gap).toBeLessThan(0.026);
+    } else expect(gap).toBeLessThan(-0.0007);
   }
   collar.dispose();
   surface.dispose();

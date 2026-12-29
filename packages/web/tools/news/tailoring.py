@@ -144,9 +144,7 @@ def tailored_front(body, coat, mat):
         # first two columns inherit compression ripples from the loose wool.
         roll_support = np.clip((y - top + 0.168) / 0.073, 0, 1) * np.maximum(0, front)
         closure = 0.74 * np.exp(-(((y - button + 0.043) / 0.062) ** 2))
-        roll_support = np.maximum(roll_support, closure * np.maximum(0, front)) * np.exp(
-            -((edge / 0.038) ** 2)
-        )
+        roll_support = np.maximum(roll_support, closure * np.maximum(0, front)) * np.exp(-((edge / 0.038) ** 2))
         menswear.press(shell, contact, np.maximum(0.48 * weight * stiff, 0.86 * roll_support), turn_hem=True)
     # Arc length in metres keeps the yarn spacing constant across the side seams.
     arcs = np.linalg.norm(np.diff(shell, axis=1), axis=2).cumsum(axis=1)
@@ -209,7 +207,7 @@ def tailored_front(body, coat, mat):
         # leaves the upper collar disconnected from the knot.
         depth_from_neck = np.array([0.097, 0.029, 0.0165, 0.008, -0.003])
         cuts = np.r_[button + 0.021, button + 0.063, top - depth_from_neck, top + 0.018]
-        widths = [0.002, 0.026, 0.053, 0.072, 0.044, 0.064, 0.035, 0.002]
+        widths = [0.002, 0.026, 0.053, 0.070, 0.042, 0.0605, 0.034, 0.002]
     height = np.unique(np.r_[rows, top - depth_from_neck])
     breadth = np.interp(height, cuts, widths)
     u = np.linspace(0, 1, 24)
@@ -235,10 +233,18 @@ def tailored_front(body, coat, mat):
         )
         lapel, direction = cut[:, :, :3], unit(cut[:, :, 3:])
         lift = 0.0013 * np.minimum(1, 12 * u) + 0.0011 * u + 0.0041 * np.sin(np.pi * u)
-        if not body.female:
-            lift = 0.0013 * (1 - np.exp(-12 * u)) + 0.0028 * u
-            lift += 0.0041 * np.sin(np.pi * u) + 0.0024 * np.sin(1.34 * np.pi * u)
-        lapel += direction * lift[None, :, None] * np.clip(breadth[:, None, None] / 0.023, 0, 1)
+        facing = JACKET_EDGE
+        structured = not body.female
+        if structured:
+            # The collar compresses the canvas near the gorge. Carrying the
+            # full chest roll through both points makes the notch balloon.
+            gorge = np.clip((height - top + 0.110) / 0.090, 0, 1)
+            break_line = np.exp(-(((height - button - 0.098) / 0.052) ** 2))
+            edge = (0.00196 + 0.00047 * gorge + 0.00121 * break_line)[:, None] * (1 - np.exp(-17 * u))
+            roll = 0.0049 * np.sin(np.pi * u**0.80) * (1 - 0.43 * u)
+            lift = edge + roll * (1 - 0.29 * gorge[:, None] ** 2)
+            facing = (0.00172 + 0.00043 * gorge + 0.0007 * break_line)[:, None]
+        lapel += direction * lift[..., None] * np.clip(breadth[:, None, None] / 0.023, 0, 1)
         depth_to_edge = breadth[:, None] * (1 - u)
         grain = np.zeros((*lapel.shape[:2], 4))
         grain[:, :, 0] = lapel[:, :, 0]
@@ -251,7 +257,7 @@ def tailored_front(body, coat, mat):
         if breast:
             menswear.buttonhole(coat, lapel, (0.083, top - 0.041), 0.014, -0.41)
         edge = lapel[:, -1]
-        coat.surface(np.stack([edge, edge - direction[:, -1] * JACKET_EDGE], axis=1), mat)
+        coat.surface(np.stack([edge, edge - direction[:, -1] * facing], axis=1), mat)
         # Occlusion on the body belongs under the folded lapel, not on the sleeve.
         shadow = np.exp(-np.abs(along - breadth[:, None]) / 0.009)
         tailoring[start:, ::side][:, :31, 3] = shadow[np.searchsorted(height, rows)]

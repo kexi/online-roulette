@@ -25,8 +25,14 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
       ? uv.getY(i) < 0.301
       : cut.getZ(i) === 0 && Math.abs(rest.getX(i)) > 0.063 && rest.getY(i) > 0.965;
     if (!shoulder) continue;
+    // 前身頃の襟芯は腕ではなく首まわりに留まる。袖に引かれて
+    // 身頃だけが立ち上がると、ラペルの刻みを内側から突き抜ける。
+    const canvas = sleeve
+      ? 0
+      : smoothstep(rest.getZ(i), -0.002, 0.031) * (1 - smoothstep(Math.abs(rest.getX(i)), 0.109, 0.146));
     samples.push({
       i,
+      freedom: 1 - 0.87 * canvas,
       a: skinIndex.getX(i),
       b: skinIndex.getY(i),
       t: skinWeight.getY(i),
@@ -82,7 +88,7 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
         const r = Math.sqrt(y * y + z * z);
         const nearAxis = r < 0.023;
         if (nearAxis) continue;
-        s.gain = spread ? gain * smoothstep(y, -0.018, 0.026) * 0.67 : gain * 0.77;
+        s.gain = spread ? gain * smoothstep(y, -0.018, 0.026) * 0.67 : gain * 0.77 * s.freedom;
         s.r = r;
         s.x = spread ? (Math.sign(p.x) * Math.SQRT1_2 * y) / r : 0;
         s.y = spread ? (-Math.SQRT1_2 * y) / r : y / r;

@@ -712,15 +712,16 @@ const dressShirt = /* glsl */ `
 const silkTie = /* glsl */ `
     float knot = step(.5,vCut.z);
     float slope = mix(1.37,-.52,knot);
-    float pitch = mix(.049,.026,knot);
-    float stripe = (vCut.y+slope*vCut.x-mix(.062,.006,knot))/pitch;
-    float spacing = mix(.028,.046,knot);
+    float pitch = mix(.049,.029,knot);
+    float stripe = (vCut.y+slope*vCut.x-mix(.062,.009,knot))/pitch;
+    float spacing = mix(.028,.043,knot);
     float width = max(.0001,.44*fwidth(stripe));
     float line = abs(abs(fract(stripe+.5)-.5)-spacing);
     float thread = (1.-smoothstep(.009,.022+width,line))*(1.-smoothstep(.05,.24,width));
     float edge = exp(-abs(vCut.w)*520.);
     float shade = exp(-abs(vCut.y-.049)*154.)*(1.-knot);
-    diffuseColor.rgb *= mix(vec3(.655,.858,1.19),vec3(1.13,1.39,1.94),knot);
+    shade += 1.57*knot*(1.-smoothstep(-.004,.009,vCut.y-.34*abs(vCut.x)));
+    diffuseColor.rgb *= mix(vec3(.655,.858,1.19),vec3(1.04,1.27,1.74),knot);
     diffuseColor.rgb *= 1.-.28*shade-.21*edge;
     diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.69,.548,.442),thread*.68);
     detail.a += .18*thread-.1*edge;
@@ -864,7 +865,18 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
             tbn[0] = normalize(dot(direction,direction)<1.e-6 ? cross(normal,axis) : direction);
             tbn[1] = cross(normal,tbn[0]);
           #endif
-          #include <lights_physical_fragment>`
+          // 結び目は襟に挟まれ、同じ絹でも繊維の向きが狭い範囲で変わる。
+          roughnessFactor = min(.94,roughnessFactor+.15*vCut.z);
+          #include <lights_physical_fragment>
+          float contact = 1.-smoothstep(-.003,.011,vCut.y-.34*abs(vCut.x));
+          float rolledSilk = 1.-(.32+.24*contact)*vCut.z;
+          material.specularColor *= rolledSilk;
+          material.specularColorBlended *= rolledSilk;
+          material.specularF90 *= rolledSilk;
+          #ifdef USE_SHEEN
+            material.sheenColor *= 1.-(.38+.26*contact)*vCut.z;
+            material.sheenRoughness = max(material.sheenRoughness,.52*vCut.z);
+          #endif`
         );
       }
       if (!suit) return;

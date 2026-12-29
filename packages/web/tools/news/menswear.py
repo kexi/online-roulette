@@ -318,7 +318,7 @@ def shirt_collar(body, shirt, edge, phi, support, thickness):
         # Follow the knot at the top of the fold. A straight V closes over
         # both its upper corners and leaves a diamond-shaped patch of silk.
         throat = (1 - np.exp(-14 * t)) * np.exp(-((t / 0.395) ** 2))
-        wing[:, :, 0] += side * 0.0064 * throat * np.exp(-((phi[: mid + 1] / 0.33) ** 2))
+        wing[:, :, 0] += side * 0.0053 * throat * np.exp(-((phi[: mid + 1] / 0.33) ** 2))
         # Bend the point by less than the hem thickness to soften the
         # corner without lifting the cotton away from the chest.
         tip = np.exp(-(((1 - t) / 0.095) ** 2) - (phi[: mid + 1] / 0.073) ** 2)
@@ -468,13 +468,17 @@ def necktie(body, support, wings):
     bevel = np.sqrt(np.maximum(0, 1 - u**2))
     top = body.shoulder
 
-    def silk(x, y, front, back, knot=False):
+    def silk(x, y, front, back, wrap=None):
         face = np.stack(np.broadcast_arrays(x, y, front), axis=-1)
         lining = np.stack(np.broadcast_arrays(x, y, back), axis=-1)
         # Cut the knot on the bias, separately from the blade. Computing the
         # stripe orientation from height would switch it halfway up the knot.
         cloth = np.zeros((*face.shape[:2], 4))
-        lengths = np.cumsum(np.linalg.norm(np.diff(face, axis=1), axis=2), axis=1)
+        # Preserve the weft of the flat wrapping strip. Measuring the folded
+        # silk itself at the wing tips forces the stripe to kink at the pinch.
+        knot = wrap is not None
+        weft = np.stack([x, wrap], axis=2) if knot else face
+        lengths = np.cumsum(np.linalg.norm(np.diff(weft, axis=1), axis=2), axis=1)
         cloth[:, 1:, 0] = lengths
         cloth[:, :, 0] -= lengths[:, len(u) // 2 - 1 : len(u) // 2]
         cloth[:, :, 1] = top - y
@@ -533,29 +537,30 @@ def necktie(body, support, wings):
         PchipInterpolator(
             [0, 0.06, 0.24, 0.58, 0.77, 0.89, 0.97, 1],
             [
-                [0.0086, -0.0484, 0.090],
-                [0.0101, -0.047, 0.094],
-                [0.0114, -0.038, 0.095],
-                [0.0179, -0.025, 0.0955],
-                [0.0181, -0.014, 0.094],
-                [0.0182, -0.0085, 0.093],
-                [0.0136, -0.004, 0.084],
-                [0.0099, -0.0014, 0.062],
+                [0.0086, -0.0484, 0.0860],
+                [0.0101, -0.047, 0.0893],
+                [0.0113, -0.038, 0.0914],
+                [0.0154, -0.025, 0.0896],
+                [0.0180, -0.014, 0.0866],
+                [0.0189, -0.0085, 0.0844],
+                [0.0141, -0.0046, 0.073],
+                [0.0099, -0.0018, 0.055],
             ],
         )(s),
         2,
         0,
     )
-    x = width * u - 0.0013 * np.sin(3.5 * s)
-    y = top + height - 0.0032 * s * u**2 + 0.0009 * u * (1 - 2 * s)
+    x = width * u - 0.0008 * np.sin(3.5 * s)
+    y = top + height - 0.0012 * s * u**2 + 0.0011 * u * (1 - 2 * s)
     # Turn the lower lip into the dimple. A flat cap would leave sharp
     # corners at both sides even though the knot narrows above the blade.
     lip = np.exp(-((s / 0.16) ** 2))
     y += lip * (0.0025 * (1 - bevel) + 0.0008 * u**2)
-    front = body.center + depth - (0.007 + 0.0058 * s) * (1 - bevel)
-    front += 0.0005 * np.cos(4 * s + 3 * u) - 0.0013 * u
+    radius = 0.0069 + 0.0038 * s
+    front = body.center + depth - radius * (1 - bevel)
+    front += 0.0005 * np.cos(4 * s + 3 * u) - 0.0006 * u
     front -= 0.00085 * np.exp(-(((s - 0.77 + 0.07 * u) / 0.043) ** 2))
-    front -= 0.0033 * np.exp(-(((u + 0.112) / 0.266) ** 2) - ((s / 0.203) ** 2))
+    front -= 0.0026 * np.exp(-(((u + 0.112) / 0.266) ** 2) - ((s / 0.203) ** 2))
     # The shirt wings squeeze the sides of the knot. A uniform shift of the
     # silk towards the camera would expose the upper corners through the collar.
     for side, wing in zip((-1, 1), wings):
@@ -565,5 +570,5 @@ def necktie(body, support, wings):
         press = np.clip((0.008 - clearance) / 0.0062, 0, 1)
         front -= np.maximum(0, front - limit) * press**2 * (3 - 2 * press)
     back = np.minimum(front - 0.0009, body.center + 0.077 - 0.016 * s**2)
-    silk(x, y, front, back, knot=True)
+    silk(x, y, front, back, wrap=radius * bevel)
     return tie
