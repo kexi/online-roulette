@@ -43,9 +43,11 @@ async function model(role: (typeof cast)[number]) {
   return { actor, state, layer, clothes };
 }
 
-function maximum(source: ArrayLike<number>, target: ArrayLike<number>) {
+function maximum(source: ArrayLike<number>, target: ArrayLike<number>, includes?: (i: number) => boolean) {
   let peak = 0;
   for (let i = 0; i < target.length; i += 3) {
+    const excluded = includes && !includes(i);
+    if (excluded) continue;
     const x = target[i] - source[i],
       y = target[i + 1] - source[i + 1],
       z = target[i + 2] - source[i + 2];
@@ -79,7 +81,7 @@ it.each(cast)("%sの筋収縮と重力による皮下変形は個別に切り替
   const { actor, state, layer, clothes } = await model(role);
   const pos = layer.geometry.attributes.position;
   const garment = clothes.geometry.attributes.position;
-  const rest = pos.array.slice();
+  const unloaded = pos.array.slice();
   const normal = layer.geometry.attributes.normal;
   const authored = normal.array.slice();
   const peak = { muscle: 0, fat: 0, combined: 0, cloth: 0 };
@@ -88,8 +90,21 @@ it.each(cast)("%sの筋収縮と重力による皮下変形は個別に切り替
     const pose = sampleAction(action, action === "sit" ? 2.8 : 1.3, role === "AD");
     state.muscle = state.fat = false;
     actor.update(0, pose);
-    expect(maximum(pos.array, rest)).toBe(0);
-    expect(maximum(normal.array, authored)).toBe(0);
+    // 着座した腿には筋収縮と揺れを止めても椅子の反力が残る。
+    // 同じ姿勢・荷重のまま両方を切った形からの差を測る。
+    const supported = role === "sub" && pose.stand <= 0;
+    const rest = supported ? pos.array.slice() : unloaded;
+    const normals = supported ? normal.array.slice() : authored;
+    if (supported) {
+      expect(maximum(rest, unloaded)).toBeGreaterThan(1);
+      const hip = layer.skeleton.getBoneByName("Pelvis")!.position.y;
+      const aboveSeat = (i: number) => unloaded[i + 1] >= hip;
+      expect(maximum(rest, unloaded, aboveSeat)).toBe(0);
+      expect(maximum(normals, authored, aboveSeat)).toBe(0);
+    } else {
+      expect(maximum(pos.array, rest)).toBe(0);
+      expect(maximum(normal.array, normals)).toBe(0);
+    }
     const baseline = garment.array.slice();
     const horizontalArm = action === "tpose" && role === "sub";
     const restingArm = horizontalArm ? shoulderBand(layer, 0.04, 0.075).thickness : 0;
@@ -120,6 +135,10 @@ it.each(cast)("%sの筋収縮と重力による皮下変形は個別に切り替
     expect(maximum(pos.array, contracted)).toBeCloseTo(state.fatMM, 3);
     peak.combined = Math.max(peak.combined, state.totalMM);
     peak.cloth = Math.max(peak.cloth, maximum(baseline, garment.array));
+    state.muscle = state.fat = false;
+    actor.update(0, pose);
+    expect(maximum(pos.array, rest)).toBe(0);
+    expect(maximum(normal.array, normals)).toBe(0);
   }
   expect(peak.muscle).toBeGreaterThan(0.2);
   expect(peak.fat).toBeGreaterThan(0.5);
