@@ -217,8 +217,22 @@ export class NewsStudio {
   /** 中継の合間だけ進める。準備中の人物はまだカメラやシェーダーに渡さない。 */
   static *assemble(renderer: THREE.WebGLRenderer, models: NewsModels, room: THREE.Texture) {
     const screens = createNewsScreens(models);
-    yield;
-    return yield* betweenFrames(assemble(defer => new NewsStudio(renderer, models, screens, room, defer)));
+    // 完成するまでは RaceScene.studio から破棄できない。画面を閉じた時は
+    // 組み上がったところまでをここで片付け、デコード中の画像も解放する。
+    let pending: { dispose(): void } | undefined = screens;
+    try {
+      yield;
+      const work = assemble(defer => {
+        const item = new NewsStudio(renderer, models, screens, room, defer);
+        pending = item;
+        return item;
+      });
+      const studio = yield* betweenFrames(work);
+      pending = undefined;
+      return studio;
+    } finally {
+      pending?.dispose();
+    }
   }
 
   constructor(
@@ -279,7 +293,7 @@ export class NewsStudio {
     // 光のライン・照明のレンズ・ハローだけがにじむ程度に（明るさ 1 を超える所だけ。画面全体が霞まないよう弱めに）
     this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.09, 0.3, 1.18);
     this.composer.addPass(this.bloom);
-    this.composer.addPass(new OutputPass());
+    this.composer.addPass(this.track(new OutputPass()));
     this.shaders = new ShaderWarmup(renderer, this.scene, this.camera, target);
     schedule(this.assembleCast(models, dress));
   }
@@ -289,9 +303,10 @@ export class NewsStudio {
     dress: (role: Person, images: PortraitImages) => PersonMaterial
   ) {
     const cast = { human: anchors, wardrobe, fitting, equipment };
-    const lead = yield* NewsAnchor.assemble(cast, "main", dress("AnchorM", main));
+    // 2人が揃う前にも画面を閉じられる。完成した人から破棄の対象にする。
+    const lead = this.track(yield* NewsAnchor.assemble(cast, "main", dress("AnchorM", main)));
     yield;
-    const partner = yield* NewsAnchor.assemble(cast, "sub", dress("AnchorF", sub));
+    const partner = this.track(yield* NewsAnchor.assemble(cast, "sub", dress("AnchorF", sub)));
     this.anchors = { main: lead, sub: partner };
     this.scene.add(this.anchors.main.group, this.anchors.sub.group);
     this.contacts = Object.values(this.anchors).flatMap(actor =>
@@ -576,10 +591,9 @@ export class NewsStudio {
     this.clearDance();
     this.shaders.dispose();
     for (const foot of this.feet) foot.dispose();
-    this.anchors.main.dispose();
-    this.anchors.sub.dispose();
+    const castReady = !!this.anchors;
+    if (castReady) this.scene.remove(this.anchors.main.group, this.anchors.sub.group);
     this.crew?.dispose();
-    this.scene.remove(this.anchors.main.group, this.anchors.sub.group);
     this.crew?.group.removeFromParent();
     this.scene.traverse(object => {
       if (object instanceof THREE.Mesh) object.geometry.dispose();

@@ -1453,7 +1453,7 @@ export class RaceScene {
     if (this.disposed) return null;
     // 部屋を描くのは、中継のコマの外で済ませる
     const light = this.studioRoom.draw();
-    const assembly = NewsStudio.assemble(this.renderer, models, light);
+    const assembly: Generator<void, NewsStudio | null> = NewsStudio.assemble(this.renderer, models, light);
     const built = new Promise<NewsStudio | null>((ready, failed) => {
       this.newsroom.add(
         "studio",
@@ -1464,7 +1464,10 @@ export class RaceScene {
             failed(error);
           }
         },
-        () => ready(null)
+        () => {
+          ready(null);
+          assembly.return(null);
+        }
       );
     });
     // もうニュースの時間なら、合間を待たずに組む
