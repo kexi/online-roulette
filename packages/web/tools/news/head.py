@@ -437,6 +437,11 @@ def refine_presenter(vertices, blink):
     under = bell(h, 100, 16) * ease((z - 23) / 24) * (1 - ease((z - 48) / 30))
     chin_front = bell(h, 94, 15) * ease((z - 41) / 32) * np.exp(-((x / 38) ** 4))
     vertices[:, 1] += 0.001 * (2.1 * under - 1.0 * chin_front)
+    # The profile constrains projection while the frontal views constrain
+    # height. Keep the fold behind the jaw and the lower lip fixed.
+    pad_front = chin_front * ease((h - 76) / 14) * ease((z - 56) / 19)
+    vertices[:, 1] += 0.001 * (1.48 * bell(x, 0, 14) - 0.82 - 0.64 * np.tanh(x / 18)) * pad_front
+    vertices[:, 2] += 0.00054 * pad_front
     # The cheek forms the far contour on a quarter turn. Ease its depth
     # into the lip corner while keeping the outer frontal silhouette.
     malar = bell(h, 33, 23) * bell(np.abs(x), 39, 20) * ease((z - 38) / 40)
