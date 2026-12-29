@@ -69,7 +69,7 @@ export function cornea(role: Person, portrait: Portrait) {
     clearcoatRoughness: presenter ? 0.112 : 0.155,
     specularIntensity: presenter ? 0.325 : 0.27,
   });
-  eye.defines = { ...eye.defines, USE_UV1: "", PRESENTER_EYE: presenter };
+  eye.defines = { ...eye.defines, USE_UV1: "", PRESENTER_EYE: presenter, ANCHOR_EYE: role === "AnchorM" };
   const gaze = new THREE.Vector2();
   eye.userData.gaze = gaze;
   const lids: Margin = Array.from({ length: count }, () => new THREE.Vector4(0.45, -0.94, 0.45, -0.94));
@@ -147,10 +147,10 @@ export function cornea(role: Person, portrait: Portrait) {
         .replace(
           "#include <opaque_fragment>",
           `// 角膜の反射は顔の回転とキーライトから決める。虹彩だけを追う白点は置かない。
-        float ridge=(lidDistance-.062-.009*sin(5.*x+side))/.048;
+        float ridge=(lidDistance-.062-.009*sin(5.*x+side))/.054;
         float meniscus=exp(-ridge*ridge)*(1.-smoothstep(1.42,2.09,abs(x)));
         float glisten=.35+.21*sin(5.1*x+side)+.25*cos(10.*x+1.87*side)+.15*sin(34.*x+side);
-        float water=meniscus*(.031+.92*pow(max(0.,glisten+.14*cos(x*11.+.44)),3.));
+        float water=meniscus*(.061+.54*pow(max(0.,glisten+.14*cos(x*11.+.44)),2.));
         float fold=smoothstep(1.565,2.14,-x)*(1.-smoothstep(.14,.69,lidDistance));
         float ductGleam=exp(-pow(abs(lidDistance-.143+.033*sin(9.*x))/.051,2.))*fold;
         vec2 specAt=vIris-.27*gaze;
@@ -161,24 +161,31 @@ export function cornea(role: Person, portrait: Portrait) {
         vec2 keyOffset=gleam/footprint;
         float spec=exp(-dot(keyOffset,keyOffset))*.011/(footprint.x*footprint.y);
         vec2 reflected=specAt-1.33*uBounce.xy;
-        vec2 softSize=vec2(.176,.077)+aa;
+        vec2 softSize=vec2(.156,.067)+aa;
         vec2 lit=reflected/softSize;
+        // 角膜が映すソフトボックスは瞼に近づくほど圧縮され、縁は虹彩に沿って歪む。
+        lit.y+=.146*lit.x*lit.x*closeEye+.112*lit.x;
         float panel=exp(-dot(lit*lit,lit*lit))*.0135/(softSize.x*softSize.y);
+        float frame=(1.-smoothstep(.024,.12+aa*4.,abs(lit.x+.42)))*closeEye;
+        panel*=1.-.58*frame;
+        vec2 strip=(gleam-vec2(.139,-.049))/vec2(.036+aa,.065+aa);
+        float edgeLight=exp(-dot(strip,strip))*closeEye;
+        spec=.86*spec+.63*edgeLight;
         float falloff=smoothstep(.44,.93,uBounce.z)*smoothstep(-.052,.102,clearance);
         float blinkEdge=exp(-pow(abs(clearance-.122)/.147,2.));
         float windowLight=blinkEdge*exp(-pow(abs(reflected.x+.088)/.212,2.))*smoothstep(.63,.95,uBounce.z);
         float canopy=exp(-dot(lit,lit)*.22);
         float dilution=1.-smoothstep(.038,.348,aa);
-        float diffuseFill=1.;
+        float diffuseFill=.89;
         #ifdef PRESENTER_EYE
           // 前髪の半影に入った右目にも、低いフィルはまつ毛の下から届く。
-          diffuseFill+=.59*(1.-side);
+          diffuseFill+=.48*(1.-side);
         #endif
         float front=smoothstep(.52,.93,uFlash.z);
         float room=smoothstep(.03,.46,vIris.y+.061);
         vec3 reflection=max(vec3(0.),outgoingLight-totalDiffuse);
         vec3 glass=reflection/(1.+1.14*reflection);
-        vec3 veil=vec3(.019,.021,.027)*room*smoothstep(.0,.22,clearance);
+        vec3 veil=vec3(.024,.022,.021)*room*smoothstep(.0,.22,clearance);
         float irisArea=1.-smoothstep(.81,1.18,length(iris));
         outgoingLight=totalDiffuse+veil*irisArea
           +glass*(.22+.68*rimLight)
@@ -191,33 +198,35 @@ export function cornea(role: Person, portrait: Portrait) {
           "#include <color_fragment>",
           /* glsl */ `#include <color_fragment>
         float radius = length(iris);
-        float angle = atan(iris.y,iris.x);
+        float angle = atan(iris.y,abs(iris.x)<1.e-7 ? 1.e-7 : iris.x);
+        float spokes = .11*sin(7.*angle+2.6*radius+side)+.029*sin(16.*angle+side);
+        angle += spokes*radius*.53;
         float edge = 1.-smoothstep(.79,.89,radius);
         float pupil = 1.-smoothstep(.32,.391,radius);
         float ring = (1.-smoothstep(.72,.92,radius))*smoothstep(.61,.78,radius);
         float twist = sin(angle*19.+4.5*radius)+.32*sin(angle*31.-2.2*radius);
-        float filaments = sin(angle*67.+radius*6.+twist)*sin(angle*39.-radius*2.4);
+        float filaments = sin(angle*67.+radius*6.+twist)*sin(angle*39.-radius*2.4+.7*twist);
         float fiberMask = (1.-smoothstep(.025,.095,fwidth(iris.x)))*edge*(1.-pupil);
         vec3 tint = vec3(.063,.029,.015)*(1.+.5*filaments+.13*twist);
         #ifdef PRESENTER_EYE
           // 写真の白点を残すと視線を動かしたときに反射まで瞳孔を追いかける。
-          float irisMask = 1.-smoothstep(.841,1.105,radius+.0037*twist);
+          float irisMask = 1.-smoothstep(.793,1.11,radius+.009*twist);
           vec3 irisBase = clamp(diffuseColor.rgb,vec3(.07,.033,.017),vec3(.109,.061,.035));
           // 上瞼の影を受ける虹彩の上部に対し、下側は角膜を通った光が筋に沿って返る。
           float stroma = (.6-.41*iris.y+.065*twist)*edge*(1.-pupil);
           float rays = sin(angle*33.+1.7*twist-8.*radius)*sin(angle*14.+3.*radius);
           float fleck = sin(39.*radius+2.1*rays+twist)*sin(17.*angle+twist);
           vec3 pigment = irisBase*(1.+(.14*filaments+.046*twist)*fiberMask);
-          pigment += stroma*vec3(.036,.019,.011)*(1.+closeEye*(.32*rays+.3*fleck));
+          pigment += stroma*vec3(.046,.024,.009)*(1.+closeEye*(.42*rays+.4*fleck));
           float limbus = smoothstep(.69,.941,radius+.014*twist);
           float aperture = 1.-smoothstep(.335,.476,radius+.003*twist);
-          pigment = mix(pigment,vec3(.008,.005,.004),.89*aperture)*(1.-.42*limbus);
+          pigment = mix(pigment,vec3(.012,.007,.004),.87*aperture)*(1.-.42*limbus);
           float corner = smoothstep(1.15,2.23,abs(vIris.x));
-          vec3 sclera = mix(diffuseColor.rgb,vec3(.60,.546,.516),.683-.153*corner);
+          vec3 sclera = mix(diffuseColor.rgb,vec3(.68,.557,.492),.745-.157*corner);
           sclera *= vec3(1.)-corner*vec3(.21,.334,.34);
           // 涙丘と下瞼の内側では、白目の縁にも隣接する粘膜の色が回り込む。
           float duct = smoothstep(1.21,2.02,-x);
-          sclera *= vec3(1.)-duct*vec3(.08,.25,.21);
+          sclera *= vec3(1.)-duct*vec3(.08,.263,.243);
           float vessels = vIris.y+.04*sin(6.*x+side)+.019*sin(16.*x+2.*vIris.y);
           float capillary = (.5+.5*sin(18.*vessels+sin(9.*vessels+7.3*x)));
           sclera *= 1.-closeEye*corner*pow(capillary,6.)*vec3(.008,.084,.072);
@@ -228,18 +237,28 @@ export function cornea(role: Person, portrait: Portrait) {
           vec3 white = vec3(.345,.272,.28)*(1.-.67*shade-.32*smoothstep(.52,1.,-vIris.y));
           vec3 sclera = mix(diffuseColor.rgb,white,exposed);
           sclera=mix(sclera,vec3(.393,.32,.312),.18*exposed);
+          #ifdef ANCHOR_EYE
+            sclera *= vec3(1.,.982,.908);
+          #endif
           vec3 pigment = vec3(.042,.022,.014) * (1.-.32*iris.y);
           pigment = mix(pigment,tint,.42*fiberMask)*(1.+.29*filaments*fiberMask);
           pigment = mix(pigment,vec3(.0037,.0027,.0029),.94*pupil)*(1.-ring*.43);
-          float border = 1.-smoothstep(.747,.905,radius+.006*twist);
+          float border = 1.-smoothstep(.728,.946,radius+.011*twist);
           diffuseColor.rgb = mix(sclera,pigment*(1.-.43*shade),border);
         #endif
+        // 虹彩の陰窩は瞳孔の縁に沿って疎らに分布する。放射状の線だけでは均一な輪になる。
+        float crypt=.49+.13*sin(7.*angle+.58*twist)+.058*sin(23.*angle);
+        float pit=exp(-pow(abs(radius-crypt)/.076,2.))*smoothstep(-.32,.88,twist);
+        float collarette=exp(-pow(abs(radius-crypt-.078)/.045,2.));
+        diffuseColor.rgb*=1.+fiberMask*(.204*collarette-.48*pit);
         // 涙丘の近くでは細い血管を透かし、上まぶたの縁に近いほど光を遮る。
-        float cap=1.-smoothstep(.026,.073,abs(vIris.y+.17+.08*sin(x*6.+side)+.019*sin(17.3*x+side)));
+        float cap=1.-smoothstep(.016,.063,abs(vIris.y+.17+.08*sin(x*6.+side)+.019*sin(17.3*x+side)));
         float branch=exp(-pow(abs(vIris.y+.26+.16*sin(3.6*x+side)+.012*sin(21.*x))/.027,2.));
         float limbal=smoothstep(.986,1.62,length(iris))*smoothstep(.87,1.83,abs(x));
-        diffuseColor.rgb*=vec3(1.)-.27*closeEye*limbal*(cap+.65*branch)*vec3(.09,.29,.34);
+        diffuseColor.rgb*=vec3(1.)-.42*closeEye*limbal*(cap+.65*branch)*vec3(.09,.29,.34);
         float waterline=(1.-smoothstep(-.032,.136,lidDistance))*fineEye;
+        float vessel=exp(-pow(abs(vIris.y-.089-.08*cos(4.7*x+side)+.02*sin(24.*x))/.021,2.));
+        diffuseColor.rgb*=1.-closeEye*smoothstep(1.,1.92,-x)*vessel*vec3(.025,.17,.136);
         float ductEdge=smoothstep(1.41,2.105,-x);
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.394,.131,.089),.35*waterline+.63*ductEdge);
         float dome=smoothstep(.86,2.,abs(x));
