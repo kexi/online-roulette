@@ -258,7 +258,13 @@ class Side {
     }
   }
 
-  dance(dance: DancePose, pelvis: THREE.Bone, chest: THREE.Vector3, rotation: THREE.Quaternion) {
+  dance(
+    dance: DancePose,
+    pelvis: THREE.Bone,
+    chest: THREE.Vector3,
+    rotation: THREE.Quaternion,
+    rightWrist?: THREE.Vector3
+  ) {
     this.cardGrip.pressure = 0;
     const side = this.sign;
     const k = side > 0 ? 2 : 0;
@@ -319,6 +325,11 @@ class Side {
       arm.goal.z += this.skirted
         ? 0.041 * shoulder * reach * (1 - smoothstep(front, 0.106, 0.186))
         : 0.027 * thigh * smoothstep(Math.abs(arm.goal.x - pelvis.position.x), 0.193, 0.262);
+    }
+    if (rightWrist) {
+      // 正面で観測した手首のXYと指の角度を保つため、左手を奥へ通す。
+      const overlap = 1 - smoothstep(arm.goal.distanceTo(rightWrist), 0.084, 0.124);
+      arm.goal.z -= 0.076 * overlap;
     }
     arm.solve(this.pivot, this.shoulderFrame);
 
@@ -952,7 +963,8 @@ export class NewsSkeleton {
     );
     this.head.rotation.set(pitch, yaw, roll, "ZXY");
     this.head.quaternion.premultiply(this.parentInverse.multiplyQuaternions(world, this.neck.quaternion).invert());
-    for (const side of sides) side.dance(dance, pelvis, this.chest, world);
+    sides[0].dance(dance, pelvis, this.chest, world);
+    sides[1].dance(dance, pelvis, this.chest, world, sides[0].arm.goal);
   }
 
   update(breath: number, pose: NewsPose, presenterCard?: THREE.Group) {

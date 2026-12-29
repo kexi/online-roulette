@@ -529,6 +529,18 @@ it("踊りで肘を腰に寄せるときも、袖口と前腕がスカートへ�
   }
 });
 
+it("腰の前で手を返す瞬間とその前後も左右の指が互いを突き抜けない", () => {
+  for (const frame of [544, 544.375, 544.5, 544.75, 544.875, 545, 545.125]) {
+    const mesh = danceAt(1, frame);
+    const hands = mesh("Skin");
+    const { uv1 } = hands.geometry.attributes;
+    const left = (i: number) => uv1.getX(i) === 1;
+    const right = (i: number) => uv1.getX(i) === -1;
+    expect(piercesCloth(hands, clothSurface(hands, left), right), String(frame)).toBe(false);
+    expect(piercesCloth(hands, clothSurface(mesh("Skirt")), left), String(frame)).toBe(false);
+  }
+});
+
 it("踊りで小指がズボンやブラウスを突き抜けない", () => {
   for (const [index, frame] of [
     [0, 187],
