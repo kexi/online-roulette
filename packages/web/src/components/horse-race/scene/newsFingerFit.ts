@@ -202,23 +202,27 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
   // 指先の接触が0.1mm未満で変わるので、逆変換までは倍精度を使う。
   const current = new Float64Array(samples.length * 3);
   const buffer = new Float64Array(current.length);
-  const neighbors: number[] = [];
-  const coefficients: number[] = [];
+  // 各行の先頭に対象頂点、続けて隣接頂点を置く。行同士は直前の反復だけを
+  // 参照するため、行内の加算順を変えずに頂点順で読み書きできる。
+  const indices: number[] = [];
+  const weights: number[] = [];
+  const rowEnds: number[] = [];
   const rows = adjacent.flatMap((ids, i) => {
-    const { base, fold, finger } = movable[i];
+    const { base, fold } = movable[i];
     const fixed = !base && !fold;
     if (fixed) return [];
     const weight = ids.map(j => 1 / Math.max(0.0007, samples[i].point.distanceTo(samples[j].point)));
     const sum = weight.reduce((a, b) => a + b, 0);
-    const start = neighbors.length;
-    for (const j of ids) neighbors.push(3 * j);
-    for (const w of weight) coefficients.push(w / sum);
-    return [{ offset: 3 * i, start, end: neighbors.length, base, fold, finger }];
+    indices.push(3 * i);
+    weights.push(0);
+    for (const j of ids) indices.push(3 * j);
+    for (const w of weight) weights.push(w / sum);
+    rowEnds.push(indices.length);
+    return [movable[i]];
   });
-  const indices = new Uint32Array(neighbors);
-  const weights = new Float64Array(coefficients);
-  // 各行は直前の反復だけを読む。同じ隣接数をまとめても、行内の加算順は変えない。
-  rows.sort((a, b) => a.end - a.start - (b.end - b.start));
+  // 行頭はその頂点の移動率、残りは移動率を掛けた隣接点の重み。
+  const factors = weights.slice();
+  let wasRelaxed = false;
   const press = cardPressure(hand, pads);
   let wasPressed = 0;
   const matrix = new Matrix4();
@@ -261,20 +265,38 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
     const passes = clench ? 12 : 8;
     buffer.set(current);
     for (let pass = 0; pass < passes; pass++) {
-      const release = pass < 8 ? 0 : 1 - clench;
+      // 握りが浅い間は指の位置が変わっても全行の重みは同じ。
+      // 深く握る場合も、同じ姿勢での再計算は9回目の減衰があるときだけ。
+      const refresh = pass === 0 ? !wasRelaxed || clench > 0 : pass === 8 && clench !== 1;
+      if (refresh) {
+        const release = pass < 8 ? 0 : 1 - clench;
+        let k = 0;
+        for (let j = 0; j < rows.length; ++j) {
+          const { base, fold, finger } = rows[j];
+          const amount = (base + fold * bend[finger]) * (1 - release);
+          const end = rowEnds[j];
+          factors[k++] = amount;
+          for (; k < end; ++k) factors[k] = weights[k] * amount;
+        }
+      }
       const src = pass % 2 ? buffer : current;
       const dst = pass % 2 ? current : buffer;
-      for (let j = 0; j < rows.length; ++j) {
-        const { offset, start, end, base, fold, finger } = rows[j];
-        const amount = (base + fold * bend[finger]) * (1 - release);
+      let k = 0;
+      for (let j = 0; j < rowEnds.length; ++j) {
+        const end = rowEnds[j];
+        const offset = indices[k];
+        const amount = factors[k++];
         const fixed = amount === 0;
-        if (fixed) continue;
+        if (fixed) {
+          k = end;
+          continue;
+        }
         let x = src[offset] * (1 - amount);
         let y = src[offset + 1] * (1 - amount);
         let z = src[offset + 2] * (1 - amount);
-        for (let k = start; k < end; ++k) {
+        for (; k < end; ++k) {
           const neighbor = indices[k];
-          const w = weights[k] * amount;
+          const w = factors[k];
           x += src[neighbor] * w;
           y += src[neighbor + 1] * w;
           z += src[neighbor + 2] * w;
@@ -284,6 +306,7 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
         dst[offset + 2] = z;
       }
     }
+    wasRelaxed = clench === 0;
     press(current);
     const outward = normals(current);
     // three.js が位置と法線に再度スキニングを掛けるため、同じ混合行列で逆変換する。

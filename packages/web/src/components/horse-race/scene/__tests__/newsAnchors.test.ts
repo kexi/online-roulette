@@ -2079,14 +2079,24 @@ it.each(cast)("ダンス中に%sの足が滑らず、腰と両手が独立して
   const wrist = angle("WristR"),
     other = angle("Index2L");
   hand[0] += 0.4;
-  hand[4] = 0;
+  hand.fill(0, 3);
   actor.update(0, pose);
   const opened = angle("Index2R");
+  // 一度強く握って離しても、指の形状と法線に握りの補正が残らない。
+  const { position, normal } = mesh(actor.group, "Skin").geometry.attributes;
+  const matchesOpen = [position, normal].map(attribute => {
+    const initial = attribute.array.slice();
+    return () => attribute.array.every((value, i) => value === initial[i]);
+  });
   expect(wrist.angleTo(angle("WristR"))).toBeGreaterThan(0.1);
   hand[4] = 1;
   actor.update(0, pose);
   expect(opened.angleTo(angle("Index2R"))).toBeGreaterThan(0.5);
   expect(other.angleTo(angle("Index2L"))).toBeLessThan(0.00001);
+  for (const matches of matchesOpen) expect(matches()).toBe(false);
+  hand[4] = 0;
+  actor.update(0, pose);
+  for (const matches of matchesOpen) expect(matches()).toBe(true);
   actor.update(0);
   if (role === "AD") expect(actor.group.getObjectByName("AD_Card")!.visible).toBe(true);
   actor.dispose();
