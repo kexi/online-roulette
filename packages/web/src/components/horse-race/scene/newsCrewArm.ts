@@ -13,6 +13,28 @@ interface Arm {
 // 手首の途中で線形スキニングに戻すと、掌を返すほど手根部が細くなる。
 const joint = 32 / 56;
 
+// 面の交差を防ぐだけでは、肘の内側に黒い隙間が残る。深く曲げるときは
+// 折り目の両側だけを二等分面から0.65mmの位置まで寄せる。
+function pressFold(
+  x: number,
+  y: number,
+  height: number,
+  lateralSq: number,
+  volume: number,
+  closed: number,
+  { side, reach }: { side: number; reach: number }
+) {
+  const touching = closed * smoothstep(y, 0.046, 0.072) * volume;
+  const compressed = x * (1 - 0.83 * touching * Math.exp(-((x / 0.021) ** 2)));
+  const overlap = 0.002 - Math.sign(side) * compressed;
+  const repel = overlap > 0.005 ? overlap : Math.max(0, overlap + 0.005) ** 2 / 0.02;
+  const touch = compressed + side * closed * repel * reach;
+  const force = closed * reach * smoothstep(height, 0.066, 0.082);
+  const center = 1 - smoothstep(lateralSq, 0.004 ** 2, 0.00042);
+  const sealing = 0.88 * center * force * (1 - smoothstep(Math.abs(touch), 0.003, 0.019));
+  return touch + (0.00065 * side - touch) * sealing;
+}
+
 export function crewArm(mesh: SkinnedMesh, arm: Arm) {
   const { geometry, skeleton } = mesh;
   const { position, normal, uv1, _straight, armMap, skinIndex, skinWeight } = geometry.attributes;
@@ -33,6 +55,15 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
   const bind = new Quaternion().setFromUnitVectors(upper, lower);
   const unbend = bind.clone().invert();
   const pivot = arm.tip.position.clone().applyQuaternion(unbend);
+
+  const sideName = arm.start.x > 0 ? "L" : "R";
+  const radial = skeleton
+    .getBoneByName("Index1" + sideName)!
+    .position.clone()
+    .sub(skeleton.getBoneByName("Little1" + sideName)!.position)
+    .projectOnPlane(lower)
+    .normalize()
+    .applyQuaternion(unbend);
   const inside = lower.clone().projectOnPlane(upper).normalize();
   const crease = lower.clone().sub(upper).normalize();
   const outside = lower.clone().cross(upper).normalize();
@@ -47,7 +78,9 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     // 関節の内側と外側で頂点の間隔が違う。頂点列の番号だけで捻ると
     // 肘のすぐ下に余りが集中するため、前腕骨に沿った長さで分配する。
     const span = folded.dot(lower) / forearmLength;
-    const roll = smoothstep(t, 0.57, 0.69) * Math.max(smoothstep(span, 0.085, 0.924), smoothstep(t, 0.9, 0.97));
+    const progress = MathUtils.clamp((span - 0.048) / 0.9, 0, 1);
+    const turn = MathUtils.lerp(progress, smoothstep(progress, 0, 1), 0.31);
+    const roll = smoothstep(t, 0.57, 0.69) * Math.max(turn, smoothstep(t, 0.9, 0.97));
     const contact = smoothstep(folded.dot(crease), 0.014, 0.052) * (1 - smoothstep(Math.abs(t - joint), 0.053, 0.152));
     folded.applyQuaternion(rotation.identity().slerp(bind, arc).invert());
     const lateral = folded.dot(outside) * Math.sign(arm.start.x);
@@ -55,8 +88,26 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     const distance = (t - joint) * (56 / 24) * (t < joint ? armLength : forearmLength);
     armMap.setXYZ(i, lateral / 0.08, distance / 0.3, marked ? folded.dot(inside) / 0.08 : 0);
     const extend = new Vector3().fromBufferAttribute(_straight, i).sub(folded).multiplyScalar(reach);
+    // 回外では橈骨と尺骨がほぼ平行に並ぶ。握りの形のまま捻ると手首の少し上が痩せすぎる。
+    const along = folded.dot(upper);
+    const r = Math.sqrt(Math.max(0.000001, folded.lengthSq() - along * along));
+    const distal = smoothstep(span, 0.24, 0.55) * (1 - smoothstep(span, 0.7, 0.98));
+    const ellipse = (folded.dot(radial) / r) ** 2;
+    const contour = 0.037 - 0.0131 * smoothstep(span, 0.24, 0.91) + 0.0056 * ellipse * smoothstep(span, 0.38, 0.82);
+    const fullness = t > joint ? 0.78 * distal * (contour / r - 1) : 0;
     const side = Math.sign(t - joint) * smoothstep(Math.abs(t - joint), 0.033, 0.11);
-    return { weight, arc, contact: contact * (0.5 - arc), side, reach, lift: lift * (1 - roll), roll, folded, extend };
+    return {
+      weight,
+      arc,
+      fullness,
+      contact: contact * (0.5 - arc),
+      side,
+      reach,
+      lift: lift * (1 - roll),
+      roll,
+      folded,
+      extend,
+    };
   });
   // 肩座標で肘と手首を解く。GPUでは肩の回転だけを掛け、指先は通常の骨に残す。
   for (let k = 0; k < count; ++k) {
@@ -109,10 +160,16 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     // 原型より深くたたむときだけ、肘の内側へ寄る肉の厚みを補う。
     const turned = smoothstep(Math.abs(roll - swivel), 0.52, 1.92);
     const flex = smoothstep(angle, 1.05, 2.25) * Math.max(closed, turned);
+    const triceps = 0.0065 * flex * smoothstep(angle, 1.98, 2.5);
     // 腕ごとに回転軸を共有し、各頂点で同じ球面補間の角度を求め直さない。
     for (let k = 0; k < samples.length; ++k) {
       const sample = samples[k];
       p.copy(sample.folded).addScaledVector(sample.extend, extension);
+      const spread = turned * sample.fullness;
+      if (spread) {
+        const height = p.dot(upper);
+        p.multiplyScalar(1 + spread).addScaledVector(upper, -spread * height);
+      }
       const carpus = sample.weight > 0;
       if (carpus)
         p.sub(pivot)
@@ -126,12 +183,37 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
         const x = p.dot(along),
           y = p.dot(inward);
         const depth = y * opening - Math.abs(x) * half;
-        const pressure = smoothstep(depth, -0.023, 0.011) * smoothstep(y, 0.034, 0.071);
-        const volume = flex * pressure * sample.reach * Math.exp(-(((y - 0.074 + 0.008 * closed) / 0.033) ** 2));
-        const compressed = x - (0.014 + 0.04 * compression) * volume * Math.tanh(x / 0.027);
-        const overlap = 0.002 - Math.sign(sample.side) * compressed;
-        const repel = overlap > 0.005 ? overlap : Math.max(0, overlap + 0.005) ** 2 / 0.02;
-        p.addScaledVector(along, compressed - x + sample.side * closed * repel * sample.reach);
+        // 横の面まで押し込むと、押し出された肘の先端に段差が残る。
+        const lateral = p.dot(bendAxis);
+        const lateralSq = lateral * lateral;
+        const weight = flex * sample.reach * (1 - smoothstep(lateralSq, 0.009 ** 2, 0.041 ** 2));
+        const outer = -x * half - y * opening;
+        const alongUpper = y * half - x * opening;
+        const mound = (alongUpper - 0.067) / 0.029;
+        const relief = triceps ? triceps * sample.reach * smoothstep(outer, 0.006, 0.04) * Math.exp(-mound * mound) : 0;
+        const outsideForearm = x * half - y * opening;
+        const alongLower = y * half + x * opening;
+        const prominence = (alongLower - 0.052) / 0.034;
+        const ulna = closed
+          ? 0.005 *
+            closed *
+            sample.reach *
+            smoothstep(outsideForearm, 0.006, 0.037) *
+            Math.exp(-prominence * prominence)
+          : 0;
+        const pressure = weight * smoothstep(depth, -0.024, 0.013) * smoothstep(y, 0.012, 0.052);
+        const volume = pressure * Math.exp(-(((y - 0.071) / 0.042) ** 2));
+        const settle = Math.exp(-(((y - 0.05) / 0.044) ** 2) - (x / 0.037) ** 2);
+        if (closed) {
+          // 肘の正面へ一律に厚みを足すと、畳んだ腕の横にくびれが残る。
+          const pad = Math.exp(-(((y - 0.054) / 0.031) ** 2) - (x / 0.027) ** 2);
+          p.addScaledVector(bendAxis, lateral * 0.21 * closed * weight * pad);
+        }
+        p.addScaledVector(inward, (relief + ulna) * opening + (0.013 - 0.002 * closed) * pressure * settle);
+        // 深く畳んだときも谷底は動かさない。面が向き合った部分だけを寄せる。
+        const gather = x - (0.018 + 0.022 * compression) * volume * Math.tanh(x / 0.028);
+        const separation = closed ? pressFold(gather, y, p.dot(inward), lateralSq, volume, closed, sample) : gather;
+        p.addScaledVector(along, (relief - ulna) * half + separation - x);
       }
       p.toArray(points, 3 * k);
     }

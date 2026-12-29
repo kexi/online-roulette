@@ -1536,8 +1536,10 @@ export function personMaterial(
           crew
             ? `// 掌の回外で粗い血色の模様が斜めの縞にならないようにする。
         float arm = smoothstep(5.,22.,length(vArm.xz))*span(vArm.y,-128.,205.);
-        blood *= 1.-.32*arm;
-        detail.a = mix(detail.a,.5,.26*arm);`
+        vec4 tissue = texture(uDetail,axes*vDetailPos*1.37+4.7*warp.yzx);
+        blood = mix(blood,.17*blood+.31*(tissue.b-.5),arm);
+        detail.r = mix(detail.r,.5+.19*(tissue.r-.5)+.45*(grain.r-.5),arm);
+        detail.a = mix(detail.a,.5,.56*arm);`
             : ""
         }
         hand *= 1.+blood*vec3(.37,1.28,1.6)+.75*(detail.r-.5)

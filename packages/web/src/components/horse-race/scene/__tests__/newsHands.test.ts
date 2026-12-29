@@ -413,10 +413,18 @@ it("ADの肘を深く曲げて掌を返しても、肘頭の厚みと手首の�
     const across = upper.clone().cross(lower).normalize();
     const width = section(elbow, axis, across)(0) + section(elbow, axis, across.negate())(0);
     const tip = section(elbow, axis, outside)(0);
+    const crease = section(elbow, axis, outside.negate())(0);
+    const deeplyFlexed = upper.angleTo(lower) > 1.9;
     const handAxis = lower.clone().add(hand).normalize();
     const ulnar = joint("Little1").sub(joint("Index1")).projectOnPlane(handAxis).normalize();
     const span = section(wrist, handAxis, ulnar)(-24) + section(wrist, handAxis, ulnar.negate())(-24);
+    const dorsal = lower.clone().cross(ulnar).normalize();
+    const depth = section(wrist, lower, dorsal)(-50) + section(wrist, lower, dorsal.negate())(-50);
     const label = frame + side;
+    expect(crease, label).toBeGreaterThan(deeplyFlexed ? 0.06 : 0.05);
+    expect(crease, label).toBeLessThan(0.075);
+    expect(depth, label).toBeGreaterThan(0.05);
+    expect(depth, label).toBeLessThan(0.06);
     expect(width, label).toBeGreaterThan(0.046);
     expect(width, label).toBeLessThan(0.07);
     expect(tip, label).toBeGreaterThan(0.02);
@@ -424,6 +432,16 @@ it("ADの肘を深く曲げて掌を返しても、肘頭の厚みと手首の�
     expect(span, label).toBeGreaterThan(0.054);
     expect(span, label).toBeLessThan(0.066);
   }
+});
+
+it("ADが肘を深く曲げても、上腕の後ろが二つ目の肘のように出っ張らない", () => {
+  const skin = skinAt(cast.actors[2], sampleFrame(dance, 26).actors[2]);
+  const { elbow, upper, lower } = armPose(skin, "R");
+  const back = lower.clone().projectOnPlane(upper).normalize().negate();
+  const profile = armSection(skin)(elbow, upper, back);
+  const center = profile(-70);
+  const ends = (profile(-35) + profile(-105)) / 2;
+  expect(Math.abs(center - ends)).toBeLessThan(0.004);
 });
 
 it("ADが右肘を最も深く曲げても、肘の内側で上腕と前腕の表面が交差しない", () => {
@@ -437,7 +455,7 @@ it("ADが右肘を最も深く曲げても、肘の内側で上腕と前腕の�
     for (const offset of [75, 90, 105, 120]) {
       const clearance = surface(offset);
       expect(clearance).toBeGreaterThan(0.0002);
-      expect(clearance).toBeLessThan(0.014);
+      expect(clearance).toBeLessThan(offset <= 105 ? 0.003 : 0.014);
     }
   }
 });
