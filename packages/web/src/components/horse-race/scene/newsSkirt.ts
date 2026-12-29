@@ -163,8 +163,26 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
       flare * (0.0027 * (1 - 0.84 * rolled) * Math.sin(111 * d + 9 * s) - 0.003 * c),
       0.25 * (panel.z - 0.15 * c) * flare
     );
+    // 膝に取られた丈を脇から寄せる。下端を水平のまま広げると釣鐘型になる。
+    const loose = smoothstep(t, 0.47, 0.98);
+    const forward = smoothstep(c, -0.66, 0.66);
+    const lateral = smoothstep(Math.abs(s), 0.48, 0.94);
+    const pleat = Math.sin(10 * a + 2.3 * t + 1.5 * s) + 0.58 * Math.sin(15 * a - 1.9 * t + 2 * c);
+    const gather =
+      loose * (-0.027 * lateral + 0.009 * pleat * (1 - 0.43 * forward)) -
+      (0.001 + 0.005 * lateral) * smoothstep(t, 0.89, 1);
+    const ripple = smoothstep(t, 0.7, 1) * (0.0052 * Math.sin(5 * a + 0.68) + 0.0032 * Math.sin(8 * a + 0.97));
+    const hike = loose * (0.0061 * forward - 0.003 * (1 - forward));
+    // 膝から脇に走る押しジワ。布目がずれないよう山と谷の位置は型紙で決める。
+    const line = t - 0.565 - 0.19 * s * s + 0.046 * s + 0.017 * Math.sin(7 * s);
+    const band = (d: number) => Math.exp(-((d / 0.064) ** 2)) - 0.3 * Math.exp(-(((d - 0.072) / 0.052) ** 2));
+    const pinch = 0.0022 * forward * (band(line) + 0.45 * band(line - 0.158 + 0.06 * s));
     return {
       i,
+      gather,
+      hike,
+      ripple,
+      pinch,
       // 歩幅に対する布の移動率は型紙上の列と丈で決まる。
       side: (s + 1) * 0.5,
       drift: (0.94 - 0.12 * flare) * unpinned,
@@ -275,13 +293,22 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const pressure = seated ? mesh.geometry.getAttribute("handPressure")?.array : undefined;
     // 左右を揃えて腰を落とすときは座位の型紙に任せる。
     const incline = (axis: (typeof legsAt)[number]) => Math.hypot(axis.knee.x, axis.knee.z) * axis.thighInvY;
-    const lateral = smoothstep(Math.max(Math.abs(left.knee.x), Math.abs(right.knee.x)), 0.026, 0.053);
+    const sideways = Math.max(Math.abs(left.knee.x), Math.abs(right.knee.x));
+    const upright = 1 - smoothstep(angle, 0.72, 1.02);
+    const lateral = smoothstep(sideways, 0.026, 0.053);
     const step = smoothstep(angle, 0.35, 0.445) * smoothstep(Math.abs(left.knee.y - right.knee.y), 0.002, 0.016);
-    const stride =
-      Math.max(lateral, step) *
-      smoothstep(Math.max(incline(left), incline(right)), 0.38, 0.62) *
-      (1 - smoothstep(angle, 0.72, 1.02));
+    const stride = Math.max(lateral, step) * smoothstep(Math.max(incline(left), incline(right)), 0.38, 0.62) * upright;
     const rising = smoothstep(angle, 0.32, 0.47) * (1 - smoothstep(angle, 1.075, 1.243));
+    // 左右の膝が同じ高さで交差しても、張った身頃は一瞬で垂れ戻らない。
+    // 膝の高低差だけで切り替えず、横への張りと持ち上げた弧長を合わせる。
+    const open = Math.hypot(left.knee.x, right.knee.x, left.knee.y - right.knee.y);
+    const travel = Math.hypot(Math.max(0, sideways - 0.026), length * Math.max(0, angle - 0.35));
+    const tension = smoothstep(travel, 0, 0.163) * smoothstep(open, 0.004, 0.012) * upright;
+    const pull = (k: Vector3) => tension * (0.48 + 0.52 * smoothstep(Math.hypot(k.x, k.z), 0.052, 0.29));
+    const pullR = pull(right.knee),
+      pullL = pull(left.knee);
+    const outward = smoothstep(sideways, 0.09, 0.167);
+    const kneeLift = 0.13 + 0.87 * smoothstep(Math.max(left.knee.z, right.knee.z), 0.162, 0.253);
     for (const piece of pattern) {
       const { i, panel, thigh, nx, nz, unpinned, u, below } = piece;
       delta.fromBufferAttribute(position, i).sub(panel).sub(hip);
@@ -310,11 +337,20 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
         p.lerp(q, seated * (1 - piece.waist));
       }
       p.addScaledVector(delta, piece.wind * (1 - 0.84 * seated));
+      // 横風で既に伸ばされた部分まで二重に絞ると、後ろ裾が脛へ回り込む。
+      const draw = tension
+        ? lerp(pullR, pullL, piece.side) * (1 - outward * smoothstep(Math.abs(delta.z), 0.011, 0.034))
+        : 0;
+      if (draw) {
+        p.x += nx * draw * piece.gather;
+        p.y += draw * (piece.hike * kneeLift + piece.ripple);
+        p.z += nz * draw * piece.gather;
+      }
       // Support planes of the two swept leg capsules. Project after adding
       // wind so even a fast direction reversal cannot pull the hem through a knee.
       const moving = (piece.free + stride * piece.room) * (1 - seated);
       if (moving) {
-        const push = outside(p, nx, nz, stride) * moving;
+        const push = outside(p, nx, nz, stride) * moving + draw * piece.pinch;
         p.x += push * nx;
         p.z += push * nz;
       }

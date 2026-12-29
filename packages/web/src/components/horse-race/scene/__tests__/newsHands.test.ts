@@ -500,6 +500,27 @@ it("ダンスで膝を上げるときも脚を開くときも、太腿とすね�
   expect(failed).toEqual([]);
 });
 
+it("膝を振り上げると前裾が後ろ裾より高くなり、踏み替えると引き上げる側が変わる", () => {
+  const actor = cast.actors[1];
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const { position, uv, _cloth: seam } = skirt.geometry.attributes;
+  const rim = Array.from({ length: uv.count }, (_, i) => i).filter(i => seam.getW(i) === 0);
+  const edge = (zone: (u: number) => boolean) => {
+    const samples = rim.filter(i => zone(uv.getX(i) - Math.round(uv.getX(i))));
+    return samples.reduce((sum, i) => sum + position.getY(i), 0) / samples.length;
+  };
+  for (const frame of [13, 27, 44, 85]) {
+    for (let i = frame - 3; i <= frame; i++) actor.update(1 / dance.fps, sampleFrame(dance, i).actors[1], studioAir);
+    const lift = edge(u => Math.abs(u) < 0.08) - edge(u => Math.abs(u) > 0.41);
+    const right = edge(u => u > -0.16 && u < -0.06);
+    const left = edge(u => u > 0.06 && u < 0.16);
+    const rightLeads = frame === 13 || frame === 44;
+    expect(lift).toBeGreaterThan(0.004);
+    expect(lift).toBeLessThan(0.016);
+    expect(rightLeads ? right - left : left - right).toBeGreaterThan(0.0007);
+  }
+});
+
 it("強風下でも、スカートは膝の上の指腹を抜けず、手の重さで留まる", () => {
   const actor = cast.actors[1];
   const pose = sampleAction("sit", 2.74);
