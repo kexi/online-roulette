@@ -162,6 +162,30 @@ it("組立も入線後の一歩ずつ進め、完成したスタジオだけを�
   expect(studio.setSize).toHaveBeenCalledExactlyOnceWith(630, 618);
 });
 
+it("入線前に閉じたら、届いたファイルを展開せずに読み込み待ちを終える", async () => {
+  const scene = Object.assign(Object.create(RaceScene.prototype), { newsroom: new StepQueue() });
+  const unpack = vi.fn(async () => ({}) as GLTF);
+  vi.mocked(fetchModel).mockResolvedValueOnce(unpack);
+  const loading = scene.fetchNewsModel("news-anchors.glb");
+  await Promise.resolve();
+  scene.disposed = true;
+  scene.newsroom.clear();
+  await expect(loading).rejects.toMatchObject({ name: "AbortError" });
+  expect(unpack).not.toHaveBeenCalled();
+});
+
+it("組立の途中で閉じたら、残りのステップを実行せずに準備待ちを終える", async () => {
+  const { scene, studio, ready, progress } = await stagedStudio();
+  scene.winnerCrossed = true;
+  scene.prepareNewsStep();
+  scene.disposed = true;
+  scene.newsroom.clear();
+  expect(await ready).toBeNull();
+  expect(progress).toHaveBeenCalledOnce();
+  expect(studio.setSize).not.toHaveBeenCalled();
+  expect(scene.studio).toBeNull();
+});
+
 it("組立完了と同じコマで画面を閉じたら、完成品を使わず破棄する", async () => {
   const { scene, studio, ready } = await stagedStudio();
   scene.winnerCrossed = true;

@@ -1422,13 +1422,17 @@ export class RaceScene {
     if (this.disposed) throw new Error("Scene disposed while fetching " + file);
     // ここで展開すると騎乗やレースの中継を止める。各ファイルを一歩ずつ処理する。
     return new Promise<Awaited<ReturnType<typeof unpack>>>((resolve, reject) => {
-      this.newsroom.add(file, () => {
-        try {
-          resolve(unpack());
-        } catch (error) {
-          reject(error);
-        }
-      });
+      this.newsroom.add(
+        file,
+        () => {
+          try {
+            resolve(unpack());
+          } catch (error) {
+            reject(error);
+          }
+        },
+        () => reject(new DOMException("Discarded " + file, "AbortError"))
+      );
     });
   }
 
@@ -1450,18 +1454,23 @@ export class RaceScene {
     // 部屋を描くのは、中継のコマの外で済ませる
     const light = this.studioRoom.draw();
     const assembly = NewsStudio.assemble(this.renderer, models, light);
-    const built = new Promise<NewsStudio>((ready, failed) => {
-      this.newsroom.add("studio", function* () {
-        try {
-          ready(yield* assembly);
-        } catch (error) {
-          failed(error);
-        }
-      });
+    const built = new Promise<NewsStudio | null>((ready, failed) => {
+      this.newsroom.add(
+        "studio",
+        function* () {
+          try {
+            ready(yield* assembly);
+          } catch (error) {
+            failed(error);
+          }
+        },
+        () => ready(null)
+      );
     });
     // もうニュースの時間なら、合間を待たずに組む
     if (this.news) this.newsroom.finish();
     const studio = await built;
+    if (!studio) return null;
     if (this.disposed) {
       studio.dispose();
       return null;
