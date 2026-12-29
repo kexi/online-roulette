@@ -1022,11 +1022,11 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
 function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
   const satin = new THREE.MeshPhysicalMaterial({
     color,
-    roughness: 0.443,
-    specularIntensity: 0.43,
-    anisotropy: 0.39,
-    sheen: 0.3,
-    sheenRoughness: 0.56,
+    roughness: 0.498,
+    specularIntensity: 0.34,
+    anisotropy: 0.42,
+    sheen: 0.23,
+    sheenRoughness: 0.61,
     sheenColor: new THREE.Color("#bfdcff"),
     side: THREE.DoubleSide,
   });
@@ -1039,7 +1039,7 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
     uniforms: { uSleeveColor: { value: new THREE.Color("#79a2d4") } },
     declarations: /* glsl */ `
       uniform vec3 uSleeveColor;
-      varying vec3 vSleeve;
+      varying vec4 vSleeve;
       // 襟とカフスの座標を先に混ぜると、肩の補間区間にも架空の縫い目ができる。
       vec2 stitching(vec2 seamAt, vec2 rows) {
         vec2 distanceToRow = abs(seamAt.y-rows);
@@ -1056,9 +1056,10 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       // 背面に回ったときも前身頃と同じ反射を返すと、映像より背中だけ白く浮く。
       float center = mix(-.022,.011,smoothstep(.753,1.055,cut.y));
       float backPanel = 1.-smoothstep(-.08,.073,cut.z-center);
-      vec3 bodice = diffuseColor.rgb*mix(vec3(.751,.729,.775),vec3(.317,.346,.392),backPanel);
-      float rearGather = .436*(1.-smoothstep(.788,.85,cut.y))+.209*smoothstep(.91,.976,cut.y);
-      bodice *= 1.+rearGather*backPanel;
+      vec3 bodice = diffuseColor.rgb*mix(vec3(.958,.933,.966),vec3(.507,.534,.537),backPanel);
+      float rearGather = .412*(1.-smoothstep(.788,.85,cut.y))+.209*smoothstep(.91,.976,cut.y);
+      float sideFill = 4.*backPanel*(1.-backPanel);
+      bodice *= 1.+rearGather*backPanel+.13*sideFill;
       float collar = smoothstep(1.005,1.051,cut.y)*(1.-smoothstep(.063,.108,abs(cut.x)));
       float theta = atan(cut.x,cut.z-.011);
       float edge = smoothstep(1.0558,1.066,cut.y);
@@ -1067,7 +1068,18 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       float stand = edge*ruffle*(1.-smoothstep(.04,.14,fwidth(theta)));
       // 薄い折り返しの縁だけが光を拾う。襟全体の反射を強めると厚く見える。
       float hem = smoothstep(1.062,1.068,cut.y+.0012*ruffle);
-      bodice *= 1.-collar*(.215-.067*backPanel)+.089*stand+.124*hem;
+      bodice *= 1.-collar*(.215-.067*backPanel)+.196*stand+.145*hem;
+
+      // 襟ぐりの下からほどける細いひだ。布を横切る反復模様にならないよう、
+      // 縫い目から遠ざかるほど間隔を広げ、身頃の中央で消す。
+      float fall = 1.-smoothstep(.857,1.035,cut.y);
+      float phase = 29.*theta+pinch+fall*(1.2*cos(4.*theta+.3)-1.7*sin(2.*theta));
+      float fan = (1.-sleeve)*(1.-backPanel)*(1.-smoothstep(.49,1.33,abs(theta)))*
+                  (1.-smoothstep(1.019,1.047,cut.y))*smoothstep(.829,.996,cut.y)
+                  *(1.-smoothstep(1.05,3.14,fwidth(phase)));
+      float ripple = fan*(cos(phase)-.29*cos(2.*phase-.6))*(.63+.28*sin(11.*theta)+.17*cos(5.*theta+1.3));
+      // ギャザーの山では光を拾い、隣のひだの影では拡散反射も弱くなる。
+      bodice *= 1.+.165*ripple;
 
       // 袖の周方向は単位円上で補間。角度のままでは筒の継ぎ目で表裏が逆転する。
       float phi = atan(vSleeve.z,vSleeve.y+1.e-6);
@@ -1078,6 +1090,15 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       float capRow = ring-3.97-1.12*smoothstep(.1,.78,abs(cos(phi-.17453)));
       float seamShade = exp(-pow(abs(capRow)/.57,2.))*dome;
       float seamEdge = exp(-pow(abs(capRow-1.67)/.39,2.))*dome;
+      // 袖下は肩の山と同じ幅の折り返しを持たない。脇側の一本分だけ、
+      // 縫い代の落ち込みと、その外側で光を拾う細い縁に分ける。
+      float armhole = ring-4.9-.68*cos(phi-.17453)-.13*sin(5.*phi);
+      float lower = (1.-smoothstep(-.59,.71,-sin(phi-.17453))) * smoothstep(.04,.18,vSleeve.x);
+      float seamWidth = clamp(fwidth(armhole),.18,1.6);
+      float underSeam = lower*(1.-smoothstep(.061,.15+seamWidth,abs(armhole)))*min(1.,.32/seamWidth);
+      float welt = lower*exp(-pow(abs(armhole-.57)/.42,2.));
+      seamShade += .53*underSeam;
+      seamEdge += .44*welt;
       // ギャザーは袖山の縫い目から身頃と反対側へ広がり、2〜3 cmでほどける。
       // 高さをメッシュだけで付けると上腕の輪郭に山が並ぶ。
       float grain = 18.*phi + .39*capRow + 1.44*sin(7.*phi+.095*capRow) + .74*cos(11.*phi);
@@ -1097,10 +1118,10 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       // 袖の上端のフレネル反射は斜めから見た薄い縁に限る。
       // 手前を向いたひだにも足すと、白い帯で折り目が消える。
       float rim = smoothstep(.69,.99,up)*(.051+.949*smoothstep(.42,.89,grazing));
-      vec3 arm = uSleeveColor*vec3(.986,.947,.914)*(1.+.35*tuck-.137*cuff)
-                  *(1.-.37*backSleeve)*(.708-.198*up);
-      arm += vec3(.274,.366,.51)*rim*(.97+.22*(detail.b-.49));
-      arm *= 1.+.059*up;
+      vec3 arm = uSleeveColor*vec3(1.286,1.225,1.176)*(1.+.35*tuck-.137*cuff)
+                  *mix(vec3(1.),vec3(.817,.811,.819),backSleeve)*(.719-.164*up);
+      arm += vec3(.146,.205,.384)*rim*(.97+.22*(detail.b-.49));
+      arm *= 1.+.059*up+.34*backSleeve*(1.-backSleeve);
 
       float gather = mix(stand,tuck,sleeve);
       float back = mix(backPanel,backSleeve,sleeve);
@@ -1115,28 +1136,38 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       float crossYarn = sin(6.283*thread.y)*sin(6.283*thread.x)*(1.-smoothstep(.18,.45,span));
       // ウールの低周波の染めむらを明度と光沢の両方に重ねると、薄い袖に
       // 斑点が浮く。綾目は高さに残し、毛羽と染料の影響を別に弱める。
-      float fuzz = (detail.g-.5)*(1.-.56*sleeve);
-      float dye = (detail.b-.49)*(1.-.91*sleeve);
-      float warp = .052*glint+.046*crossYarn+.41*fuzz+(.22-.067*sleeve)*(detail.r-.5)+.17*dye;
-      diffuseColor.rgb = mix(bodice,arm,sleeve)*(1.+warp)*(1.-.23*seam.x+.28*seam.y-.251*seamShade+.171*seamEdge+.091*capThread+.165*ribs-.168*lipShade);
+      float fuzz = (detail.g-.5)*(1.-.33*sleeve);
+      float dye = (detail.b-.49)*(1.-.72*sleeve);
+      float warp = .052*glint+.046*crossYarn+.53*fuzz+(.29-.074*sleeve)*(detail.r-.5)+.17*dye;
+      diffuseColor.rgb = mix(bodice,arm,sleeve)*(1.+warp)*(1.-.23*seam.x+.28*seam.y-.203*seamShade+.137*seamEdge+.102*capThread+.132*ribs-.168*lipShade);
+      diffuseColor.rgb *= 1.+.22*vSleeve.w+.24*min(0.,vSleeve.w);
       float yarn = .082*glint+.074*crossYarn+.72*(detail.a-.5);
-      detail.a = .5+(1.-.55*sleeve)*yarn+.72*mix(.10*stand,.14*tuck,sleeve)
-                 +.115*ribs+.27*fuzz+.23*seam.y-.10*seam.x;
+      detail.a = .5+(1.-.55*sleeve)*yarn+.78*mix(.22*stand,.15*tuck,sleeve)
+                 +.41*ripple+.31*ribs-.14*underSeam+.096*welt+.27*fuzz+.23*seam.y-.10*seam.x;
       float elbow = sleeve*(1.-smoothstep(3.,11.,abs(ring-32.)));`,
-    roughness: `roughnessFactor = clamp(roughnessFactor+.021*sleeve+.018*back-.056*gather
-                  +.042*elbow-.029*cuff+.063*dome*(1.-smoothstep(6.,14.,ring))-.08*ribs-.26*warp+.16*fuzz+.31*dye,.26,.57);`,
+    roughness: `roughnessFactor = clamp(roughnessFactor+.049*sleeve+.078*back-.056*gather-.067*ripple
+                  +.042*elbow-.029*cuff+.052*dome*(1.-smoothstep(6.,14.,ring))-.094*ribs-.22*warp+.27*fuzz+.48*dye,.32,.73);`,
+    lighting: /* glsl */ `
+      // 背中に色を焼き込むと、振り向いたとき正面照明で灰色に見える。
+      // 繊維の地色を除いた入射光の比率から、青い縁取りを受ける面だけ
+      // 青の過飽和を抑える。背面を常に補正すると、振り向いたときに色が抜ける。
+      vec3 clothLight = reflectedLight.directDiffuse+reflectedLight.indirectDiffuse;
+      float redLight = clothLight.r*diffuseColor.b;
+      float blueLight = clothLight.b*diffuseColor.r;
+      float rimBlue = smoothstep(.105,.43,(blueLight-redLight)/max(.0001,redLight+blueLight));
+      outgoingLight += clothLight*rimBlue*vec3(.516,.043,-.333);`,
     bump: 0.0002,
   });
   const applyDetail = satin.onBeforeCompile;
   satin.onBeforeCompile = (shader, renderer) => {
     applyDetail.call(satin, shader, renderer);
     shader.vertexShader =
-      "attribute vec4 _cloth; varying vec3 vSleeve;\n" +
+      "attribute vec4 _cloth; attribute float sleeveFold; varying vec4 vSleeve;\n" +
       shader.vertexShader.replace(
         "#include <uv_vertex>",
         `#include <uv_vertex>
         float azimuth = 6.2831853*uv.x*_cloth.y;
-        vSleeve = vec3(_cloth.x,cos(azimuth),sin(azimuth));`
+        vSleeve = vec4(_cloth.x,cos(azimuth),sin(azimuth),sleeveFold);`
       );
     // 身頃のUVはゼロ。肩から袖先までの経糸を変形後の面に沿わせないと、
     // 挙手したとき光沢だけが縦に残ってしまう。
@@ -1157,12 +1188,14 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
         material.anisotropy *= 1.-join;
         material.alphaT = mix(material.alphaT,pow2(material.roughness),join);
       #endif
-      float satinReflection = mix(1.,.83+.21*cuff,sleeve)*(1.+.62*warp-.28*fuzz);
+      // 脇から引かれたしわは、谷の側ほど反射する光源の範囲が狭くなる。
+      float satinReflection = (1.+.47*min(0.,vSleeve.w))*mix(.86,.71+.22*cuff,sleeve)*(1.+.62*warp-.28*fuzz);
       material.specularColor *= satinReflection;
       material.specularColorBlended *= satinReflection;
       material.specularF90 *= satinReflection;
       #ifdef USE_SHEEN
-        material.sheenRoughness = mix(material.sheenRoughness,.39,sleeve)+.041*elbow+.19*fuzz;
+        material.sheenColor *= 1.+.48*min(0.,vSleeve.w);
+        material.sheenRoughness = mix(material.sheenRoughness,.54,sleeve)+.041*elbow+.19*fuzz;
       #endif`
     );
   };
@@ -1180,7 +1213,7 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
     float grazing = smoothstep(.033,.397,1.-facing)*(.58+.42*smoothstep(.21,.59,facing));
     float neckline = smoothstep(1.003,1.044,vDetailPos.y*.038)*(1.-sleeve);
     grazing *= 1.-.517*neckline;
-    float sheen = mix(.85,.433,sleeve) * grazing * saturate(cosine+.43);
+    float sheen = mix(.58,.31,sleeve) * grazing * saturate(cosine+.43);
     reflected.directDiffuse += light.color * surface.diffuseColor * RECIPROCAL_PI *
       (vec3(1.29,1.,.95)*scattering + sheen);
 
@@ -1192,9 +1225,11 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       float alignment = surface.anisotropy*10.;
       float lobe = exp(-((11.-alignment)*along*along + (11.+alignment)*across*across));
       float front = smoothstep(-.07,.07,vDetailPos.z*.038);
-      float bodice = (mix(.038,.076,front)+.123*grazing)*(1.-.46*neckline);
+      // 背中ではハイライトの帯が広がりやすい。平織りの拡散光を残し、
+      // 織り糸の向きが揃った山だけに細い光沢を残す。
+      float bodice = mix(.013+.034*grazing,.065+.096*grazing,front)*(1.-.46*neckline);
       reflected.directSpecular += light.color * vec3(.61,.94,1.) * lobe *
-        saturate(cosine) * mix(bodice,.017,sleeve);
+        saturate(cosine) * mix(bodice,.012,sleeve);
     #endif
   `
   );

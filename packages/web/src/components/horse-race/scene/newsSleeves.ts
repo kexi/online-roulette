@@ -188,16 +188,32 @@ class Lift {
   }
 }
 
+function sleevePull(top: number, front: number, side: number) {
+  const face = smoothstep(Math.abs(front), 0.21, 0.84);
+  const weight = face * (front < 0 ? 0.81 : 1) * (1 - smoothstep(top, 0.36, 0.71));
+  if (!weight) return;
+  // 脇から前後に広がる扇形のしわ。縫い目を越えて腕の輪郭にも
+  // 同じ折り目を入れると、肘を伸ばしたときに筒の端が角張る。
+  return Array.from({ length: 14 }, (_, i) => {
+    const fade = smoothstep(i, 2, 5) * (1 - smoothstep(i, 10, 14));
+    const along = i - 5;
+    const ridge = pleat((top + 0.64 - 0.056 * along + 0.045 * side) / 0.174);
+    const tuck = pleat((top + 0.255 - 0.089 * along - 0.026 * side) / 0.194);
+    return weight * fade * (0.0059 * ridge + 0.0037 * tuck);
+  });
+}
+
 // 一枚の袖ぐりを通る縦糸を列ごとに追う。頂点番号は圧縮で並び替わるので
 // 型紙の UV が同じ列を結び、両端の接線を身頃と上腕の動きから決める。
 function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: number }[] }[], lift: Lift) {
-  const { position, _cloth: cut } = mesh.geometry.attributes;
+  const { position, _cloth: cut, sleeveFold } = mesh.geometry.attributes;
   const rows = rings.slice(0, 17).map(ring => ring.samples.slice().sort((a, b) => a.phi - b.phi));
   const columns = rows[0].map(({ id }, j) => ({
     ids: rows.map(row => row[j].id),
     side: cut.getY(id),
     front: cut.getZ(id),
     top: -cut.getW(id),
+    pull: sleevePull(-cut.getW(id), cut.getZ(id), cut.getY(id)),
     rearWeight: smoothstep(-cut.getZ(id), 0.45, 0.9) * smoothstep(-cut.getW(id), -0.21, 0.4),
   }));
   // 縫い目の両端では変位をゼロにする。上腕側まで絞ると背面に段差が残る。
@@ -318,26 +334,49 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
       }
     }
   };
+  let lastPull = 0;
   const finish = () => {
     const extended = lift.extended;
+    const tension = lift.raised * (1 - 0.28 * lift.loaded);
+    const shade = Math.round(tension * 127);
+    const refresh = shade !== lastPull;
+    lastPull = shade;
+    if (refresh) sleeveFold.needsUpdate = true;
     redistribute(extended);
     // ひじを曲げると袖山は身頃へ回り込む。袖全体の芯線のままひだを
     // 持ち上げると脇側へ倒れるので、縫い合わせ後の布の法線を使う。
     const n = columns.length;
     for (let j = 0; j < n; j++) ridge[j].fromBufferAttribute(position, columns[j].ids[5]);
     for (let j = 0; j < n; j++) {
-      const { ids, top, front, side } = columns[j];
+      const { ids, top, front, side, pull } = columns[j];
       const weight = smoothstep(top, -0.32, 0.58);
+      const updateShade = pull && refresh;
+      if (updateShade) {
+        // 折り目の根本には環境光が回り込みにくい。腕を戻したときもゼロを送る。
+        for (let i = 3; i < 14; i++)
+          sleeveFold.setX(ids[i], MathUtils.clamp((pull[i] / 0.0056) * (shade / 127), -1, 1));
+      }
+      const pulled = pull && tension > 0;
       const underarm = weight === 0;
-      if (underarm) continue;
+      const flat = !pulled && underarm;
+      if (flat) continue;
       slope.fromBufferAttribute(position, ids[8]).sub(next.fromBufferAttribute(position, ids[3]));
       across.subVectors(ridge[(j + 2) % n], ridge[(j + n - 2) % n]);
       const normal = delta.crossVectors(across, slope).normalize();
+      if (pulled) {
+        for (let i = 3; i < 14; i++) {
+          panel.fromBufferAttribute(position, ids[i]).addScaledVector(normal, tension * pull[i]);
+          position.setXYZ(ids[i], panel.x, panel.y, panel.z);
+        }
+      }
+      if (underarm) continue;
       // 腕を下ろしたときの肩の頂点では折り返しを寝かせる。前後へ回った
       // 部分は小さく寄せ、袖ぐりに沿う一本の硬い角にならないようにする。
       const flank = smoothstep(Math.abs(front), 0.1, 0.78);
       const ripple = Math.sin(6.5 * front + side) + 0.42 * Math.cos(4 * front);
-      const height = (0.00628 + 0.00055 * lift.raised + 0.00042 * ripple) * (1 - extended) * (1 - 0.75 * lift.loaded);
+      // 肩先の返りをやや高く残し、脇に向かって徐々に寝かせる。
+      const crown = 0.00628 - 0.00149 * flank;
+      const height = (crown + 0.00055 * lift.raised + 0.00042 * ripple) * (1 - extended) * (1 - 0.75 * lift.loaded);
       const peak = 5.21 + 0.7 * lift.raised + 0.32 * ripple + 1.37 * flank;
       const pinch = (1 - (0.46 + 0.12 * lift.tucked * smoothstep(front, 0.04, 0.68)) * flank) * height;
       const rear = smoothstep(-front, 0.28, 0.88);
@@ -1227,7 +1266,9 @@ export class SleeveFit {
       }
       const samples = vertices;
       const occlusion =
-        formal || mesh.name === "SleeveM" ? new BufferAttribute(new Int8Array(position.count), 1, true) : undefined;
+        formal || joined || mesh.name === "SleeveM"
+          ? new BufferAttribute(new Int8Array(position.count), 1, true)
+          : undefined;
       if (occlusion) mesh.geometry.setAttribute("sleeveFold", occlusion);
       const heads = sleeve || joined ? this.arms.map(lift => drapeSleeve(mesh, lift, crew, occlusion)) : [];
       const settle = joined ? relaxArmholes(mesh, this.arms) : undefined;

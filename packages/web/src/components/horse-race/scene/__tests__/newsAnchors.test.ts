@@ -1577,6 +1577,37 @@ it("藤沢が腕を水平に張ると袖山の端が薄い弧を描いて地布�
   actor.dispose();
 });
 
+it("藤沢のブラウスは腕を上げた側の袖ぐりにだけ張りじわが出て、下ろすと元に戻る", async () => {
+  const actor = await buildActor("sub");
+  const { sleeveFold, uv, _cloth: cut } = mesh(actor.group, "StudioBlouse").geometry.attributes;
+  const shade = (action: "raise" | "tpose" | "program") => {
+    actor.update(1 / 30, sampleAction(action, 1.3));
+    const depth = [0, 0];
+    let outside = 0;
+    for (let i = 0; i < sleeveFold.count; i++) {
+      const row = Math.round(uv.getY(i) * 56);
+      const side = cut.getY(i);
+      const crease = Math.abs(sleeveFold.getX(i));
+      const underarm = side !== 0 && row > 2 && row < 14;
+      if (!underarm) {
+        outside = Math.max(outside, crease);
+        continue;
+      }
+      const arm = side < 0 ? 0 : 1;
+      depth[arm] = Math.max(depth[arm], crease);
+    }
+    expect(outside).toBe(0);
+    return depth;
+  };
+  const seated = shade("program");
+  const raised = shade("raise");
+  expect(Math.max(...raised)).toBeGreaterThan(0.5);
+  expect(Math.min(...raised)).toBeLessThan(0.12);
+  expect(Math.min(...shade("tpose"))).toBeGreaterThan(0.4);
+  expect(shade("program")).toEqual(seated);
+  actor.dispose();
+});
+
 it("藤沢が片肩をすくめると袖山が鎖骨を追い、落ちた肩との間で布にゆとりが残る", async () => {
   const actor = await buildActor("sub");
   const blouse = mesh(actor.group, "StudioBlouse") as THREE.SkinnedMesh;
