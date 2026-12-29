@@ -6,12 +6,13 @@ import type { Person, PersonMaterial } from "./newsHead";
 export interface CastAssets {
   human: GLTF;
   wardrobe: GLTF;
+  fitting?: GLTF;
   equipment: GLTF;
 }
 
 const garments = {
   AnchorM: ["Shirt", "Jacket", "Tie", "Bottoms"],
-  AnchorF: ["StudioTop", "Blouse", "Jacket", "Bottoms"],
+  AnchorF: ["StudioTop", "Bottoms"],
   AD: ["Polo", "Bottoms"],
 };
 
@@ -86,7 +87,14 @@ export function dressBody(files: CastAssets, person: Person, body: THREE.Group, 
     return node.origin;
   };
   const origin = add(files.human, "Body", "body");
-  for (const garment of garments[person]) add(files.wardrobe, garment, "clothes");
+  // 非表示のメッシュも骨格へ取り付けた時点で風・着座・接触の計算対象になる。
+  // 上着の着脱がある試着室に限り、放送で使わない型紙を取り付ける。
+  const wardrobe = person === "AD" ? files.human : files.wardrobe;
+  for (const garment of garments[person]) add(wardrobe, garment, "clothes");
+  if (files.fitting && person !== "AD") {
+    const changes = person === "AnchorF" ? ["Blouse", "Jacket"] : ["ShirtSleeves"];
+    for (const garment of changes) add(files.fitting, garment, "clothes");
+  }
   if (person === "AD") {
     add(files.equipment, "Pass", "equipment");
     add(files.equipment, "Radio", "equipment");
@@ -98,23 +106,31 @@ export function dressBody(files: CastAssets, person: Person, body: THREE.Group, 
 
 // クリップとカプセルを別々に布と変形させると、金具が曲がる。
 // 留め具の最寄りの布の頂点に機材一式を固定する。
-export function pinToLapel(body: THREE.Group) {
+export function pinToLapel(body: THREE.Group, equipment: GLTF) {
   const mic = body.children.filter(object => object.userData.layer === "mic") as THREE.Mesh[];
-  const lapel = body.children.find(object => object.name === "SuitM" || object.name === "JacketF") as THREE.Mesh;
-  const { restPosition, position } = lapel.geometry.attributes;
+  const lapel = body.children.find(object => object.name === "SuitM" || object.name === "JacketF") as
+    | THREE.Mesh
+    | undefined;
   const point = new THREE.Vector3();
-  const clip = new THREE.Box3()
-    .setFromBufferAttribute(mic[0].geometry.getAttribute("position") as THREE.BufferAttribute)
-    .getCenter(new THREE.Vector3());
-  let index = 0,
-    nearest = Infinity;
-  for (let i = 0; i < restPosition.count; i++) {
-    const distance = point.fromBufferAttribute(restPosition, i).distanceToSquared(clip);
-    if (distance >= nearest) continue;
-    nearest = distance;
-    index = i;
+  const initial = new THREE.Vector3();
+  let index = 0;
+  if (lapel) {
+    const rest = lapel.geometry.attributes.restPosition;
+    const clip = new THREE.Box3()
+      .setFromBufferAttribute(mic[0].geometry.getAttribute("position") as THREE.BufferAttribute)
+      .getCenter(new THREE.Vector3());
+    let nearest = Infinity;
+    for (let i = 0; i < rest.count; i++) {
+      const distance = point.fromBufferAttribute(rest, i).distanceToSquared(clip);
+      if (distance >= nearest) continue;
+      nearest = distance;
+      index = i;
+    }
+    initial.fromBufferAttribute(rest, index);
+  } else {
+    // 同じ機材を別の上着へ付け替える。収録用のブラウスでは採寸した留め具の基準点だけを使う。
+    initial.fromArray(equipment.scene.getObjectByName("AnchorF_Microphone")!.userData.lapelPoint);
   }
-  const initial = point.fromBufferAttribute(restPosition, index).clone();
   const blouse = body.children.find(object => object.name === "StudioBlouse") as THREE.Mesh | undefined;
   let fabricIndex = 0;
   if (blouse) {
@@ -134,7 +150,8 @@ export function pinToLapel(body: THREE.Group) {
   }
   return () => {
     if (blouse?.visible) point.fromBufferAttribute(blouse.geometry.attributes.position, fabricIndex).sub(initial);
-    else point.fromBufferAttribute(position, index).sub(initial);
+    else if (lapel) point.fromBufferAttribute(lapel.geometry.attributes.position, index).sub(initial);
+    else return;
     for (const mesh of mic) mesh.position.copy(point);
   };
 }

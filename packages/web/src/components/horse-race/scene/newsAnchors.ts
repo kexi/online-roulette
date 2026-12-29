@@ -37,7 +37,7 @@ function* fitAnchor(files: CastAssets, role: AnchorRole, material: PersonMateria
   const head = yield* assemble(defer => new NewsHead(files, person, origin, material, defer));
   yield;
   const dynamics = yield* assemble(defer => new NewsDynamics(person, body, head, defer));
-  const followLapel = pinToLapel(body);
+  const followLapel = pinToLapel(body, files.equipment);
   yield;
   const rig = yield* assemble(defer => new NewsSkeleton(files, person, body, head, undefined, defer));
   yield;

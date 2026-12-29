@@ -31,13 +31,14 @@ function asset(file: string) {
   models.set(file, pending);
   return pending;
 }
-async function buildActor(role: (typeof cast)[number]) {
-  const [human, wardrobe, equipment] = await Promise.all([
+async function buildActor(role: (typeof cast)[number], fittingRoom = true) {
+  const [human, wardrobe, equipment, fitting] = await Promise.all([
     asset(role === "AD" ? "news-ad" : "news-anchors"),
     asset("news-wardrobe"),
     asset("news-equipment"),
+    fittingRoom && role !== "AD" ? asset("news-fitting") : undefined,
   ]);
-  const files = { human, wardrobe, equipment };
+  const files = { human, wardrobe, equipment, fitting };
   return role === "AD" ? new NewsCrew(files, shader) : new NewsAnchor(files, role, shader);
 }
 
@@ -69,6 +70,41 @@ it("keeps head and gaze continuous when resuming a turn or looping the reference
     }
     previous = pose;
   }
+});
+
+it.each(["main", "sub"] as const)("%sは試着用の型紙を省いても放送衣装の皺とマイクの位置が変わらない", async role => {
+  const room = await buildActor(role);
+  const studio = await buildActor(role, false);
+  const hidden = role === "sub" ? ["JacketF", "Blouse", "BlouseSleeve", "SleeveF"] : ["ShirtSleeve"];
+  for (const layer of hidden) {
+    expect(mesh(room.group, layer).visible).toBe(false);
+    expect(studio.group.getObjectByName(layer)).toBeUndefined();
+  }
+  const worn = role === "sub" ? ["StudioBlouse", "Skirt"] : ["SuitM", "SleeveM", "Shirt", "Trousers"];
+  for (const action of ["stand", "sit", "raise"] as const) {
+    const pose = sampleAction(action, 1.92);
+    for (const actor of [room, studio]) actor.update(1 / 30, pose);
+    for (const name of worn) {
+      const live = mesh(studio.group, name).geometry;
+      const expected = mesh(room.group, name).geometry;
+      for (const attribute of ["position", "normal"]) {
+        const a = live.getAttribute(attribute).array;
+        const b = expected.getAttribute(attribute).array;
+        expect(a.length).toBe(b.length);
+        expect(
+          a.every((v, i) => v === b[i]),
+          `${role} ${action} ${name} ${attribute}`
+        ).toBe(true);
+      }
+    }
+    for (const name of ["Mic", "Clip"]) {
+      const p = mesh(studio.group, name).getWorldPosition(new THREE.Vector3());
+      const q = mesh(room.group, name).getWorldPosition(new THREE.Vector3());
+      expect(p.distanceTo(q), name).toBeLessThan(0.00001);
+    }
+  }
+  room.dispose();
+  studio.dispose();
 });
 
 it("preserves lip contact and separate skin and hair occlusion after compression", async () => {

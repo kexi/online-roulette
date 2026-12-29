@@ -47,6 +47,7 @@ export interface NewsModels {
   studio: GLTF;
   anchors: GLTF;
   wardrobe: GLTF;
+  fitting?: GLTF;
   equipment: GLTF;
   crew: { model: GLTF; images: PortraitImages } | null;
   pendingCrew?: Promise<NewsModels["crew"]>;
@@ -75,9 +76,13 @@ async function loadCrew(read: typeof loadModel) {
 }
 
 /** 放送ではキャスターを先に返す。ダンスプレイヤーと試着用ビューアーは最初から3人を使う。 */
-export const loadNewsModels = async ({ read = loadModel, deferCrew = false } = {}): Promise<NewsModels> => {
+export const loadNewsModels = async ({
+  read = loadModel,
+  deferCrew = false,
+  fittingRoom = false,
+} = {}): Promise<NewsModels> => {
   orderVolumes(NEWS_VOLUMES);
-  const [studio, anchors, wardrobe, equipment, wall, skyline, main, sub, wool] = await Promise.all([
+  const [studio, anchors, wardrobe, equipment, wall, skyline, main, sub, wool, fitting] = await Promise.all([
     read("news-studio.glb"),
     read("news-anchors.glb"),
     read("news-wardrobe.glb"),
@@ -87,8 +92,9 @@ export const loadNewsModels = async ({ read = loadModel, deferCrew = false } = {
     loadPortrait("main"),
     loadPortrait("sub"),
     Promise.all(["wool-diff", "wool-nor_gl", "wool-rough", "jacquard"].map(loadTexturePlate)),
+    fittingRoom ? read("news-fitting.glb") : undefined,
   ]);
-  const desk = { studio, anchors, wardrobe, equipment, wall, skyline, main, sub, wool };
+  const desk = { studio, anchors, wardrobe, equipment, wall, skyline, main, sub, wool, fitting };
   const pendingCrew = loadCrew(read);
   if (deferCrew) return { ...desk, crew: null, pendingCrew };
   return { ...desk, crew: await pendingCrew };
@@ -279,10 +285,10 @@ export class NewsStudio {
   }
 
   private *assembleCast(
-    { anchors, wardrobe, equipment, crew, pendingCrew, main, sub }: NewsModels,
+    { anchors, wardrobe, fitting, equipment, crew, pendingCrew, main, sub }: NewsModels,
     dress: (role: Person, images: PortraitImages) => PersonMaterial
   ) {
-    const cast = { human: anchors, wardrobe, equipment };
+    const cast = { human: anchors, wardrobe, fitting, equipment };
     const lead = yield* NewsAnchor.assemble(cast, "main", dress("AnchorM", main));
     yield;
     const partner = yield* NewsAnchor.assemble(cast, "sub", dress("AnchorF", sub));

@@ -12,7 +12,7 @@ import { modelBytes } from "./modelBytes";
 const NODES: Record<string, string[]> = {
   "course-extras": ["AmbulanceBeacon", "FlagPerson", "HedgeSegment", "FlowerBed", "TunnelEntrance", "WaterTruck"],
   "course-props": ["FurlongPole", "FinishPost", "PatrolTower", "StarterStand", "StarterFlag", "CameraPlatform"],
-  "news-ad": ["AD_Body", "AD_Head", "AD_Hair", "AD_Strands"],
+  "news-ad": ["AD_Body", "AD_Head", "AD_Hair", "AD_Strands", "AD_Polo", "AD_Bottoms"],
   "news-anchors": [
     "AnchorF_Body",
     "AnchorF_Head",
@@ -23,7 +23,8 @@ const NODES: Record<string, string[]> = {
     "AnchorM_Head",
     "AnchorM_Hair",
   ],
-  "news-wardrobe": ["AnchorM_Jacket", "AnchorM_Shirt", "AnchorM_Tie", "AnchorF_Jacket", "AnchorF_Blouse", "AD_Polo"],
+  "news-wardrobe": ["AnchorM_Jacket", "AnchorM_Shirt", "AnchorM_Tie", "AnchorF_StudioTop", "AnchorF_Bottoms"],
+  "news-fitting": ["AnchorM_ShirtSleeves", "AnchorF_Jacket", "AnchorF_Blouse"],
   "news-equipment": [
     "AnchorM_Microphone",
     "AnchorF_Microphone",

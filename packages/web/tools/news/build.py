@@ -55,6 +55,12 @@ def microphone(body, jacket):
         21,
     )
     mic.tube(path, 0.00086, "Mic", 8)
+    # The radio mic moves between two outfits in the fitting room. Store the
+    # rest point here so the on-air blouse does not require a second jacket.
+    clip = np.concatenate([group["POSITION"] for group, _ in mic.parts["Clip"]])
+    center = (clip.min(0) + clip.max(0)) * 0.5
+    front = np.concatenate([group["POSITION"] for group, _ in jacket.parts[lapel]])
+    mic.extras["lapelPoint"] = front[np.argmin(np.linalg.norm(front - center, axis=1))].tolist()
     return mic
 
 
@@ -80,7 +86,7 @@ def cue():
 def main():
     for name in INPUTS:
         checked(name, download=True)
-    anchors, crew, clothes, gear = [], [], [], []
+    anchors, crew, clothes, gear, fitting = [], [], [], [], []
     for role in ["AnchorM", "AnchorF", "AD"]:
         form = Body(role)
         head, ears = build_head(role, form.joint, form.eye, form.neck)
@@ -91,7 +97,20 @@ def main():
         people = crew if form.crew else anchors
         people.extend([form.mesh, head, cap, hairs])
         garments, jacket = outfit(form)
-        clothes.extend(garments)
+        # Fit the sleeve under the jacket before separating it. The fitting room
+        # can remove the jacket, while neither broadcast camera can see through it.
+        for garment in garments:
+            if form.crew:
+                crew.append(garment)
+                continue
+            if garment.name in {"AnchorF_Blouse", "AnchorF_Jacket"}:
+                fitting.append(garment)
+                continue
+            if "ShirtSleeve" in garment.parts:
+                sleeves = form.layer("ShirtSleeves")
+                sleeves.parts["ShirtSleeve"] = garment.parts.pop("ShirtSleeve")
+                fitting.append(sleeves)
+            clothes.append(garment)
         if form.crew:
             gear.extend(equipment(form, jacket, head, cap, surface_depth))
             gear.extend(cue())
@@ -110,6 +129,7 @@ def main():
     glb("news-anchors.glb", anchors)
     glb("news-ad.glb", crew)
     glb("news-wardrobe.glb", clothes)
+    glb("news-fitting.glb", fitting)
     glb("news-equipment.glb", gear)
 
 

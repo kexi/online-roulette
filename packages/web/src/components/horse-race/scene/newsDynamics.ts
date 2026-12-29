@@ -694,13 +694,7 @@ export class NewsDynamics {
     const { head, body } = this;
     const shoulder = crew ? 1.395 : female ? 1.049 : 1.101;
     const center = crew ? 0.083 : -0.024;
-    const cloth = new Lattice(
-      "torso",
-      20,
-      9,
-      (angle, t) => new THREE.Vector3(0.23 * Math.sin(angle), -0.49 * t, 0.12 * Math.cos(angle))
-    );
-    this.clothing.push(cloth);
+    let chest: Lattice | undefined;
     const eyeY = crew ? 0.123 : female ? 0.095 : 0.092;
     for (const mesh of head.children) {
       yield;
@@ -781,7 +775,20 @@ export class NewsDynamics {
         continue;
       }
       const followsChest = garments.has(mesh.name) || mesh.userData.garment === "Pass";
-      if (followsChest) cloth.bind(mesh.geometry, shoulder, center, undefined, undefined, crew);
+      if (followsChest) {
+        // 袖と一体のブラウスは専用の格子で解く。試着用の上着がないときに
+        // 空の格子を毎秒120回動かさない。
+        if (!chest) {
+          chest = new Lattice(
+            "torso",
+            20,
+            9,
+            (angle, t) => new THREE.Vector3(0.23 * Math.sin(angle), -0.49 * t, 0.12 * Math.cos(angle))
+          );
+          this.clothing.push(chest);
+        }
+        chest.bind(mesh.geometry, shoulder, center, undefined, undefined, crew);
+      }
       const jacket = mesh.name === "SuitM" || mesh.name === "JacketF";
       if (jacket) {
         const button = female ? 0.795 : 0.83;

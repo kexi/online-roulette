@@ -202,7 +202,8 @@ class Layer {
         // ズボンへ入れたシャツの裾は腰の内側で下地に接触する。
         const layers = tucked && y < 0.07 ? 1 : inner.length;
         for (let j = 0; j < layers; j++) reach = Math.max(reach, inner[j].at(i0, i1, du, dv));
-        const clearance = outer ? 0.005 * (1 + quarter + 0.24 * sideHem) : 0.002;
+        // 試着用の上着を読み込まなくても、スカートの腰は下衣のゆとりを保つ。
+        const clearance = outer && !belted ? 0.005 * (1 + quarter + 0.24 * sideHem) : 0.002;
         const overlap = reach + clearance - r;
         const push = Math.min(polo ? 0.054 : 0.041, Math.max(0, overlap)) * gain;
         const overlapping = push > 0;

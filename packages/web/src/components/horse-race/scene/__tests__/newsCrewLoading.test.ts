@@ -41,6 +41,25 @@ it("ADの3Dモデルが届いても写真の遅延が本編を止めない", asy
   expect((await news.pendingCrew)?.images.skin).toBe(plate);
 });
 
+it.each([
+  ["放送", true],
+  ["ダンス", false],
+] as const)("%sでは着替え用の衣装を取得しない", async (_name, deferCrew) => {
+  const { read, deliver } = setup();
+  deliver();
+  const models = await loadNewsModels({ read, deferCrew });
+  expect(read).not.toHaveBeenCalledWith("news-fitting.glb");
+  expect(models.fitting).toBeUndefined();
+});
+
+it("試着でのみ上着を脱いだ袖と藤沢の着替えを読み込む", async () => {
+  const { read, deliver, model } = setup();
+  deliver();
+  const models = await loadNewsModels({ read, fittingRoom: true });
+  expect(read).toHaveBeenCalledWith("news-fitting.glb");
+  expect(models.fitting).toBe(model);
+});
+
 it("試着とダンスのプレイヤーは最初のカットで3人とも揃う", async () => {
   const { read, deliver, ad } = setup();
   const loading = loadNewsModels({ read });
