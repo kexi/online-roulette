@@ -65,18 +65,21 @@ export function bindPalms(geometry: THREE.BufferGeometry, hands: Hand[]) {
   geometry.setAttribute("palmMap", map);
 }
 
-export function palmMaterial(material: THREE.MeshPhysicalMaterial) {
+export function palmMaterial(material: THREE.MeshPhysicalMaterial, crew: boolean) {
   const compile = material.onBeforeCompile;
   material.onBeforeCompile = (shader, renderer) => {
     compile.call(material, shader, renderer);
+    const armAttribute = crew ? "attribute vec3 armMap; varying vec3 vArm;" : "";
+    const armPosition = crew ? "vArm = armMap * vec3(80., 300., 80.);" : "";
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
-        "#include <common>\nattribute vec4 palmMap; attribute vec2 _nail; varying vec2 vNail; varying vec4 vPalm; varying float vHandHeight;"
+        "#include <common>\nattribute vec4 palmMap; attribute vec2 _nail; varying vec2 vNail; varying vec4 vPalm; varying float vHandHeight;" +
+          armAttribute
       )
       .replace(
         "#include <skinning_vertex>",
-        "#include <skinning_vertex>\nvPalm = palmMap; vNail = _nail; vHandHeight = transformed.y;"
+        "#include <skinning_vertex>\nvPalm = palmMap; vNail = _nail; vHandHeight = transformed.y;" + armPosition
       );
   };
   return material;
@@ -195,5 +198,33 @@ export const palmPattern = /* glsl */ `
           - knuckle*vec3(.016,.091,.085) - vec3(.076,.124,.113)*wrinkle*(.82+.4*maturity);
     detail.a += .43*dorsal*tendon+.19*network-.182*wrinkle;
     detail.b += .13*wrinkle-.07*knuckle;
+  }
+`;
+
+// GNMの屈曲した腕の画像座標では前腕と上腕が重なる。肘を原点に
+// 皮膚に沿った距離（mm）を使い、伸ばしたときも折り目を関節に残す。
+export const armPattern = /* glsl */ `
+  varying vec3 vArm;
+  void elbowSkin(inout vec3 hand, inout vec4 detail) {
+    float x = vArm.x;
+    float y = vArm.y;
+    float noise = 1.35 * (detail.b-.5) + .46 * (detail.g-.5);
+    float inside = smoothstep(8.,33.,vArm.z);
+    float outside = 1.-smoothstep(-22.,-3.,vArm.z);
+    float cap = outside*pad(vec2(x+2.,y-3.),vec2(25.,30.));
+    float crook = inside*pad(vec2(x,y+3.),vec2(28.,17.));
+    float arc = y+2.-.19*x+.006*x*x+.53*sin(.32*x)+noise;
+    float crease = crook*(groove(arc,1.16)+.59*groove(arc+4.1-.15*x,.63));
+    float tip = y+.16*x+.013*x*x+noise;
+    float crinkle = cap*(groove(tip+4.,.74)+.72*groove(tip-2.4+.08*x,.65)+.56*groove(tip-6.,.53));
+    // 肘窩から前腕へ続く静脈と、手首に向かって細くなる伸筋腱。
+    float track = x-6.-.086*y+3.5*sin(.05*y)+1.45*sin(.126*y)+noise;
+    float vein = inside*(groove(track,1.86)*span(y,17.,169.)
+      + .79*groove(track-.41*(y-38.),1.48)*span(y,-20.,45.));
+    float tendon = outside*span(y,82.,204.)*groove(x+13.-.061*y+noise,3.2);
+    hand *= 1.-vec3(.047,.138,.136)*cap - vec3(.065,.125,.124)*crook
+      - vec3(.14,.195,.176)*(crease+.54*crinkle) - vec3(.059,.014,.005)*vein+.033*tendon;
+    detail.a += .18*tendon + .11*vein - .39*crease - .21*crinkle;
+    detail.b += .17*cap+.22*crease;
   }
 `;

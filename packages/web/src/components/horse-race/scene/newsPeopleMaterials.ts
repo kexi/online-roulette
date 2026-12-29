@@ -1,5 +1,5 @@
 import { fibers, type HairLights } from "./newsFibers";
-import { palmMaterial, palmPattern } from "./newsPalm";
+import { armPattern, palmMaterial, palmPattern } from "./newsPalm";
 import * as THREE from "three";
 import { cornea } from "./newsEyes";
 import { lipLighting, lipSurface, moistSurface, oralLights, oralMaterial } from "./newsMouth";
@@ -1487,12 +1487,13 @@ export function personMaterial(
       addDetail(hands, {
         texture: detail.skin,
         period: 0.021,
-        space: "object",
+        space: crew ? "rest" : "object",
+        dynamicNormals: crew,
         uniforms: {
           ...imageUniforms(role, portrait),
           uPalmVariation: { value: role === "AnchorF" ? -1 : role === "AD" ? 1 : 0 },
         },
-        declarations: faceViews + palmPattern,
+        declarations: faceViews + palmPattern + (crew ? armPattern : ""),
         color: `
         float nail = nailPlate(vUv.x);
         float palm = smoothstep(.035,.59,vPalm.z)*smoothstep(-14.,7.,vPalm.y)*(1.-nail);
@@ -1512,12 +1513,21 @@ export function personMaterial(
         float relief = fine*(grain.b-.5);
         float pores = fine*(1.-smoothstep(.37,.50,grain.g))*(1.-palm);
         float blood = dermis.r-.5+.51*(detail.b-.5);
+        ${
+          crew
+            ? `// 掌の回外で粗い血色の模様が斜めの縞にならないようにする。
+        float arm = smoothstep(5.,22.,length(vArm.xz))*span(vArm.y,-128.,205.);
+        blood *= 1.-.32*arm;
+        detail.a = mix(detail.a,.5,.26*arm);`
+            : ""
+        }
         hand *= 1.+blood*vec3(.37,1.28,1.6)+.75*(detail.r-.5)
                 +fine*.89*(grain.r-.5)+.54*relief-.092*pores;
         detail.a += .24*relief-.094*pores-.18*fold;
         detail.b += 1.12*relief+.071*pores;
         hand *= 1.-.14*fold-joint*vec3(.0,.109,.106);
         palmSkin(hand,detail,palm);
+        ${crew ? "elbowSkin(hand,detail);" : ""}
         float shadow = 1.-(.29-.19*palm)*smoothstep(.26,1.04,joint);
         // 机の上の静止座標だけで判定すると、挙手中も小指側に接触影が残る。
         float contact = (1.-step(110.,uEyeHeight))*(1.-smoothstep(.741,.778,p.y));
@@ -1530,7 +1540,7 @@ export function personMaterial(
       }),
       skinLight
     );
-    return palmMaterial(material);
+    return palmMaterial(material, crew);
   }
   const head = face || hair;
   if (!head) return null;
