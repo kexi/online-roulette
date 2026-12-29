@@ -357,9 +357,14 @@ const faceColor = /* glsl */ `
   albedo *= 1.-sub*underChin*jawContact*vec3(.29,.385,.455);
   float age = .23+.77*uClose.w;
   float arc = p.y+102.+.005*p.x*p.x+1.28*sin(.067*p.x+.012*p.z)+.47*detail.g;
-  float folds = exp(-pow(abs(arc)/.82,2.))+ .67*exp(-pow(abs(arc+8.2)/.7,2.));
-  folds *= neck*age*smoothstep(-58.,-16.,p.z);
-  albedo *= 1.-.115*folds;
+  // 首を一周する輪にならないよう、顎下と耳の裏で溝を途切れさせる。
+  float slack = smoothstep(.27,.63,detail.r+.42*(detail.b-.5));
+  float foldSpan = neck*age*smoothstep(-49.,-7.,p.z);
+  float secondArc = arc+8.2+.041*p.x+slack;
+  float folds = foldSpan*((.28+.78*slack)*exp(-pow(abs(arc+.44*(detail.b-.49))/.76,2.))
+    + (1.-.95*slack)*exp(-pow(abs(secondArc)/.68,2.)));
+  float skinRoll = foldSpan*exp(-pow(abs(arc-1.46)/1.35,2.));
+  albedo *= 1.-.15*folds+.034*skinRoll;
   vec3 nostril = mix(vec3(.009,.002,.002),vec3(.026,.007,.005),sub);
   albedo = mix(albedo,nostril,smoothstep(.03+.27*sub+.20*alaSkin,.91+.17*sub,cavity));
   diffuseColor.rgb = mix(albedo, vec3(0.06,0.012,0.008), inside * 0.94);
@@ -371,7 +376,10 @@ const faceColor = /* glsl */ `
   // 写真の肌理が届かないこめかみと首は、頬と同じ空間の毛穴へ連続させる。
   float portrait = smoothstep(.15,.95,front);
   float skinTexture = mix(.82,.21,portrait)*mix(.86,1.,mainAnchor);
-  float surfaceMask = mix(mix(skinTexture,1.,sub),.56,ear)*(1.-inside)*(1.-cavity);
+  float neckGrain = (1.-.50*sub)*neck;
+  float pinna = ear*(1.-earCanal);
+  float skinWeight = mix(skinTexture,1.,sub)+.34*neckGrain;
+  float surfaceMask = mix(skinWeight,.98,ear)*(1.-inside)*(1.-cavity);
   // Gの深い毛穴だけでは平らな部分が広く残る。肌理を別の周期で重ねて艶を散らす。
   // 短い周期をそのまま頬へ投影すると斜めの格子が浮く。深い層の
   // 低周波の変位で浅い層を曲げ、毛穴と皮溝で異なる向きを使う。
@@ -380,7 +388,8 @@ const faceColor = /* glsl */ `
   vec3 ridgeDir = mat3(.36,.48,-.8, -.8,.60,0., .48,.64,.60)*vDetailPos;
   vec3 lobule = texture(uDetail, ridgeDir*2.84+3.24*warp.yzx).rgb;
   vec3 skinGrain = texture(uDetail, basal.yzx*6.18+6.12*lobule.rrb).rgb;
-  float skinDetail = poreVisibility*surfaceMask*(1.-lip);
+  float density = 1.+(neckGrain+.56*pinna)*clamp(4.1*(dermis.b-.49),-.48,.61);
+  float skinDetail = poreVisibility*surfaceMask*(1.-lip)*density;
   // 映像の頬は口紅ほど彩度が高くない。鼻翼下と閉眼時の影を保ったまま、
   // 肌の青い散乱光と唇の反射色を分ける。
   float exterior = sub*(1.-cavity)*(1.-inside)*(1.-ear);
@@ -399,11 +408,15 @@ const faceColor = /* glsl */ `
   diffuseColor.rgb *= vec3(1.) + surfaceMask*vec3(.20,1.04,1.26)*flushVariation
     + capillary*vec3(.026,-.014,-.015) + skinDetail*((skinGrain.r-.498)+.97*(lobule.r-.499))*vec3(.55,.87,.95)
     + .42*relief - .136*pore;
+  // 耳輪は薄く、耳珠と耳たぶは厚い。耳全体を赤くすると耳穴まで明るくなる。
+  float helix = pinna*smoothstep(74.,84.,abs(p.x))*(1.-smoothstep(33.,51.,-p.y));
+  diffuseColor.rgb *= 1.+helix*vec3(.068,-.056,-.088)
+    +(pinna+.66*neckGrain)*(dermis.r-.49)*vec3(.41,-.21,-.29);
   // 頬骨の上だけ反射が広がる。小鼻や瞼まで同じ強さで光らせない。
   vec2 cheekbone = (vec2(abs(p.x),p.y)-vec2(39.,-22.))/vec2(19.,14.);
   float blush = skinFront*(1.-lip)*exp(-dot(cheekbone,cheekbone))*smoothstep(8.,17.,-p.y);
   float warmth = clamp(5.*(dermis.r-.5)+2.*(dermis.b-.49),-.65,.65);
-  diffuseColor.rgb *= 1.+blush*(vec3(.010,-.017,-.011)+warmth*vec3(.028,-.051,-.042));
+  diffuseColor.rgb *= 1.+blush*(vec3(.02,-.023,-.015)+warmth*vec3(.043,-.062,-.052));
   ${lipSurface}
   float bow = skinFront*(1.-smoothstep(8.,22.,abs(p.x)))*(1.-smoothstep(1.,7.,abs(p.y+54.)));
   diffuseColor.rgb += bow * .082 * neckPixel;
@@ -430,6 +443,9 @@ const faceColor = /* glsl */ `
   float lowerLid = exp(-pow(abs(lidEdge+.78)/1.14,2.))*eyeSkin*(1.-smoothstep(-.35,.4,lidEdge));
   float tearFold = exp(-pow(abs(lidEdge+4.6-1.1*t*t)/1.85,2.))*eyeSkin;
   diffuseColor.rgb *= 1.-lowerLid*vec3(.21,.33,.31)-tearFold*vec3(.078,.132,.12);
+  float filmMoisture = exterior*(.73+.83*warmth)*(1.-lip)*(1.-neck);
+  localSheen += filmMoisture*(.102*cheek+.086*chinPad);
+  localSheen += .088*helix+.046*skinRoll-.058*folds;
   localSheen += lowerLid*.094;
   localSheen += bridgeSkin*(.025*crest-.076*flank-.047*apex);
   float ductRim = eyeSkin*exp(-pow(abs(t+.94)/.206,2.)-pow(abs(lidEdge-.88)/1.18,2.));
@@ -455,8 +471,8 @@ const faceColor = /* glsl */ `
   diffuseColor.rgb *= 1.-.4*lashes-.31*fringeLash;
   // 個人の写真にある細かい溝だけを高さ・粗さに伝える。頬の大きい陰影は除く。
   float fine = clamp(dot(photo-low,vec3(.3,.6,.1)),-.08,.08)*front;
-  detail.a = detail.a * (1.-lip*.68) + fine*1.35*(1.-ink) + grain.g*contour-.09*folds;
-  detail.a += .131*lipLine-.09*pore+1.27*relief+.035*browHair+.038*lashes;
+  detail.a = detail.a * (1.-lip*.68) + fine*1.35*(1.-ink) + grain.g*contour-.16*folds+.07*skinRoll;
+  detail.a += .131*lipLine-.09*pore+(1.27+.59*neckGrain+.55*pinna)*relief+.035*browHair+.038*lashes;
 `;
 
 const hairColor = /* glsl */ `
