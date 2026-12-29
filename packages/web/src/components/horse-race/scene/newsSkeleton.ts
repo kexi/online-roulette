@@ -845,7 +845,13 @@ export class NewsSkeleton {
         const pivot = role === "AD" ? 0.5 : 22 / 36;
         const foot = t > 0.8;
         if (foot) {
-          set(knee, ankle, smoothstep(t, 0.82, 1));
+          // パンプスでは裸足のUVとくるぶしの高さがずれる。脚全体の支点を動かすと
+          // 着席時の膝までずれるため、ヒールの分だけ足の回転をすねの下端へ引き継ぐ。
+          const pumpLeg = role === "AnchorF" && !shoe;
+          const rise = point.y - side.leg.end.y;
+          const heel = 0.046;
+          const blend = (heel / Math.max(heel, rise)) * (1 - smoothstep(rise, heel, 0.17));
+          set(knee, ankle, pumpLeg ? blend : smoothstep(t, 0.82, 1));
           continue;
         }
         const weight = smoothstep(t, pivot - 0.12, pivot + 0.12);
