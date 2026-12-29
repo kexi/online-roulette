@@ -141,6 +141,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const nx = (0.71 * s) / norm,
       nz = c / norm;
     const free = smoothstep(station, 0.015, 0.067);
+    const room = smoothstep(station, -0.023, 0.022) - free;
     const unpinned = smoothstep(station, 0.02, 0.168);
     const wind = smoothstep(station, -0.012, 0.136);
     const u = clamp(station / length, 0, 1);
@@ -169,6 +170,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
       nx,
       nz,
       free,
+      room,
       rounded,
       unpinned,
       wind,
@@ -179,7 +181,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
   const p = new Vector3(),
     q = new Vector3(),
     delta = new Vector3();
-  const outside = (point: Vector3, nx: number, nz: number) => {
+  const outside = (point: Vector3, nx: number, nz: number, stride: number) => {
     let limit = -Infinity;
     for (const { leg, knee, calf } of legsAt) {
       const above = point.y - knee.y;
@@ -190,7 +192,18 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
       const x = leg.start.x - hip.x + knee.x * fraction + calf.x * shin;
       const z = leg.start.z - hip.z + knee.z * fraction + calf.z * shin * (1 - 0.72 * release);
       const pad = 0.074 + 0.012 * smoothstep(above, 0.035, 0.2) - 0.009 * smoothstep(shin, 0.06, 0.18);
-      limit = Math.max(limit, nx * x + nz * z + pad);
+      // 脚を前や横へ振ると水平断面は楕円になる。布に向かう軸成分だけ
+      // 半径を広げ、膝で脛と腿を急に切り替えてできる稜線を避ける。
+      let margin = 0;
+      if (stride) {
+        const slope = Math.max(0, nx * knee.x + nz * knee.z) / Math.max(-knee.y, 0.16);
+        const shinSlope = Math.max(0, nx * calf.x + nz * calf.z) / Math.max(-calf.y, 0.38);
+        const tilt = lerp(shinSlope, slope, smoothstep(above, -0.103, 0.089));
+        const wide = stride * smoothstep(tilt, 0.29, 0.64);
+        const gain = lerp(0.66, 1, smoothstep(above, 0.048, 0.123));
+        margin = wide * pad * gain * (Math.sqrt(1 + tilt * tilt) - 1);
+      }
+      limit = Math.max(limit, nx * x + nz * z + pad + margin);
     }
     const gap = limit - nx * point.x - nz * point.z;
     return 0.5 * (gap + Math.sqrt(gap * gap + 0.012 ** 2));
@@ -234,6 +247,14 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const sin = Math.sin(angle),
       cos = Math.cos(angle);
     const pressure = seated ? mesh.geometry.getAttribute("handPressure")?.array : undefined;
+    // 左右を揃えて腰を落とすときは座位の型紙に任せる。
+    const incline = (k: Vector3) => Math.hypot(k.x, k.z) / Math.max(-k.y, 0.16);
+    const lateral = smoothstep(Math.max(Math.abs(left.knee.x), Math.abs(right.knee.x)), 0.026, 0.053);
+    const step = smoothstep(angle, 0.35, 0.445) * smoothstep(Math.abs(left.knee.y - right.knee.y), 0.002, 0.016);
+    const stride =
+      Math.max(lateral, step) *
+      smoothstep(Math.max(incline(left.knee), incline(right.knee)), 0.38, 0.62) *
+      (1 - smoothstep(angle, 0.72, 1.02));
     const rising = smoothstep(angle, 0.32, 0.47) * (1 - smoothstep(angle, 1.075, 1.243));
     for (const piece of pattern) {
       const { i, front, s, c, station, flare, panel, thigh, nx, nz, unpinned, u, below } = piece;
@@ -264,9 +285,9 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
       p.addScaledVector(delta, piece.wind * (1 - 0.84 * seated));
       // Support planes of the two swept leg capsules. Project after adding
       // wind so even a fast direction reversal cannot pull the hem through a knee.
-      const moving = piece.free * (1 - seated);
+      const moving = (piece.free + stride * piece.room) * (1 - seated);
       if (moving) {
-        const push = outside(p, nx, nz) * moving;
+        const push = outside(p, nx, nz, stride) * moving;
         p.x += push * nx;
         p.z += push * nz;
       }
@@ -289,7 +310,8 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
       supportSeat?.(p);
       position.setXYZ(i, p.x, p.y, p.z);
     }
-    turnHem(seated);
+    // 大股で脇が引っ張られるときも折り返しを裏に保つ。
+    turnHem(Math.max(seated, stride));
     position.needsUpdate = true;
   };
 }

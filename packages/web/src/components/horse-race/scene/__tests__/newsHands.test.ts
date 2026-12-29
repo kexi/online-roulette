@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import {
+  Box3,
   Camera,
   Material,
   Mesh,
@@ -13,6 +15,8 @@ import {
 } from "three";
 import { Octree } from "three/examples/jsm/math/Octree.js";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { sampleFrame, type Choreography } from "../newsDance";
+import { studioAir } from "../newsWind";
 import { handCloth } from "../newsHandCloth";
 import { scriptPads } from "../newsDeskShading";
 import { sampleActors } from "../../../../../tools/newsSampleActors";
@@ -431,6 +435,71 @@ it("膝上の指の接触は両手ごとに変化し、離した後や机の前�
   expect(peaks()).toEqual([0, 0]);
 });
 
+const dance: Choreography = JSON.parse(
+  readFileSync(new URL("../../../../../public/models/news/dance.json", import.meta.url), "utf8")
+);
+
+function deformed(mesh: SkinnedMesh) {
+  return Array.from({ length: mesh.geometry.attributes.position.count }, (_, i) =>
+    mesh.getVertexPosition(i, new Vector3()).applyMatrix4(mesh.matrixWorld)
+  );
+}
+
+function clothSurface(skirt: SkinnedMesh) {
+  const upper = new Octree();
+  const points = deformed(skirt);
+  const indices = skirt.geometry.index!.array;
+  for (let k = 0; k < indices.length; k += 3) {
+    upper.addTriangle(new Triangle(points[indices[k]], points[indices[k + 1]], points[indices[k + 2]]));
+  }
+  upper.build();
+  return upper;
+}
+
+it("ダンスで膝を上げるときも脚を開くときも、太腿とすねがスカートの表地と折り返しを突き抜けない", () => {
+  const actor = cast.actors[1];
+  const layer = actor.group.getObjectByName("BaseLayer") as SkinnedMesh;
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const ray = new Ray(),
+    hit = new Vector3(),
+    box = new Box3();
+  const candidates: Triangle[] = [];
+  const pierced = (p: Vector3, q: Vector3, face: Triangle) => {
+    ray.origin.copy(p);
+    const length = ray.direction.subVectors(q, p).length();
+    ray.direction.normalize();
+    const crossing = ray.intersectTriangle(face.a, face.b, face.c, false, hit);
+    return crossing && hit.distanceTo(p) < length;
+  };
+  const crosses = ({ a, b, c }: Triangle, target: Triangle) =>
+    pierced(a, b, target) || pierced(b, c, target) || pierced(c, a, target);
+  const faces = layer.geometry.index!.array;
+  const { uv1 } = layer.geometry.attributes;
+  const failed: number[] = [];
+  for (const frame of [13, 27, 44, 85, 553]) {
+    for (let i = frame - 3; i <= frame; i++) actor.update(1 / dance.fps, sampleFrame(dance, i).actors[1], studioAir);
+    actor.group.updateMatrixWorld(true);
+    const cloth = clothSurface(skirt);
+    const points = deformed(layer);
+    for (let k = 0; k < faces.length; k += 3) {
+      const leg = Math.abs(uv1.getX(faces[k])) === 2;
+      if (!leg) continue;
+      const a = points[faces[k]],
+        b = points[faces[k + 1]],
+        c = points[faces[k + 2]];
+      candidates.length = 0;
+      cloth.getBoxTriangles(box.setFromPoints([a, b, c]), candidates);
+      const skin = new Triangle(a, b, c);
+      const exposed = candidates.some(f => crosses(skin, f) || crosses(f, skin));
+      if (exposed) {
+        failed.push(frame);
+        break;
+      }
+    }
+  }
+  expect(failed).toEqual([]);
+});
+
 it("強風下でも、スカートは膝の上の指腹を抜けず、手の重さで留まる", () => {
   const actor = cast.actors[1];
   const pose = sampleAction("sit", 2.74);
@@ -439,15 +508,7 @@ it("強風下でも、スカートは膝の上の指腹を抜けず、手の重�
   const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
   const skin = actor.group.getObjectByName("Skin") as SkinnedMesh;
   const { uv1 } = skin.geometry.attributes;
-  const upper = new Octree();
-  const points = Array.from({ length: skirt.geometry.attributes.position.count }, (_, i) =>
-    skirt.getVertexPosition(i, new Vector3()).applyMatrix4(skirt.matrixWorld)
-  );
-  const indices = skirt.geometry.index!.array;
-  for (let k = 0; k < indices.length; k += 3) {
-    upper.addTriangle(new Triangle(points[indices[k]], points[indices[k + 1]], points[indices[k + 2]]));
-  }
-  upper.build();
+  const upper = clothSurface(skirt);
   const ray = new Ray(new Vector3(), new Vector3(0, -1, 0));
   const gaps = [Infinity, Infinity],
     p = new Vector3();
@@ -531,9 +592,12 @@ it("着座時は布と臀部が座面の丸みに沿い、立ち直ると脚の�
   }
 });
 
-it("着席しても裾の折り返しは表側へ出ず、前と両脇に厚みがある", () => {
+it.each([
+  { posture: "着席中", pose: sampleAction("sit", 2.74) },
+  { posture: "開脚中", pose: sampleFrame(dance, 553).actors[1] },
+])("裾の折り返しが表側へ出ず、前と両脇に厚みがある（$posture）", ({ pose }) => {
   const actor = cast.actors[1];
-  skinAt(actor, sampleAction("sit", 2.74));
+  skinAt(actor, pose);
   const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
   const { uv, _cloth: seam } = skirt.geometry.attributes;
   const columns = new Map<number, number[]>();
