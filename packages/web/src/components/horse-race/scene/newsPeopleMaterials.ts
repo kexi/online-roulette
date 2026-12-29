@@ -871,7 +871,23 @@ const ribBinding = /* glsl */ `
     }
 `;
 
-const fabricLight = (shirt: boolean, silk: boolean, polo: boolean) => /* glsl */ `
+// 半袖の二本針縫い。縫い目が画素より細くなったら糸の陰だけを残す。
+const knitHem = /* glsl */ `
+    float edgeMm = 313. * (1.-vUv.y);
+    float alongHem = vUv.x * 112.;
+    float fineThread = 1.-smoothstep(.21,.62,fwidth(alongHem));
+    float thread = cos(6.2831853*alongHem)*fineThread;
+    float spanMm = max(.01,.48*fwidth(edgeMm));
+    float seamDistance = abs(abs(edgeMm-13.)-1.75);
+    float seamWidth = length(vec2(spanMm,.52));
+    float stitches = .52/seamWidth * exp(-pow(seamDistance/seamWidth,2.));
+    float edge = 1.-smoothstep(.25,1.2+spanMm,edgeMm);
+    float hem = 1.-smoothstep(14.,17.,edgeMm);
+    diffuseColor.rgb *= 1.+.05*hem-.19*edge-(.22-.16*thread)*stitches;
+    detail.a += .017*hem-.14*edge-(.12-.065*thread)*stitches;
+`;
+
+const fabricLight = (shirt: boolean, silk: boolean, polo: boolean, shortSleeve: boolean) => /* glsl */ `
   vec3 p = vDetailPos * 0.037;
   float y = uPattern.y - p.y;
   float x = abs(p.x);
@@ -886,6 +902,7 @@ const fabricLight = (shirt: boolean, silk: boolean, polo: boolean) => /* glsl */
     diffuseColor.rgb += vec3(.006,.0065,.0066)*(1.+.26*roll);
     detail.a += .33*(jersey.g-.5);
     ${polo ? ribBinding : ""}
+    ${shortSleeve ? knitHem : ""}
   } else if (uPattern.x < 2.5) {
     ${
       shirt
@@ -939,6 +956,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
   const fittedJacket = name === "SleeveM" || name === "SuitM";
   const shirt = name === "Shirt";
   const polo = name === "StaffShirt";
+  const shortSleeve = name === "StaffSleeve";
   const tint = merino ? new THREE.Color("#424454") : cotton && !female ? new THREE.Color("#fbf9ff") : color;
   const material = new THREE.MeshPhysicalMaterial({
     color: tint,
@@ -950,6 +968,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
     specularIntensity: silk ? 0.67 : cotton ? 0.32 : 0.22,
     side: THREE.DoubleSide,
   });
+  if (shortSleeve) material.defines = { ...material.defines, USE_UV: "" };
   // 暗いニットの面を一律に明るくすると袖下の陰影が消える。毛羽の反射は斜面に残す。
   if (crew || skirt) {
     material.sheen = crew ? 0.48 : 0.37;
@@ -976,7 +995,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
       : "uniform vec3 uPattern;" + (shirt || silk || polo ? "varying vec4 vCut;" : ""),
     // 主照明の影に加えて、掌と生地の間にはスタジオからの間接光が入らない。
     lighting: skirt ? "outgoingLight *= 1.-vec3(.235,.28,.31)*vHandPressure;" : undefined,
-    color: suit ? suiting(merino) : fabricLight(shirt, silk, polo),
+    color: suit ? suiting(merino) : fabricLight(shirt, silk, polo, shortSleeve),
     roughness: suit
       ? `roughnessFactor=vCut.z<-.5 ? ${merino ? "localRoughness" : ".33"} : clamp(.78+1.28*(localRoughness-.86)+.12*(detail.g-.5),.41,.99);`
       : crew

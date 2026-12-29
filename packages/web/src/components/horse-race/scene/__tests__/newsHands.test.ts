@@ -467,6 +467,51 @@ it("ADがカンペを下げても両手首が反り返らない", () => {
   }
 });
 
+it("ADが強風の中で腕を上げても、半袖の折り返しが肌と表地の間に残る", () => {
+  const actor = cast.actors[2];
+  const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
+  const skin = actor.group.getObjectByName("Skin") as SkinnedMesh;
+  const { uv, restPosition, _cloth: cut } = sleeve.geometry.attributes;
+  const point = (i: number) => sleeve.getVertexPosition(i, new Vector3()).applyMatrix4(sleeve.matrixWorld);
+  for (const action of ["stand", "raise", "tpose"] as const) {
+    const pose = { ...sampleAction(action, 1.4, true), holdCard: action === "raise" };
+    actor.update(1 / 30, pose, { speed: 12, direction: 90, gusts: true });
+    actor.group.updateMatrixWorld(true);
+    const section = armSection(skin);
+    for (const side of ["L", "R"]) {
+      const { shoulder, upper } = armPose(skin, side);
+      const sign = side === "L" ? 1 : -1;
+      const outside = new Map<number, Vector3>();
+      const inside = new Map<number, Vector3>();
+      for (let i = 0; i < uv.count; ++i) {
+        const rim = uv.getY(i) === 1 && sign * restPosition.getX(i) > 0;
+        if (!rim) continue;
+        const layer = cut.getW(i) < 0 ? inside : outside;
+        layer.set(cut.getX(i), point(i));
+      }
+      expect(inside.size).toBeGreaterThan(0);
+      expect(inside.size).toBe(outside.size);
+      for (const [id, inner] of inside) {
+        const outer = outside.get(id)!;
+        const thickness = outer.distanceTo(inner);
+        expect(thickness).toBeGreaterThan(0.0006);
+        expect(thickness).toBeLessThan(0.0009);
+        const delta = inner.clone().sub(shoulder);
+        const distance = delta.dot(upper);
+        const radial = delta.projectOnPlane(upper);
+        const radius = radial.length();
+        const direction = radial.normalize();
+        expect(outer.sub(inner).dot(direction)).toBeGreaterThan(0.0006);
+        const clearance = radius - section(shoulder, upper, direction)(1000 * distance);
+        expect(clearance, action + side).toBeGreaterThan(0.0005);
+        expect(clearance, action + side).toBeLessThan(0.018);
+        const supportsCloth = direction.y > 0.85;
+        if (supportsCloth) expect(clearance).toBeLessThan(0.006);
+      }
+    }
+  }
+});
+
 it("ADの小指球から前腕へ続く輪郭に深いV字のくぼみがない", () => {
   const actor = cast.actors[2];
   const skin = skinAt(actor, sampleAction("program", 1.32, true));

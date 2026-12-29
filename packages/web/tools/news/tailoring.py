@@ -516,7 +516,7 @@ def sleeves(body, jacket, shirt_mesh):
 
         cut = slit(np.concatenate([weave, weave[[-1, -2]]]))
         cut[:, -1, 0] = 0.29
-        if suit:
+        if suit or crew:
             # Carry the warp around the turned edge. The negative allowance
             # separates the two sides even when their follow weights match.
             turn = edge + length[-1] - length[[-1, -2], None]

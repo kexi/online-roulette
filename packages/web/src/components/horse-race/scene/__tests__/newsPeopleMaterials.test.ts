@@ -63,6 +63,8 @@ it("matches the sheen across the black tee's sleeves without borrowing the skirt
   expect(torso.vertexShader).toContain("vCut = _cloth");
   expect(torso.fragmentShader).toContain("atan(vCut.x,");
   expect(arm.fragmentShader).not.toContain("vCut");
+  expect(arm.fragmentShader).toContain("float stitches =");
+  expect(torso.fragmentShader).not.toContain("float stitches =");
   const skirt = compile("AnchorF", "Skirt");
   const body = torso.material as THREE.MeshPhysicalMaterial;
   const sleeve = arm.material as THREE.MeshPhysicalMaterial;
