@@ -16,6 +16,7 @@ function studioTargets(pixelRatio: number) {
   const studio: NewsStudio = Object.assign(Object.create(NewsStudio.prototype), {
     renderer,
     frameInterval: vi.fn(),
+    anchors: {},
     composer,
     reflection,
     camera: new THREE.PerspectiveCamera(),

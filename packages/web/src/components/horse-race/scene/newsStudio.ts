@@ -557,6 +557,12 @@ export class NewsStudio {
       this.frameInterval(0);
       this.clearDance();
       this.ending = undefined;
+      // ダンスの立ち位置から次の放送の席への移動を、1コマ分の速度として
+      // 裾や髪に伝えない。画角外の出演者は再登場時の showPerformer に任せる。
+      for (const actor of this.performers) {
+        const visible = actor?.group.visible;
+        if (visible) actor.resume();
+      }
     }
     this.sizeTargets();
   }

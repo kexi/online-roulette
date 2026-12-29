@@ -206,3 +206,24 @@ it("自由カメラと横に広いカットは隣の席も動かしたままに�
   studio.update(0.2);
   expect(crew!.update).toHaveBeenCalledOnce();
 });
+
+it.each(["comment", "closing"] as const)("%s の途中で止めても次の放送で前回の慣性を引き継がない", id => {
+  const { studio, anchors, crew } = program();
+  const dancing = id === "closing";
+  const cut: NewsSegment = dancing ? closing : { ...closing, id, shot: "twoShot", speaker: "main" };
+  studio.setSegment(cut, 5, dancing ? score : undefined);
+  studio.update(dancing ? 5 + walkOnSeconds + 427 / score.fps : 1.96);
+  const cast = [anchors.main, anchors.sub, crew!];
+  for (const actor of cast) {
+    actor.update.mockClear();
+    actor.resume.mockClear();
+  }
+  studio.setOnAir(false);
+  studio.setOnAir(true);
+  studio.setSegment({ ...closing, id: "opening", shot: "opening", speaker: null }, 3);
+  studio.update(0);
+  for (const actor of cast) {
+    expect(actor.resume).toHaveBeenCalledOnce();
+    expect(actor.resume).toHaveBeenCalledBefore(actor.update);
+  }
+});
