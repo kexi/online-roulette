@@ -120,6 +120,9 @@ class Lift {
   reach = 0;
   tucked = 0;
   slide = 0;
+  rise = 0;
+  advance = 0;
+  fall = 0;
   readonly gravity = new Vector3();
   readonly pull = new Vector3();
   private readonly world = new Quaternion();
@@ -137,6 +140,22 @@ class Lift {
     if (skin) this.measure = wristContact(skin, arm, blouse || shirt ? this.facing : undefined, shirt);
     this.end = arm.start.clone().add(arm.hinge.position).add(arm.tip.position);
     this.axis = arm.tip.position.clone().normalize();
+  }
+  // 肘が下を向いたままでも鎖骨は動く。上げた量をそのまま伝えると
+  // 袖山だけが尖るので、落ちる側は重力で下がり、上がる側は布に逃がす。
+  followClavicle() {
+    const { first, hinge } = this.arm;
+    const rotation = first.parent!.quaternion;
+    const shift = this.pull.copy(first.position).applyQuaternion(rotation).sub(first.position);
+    const loose = (1 - this.extended) * (1 - this.loaded);
+    this.rise = loose * shift.y * (0.68 - 0.29 * smoothstep(shift.y, -0.015, 0.016));
+    this.advance = loose * 0.45 * shift.z;
+    const direction = this.pull
+      .copy(hinge.position)
+      .normalize()
+      .applyQuaternion(first.quaternion)
+      .applyQuaternion(rotation);
+    this.fall = loose * this.tucked * (0.17 + 0.83 * smoothstep(-direction.y, 0.75, 0.97));
   }
   cuffRadius(radial: Vector3) {
     let contact = 0.0218;
@@ -191,8 +210,12 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
       const tucked = lift.tucked * smoothstep(-top, -0.08, 0.78);
       const span = seam.distanceTo(upper);
       across.set(
-        side * (0.025 + high * 0.049 - 0.017 * lift.reach - 0.044 * tucked + 0.012 * slack),
-        0.015 * high + under * (0.015 * extended - 0.009) + lift.reach * 0.012 - 0.008 * tucked - 0.014 * slack,
+        side * (0.025 + high * (0.049 - 0.006 * lift.fall) - 0.017 * lift.reach - 0.044 * tucked + 0.012 * slack),
+        (0.015 - 0.008 * lift.fall) * high +
+          under * (0.015 * extended - 0.009) +
+          lift.reach * 0.012 -
+          0.008 * tucked -
+          0.014 * slack,
         front * 0.02 * (1 - 0.66 * tucked) * (1 - 0.91 * extended) + 0.006 * tucked + 0.018 * slack
       );
       across.clampLength(0, 0.56 * span);
@@ -208,6 +231,7 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
       slope.lerp(delta.subVectors(upper, seam).multiplyScalar(0.33), taut);
       across.lerp(delta, tuckedEdge * 0.68 + lift.reach * under * 0.41);
       const pleated = extended * smoothstep(top, -0.18, 0.55);
+      const drop = lift.fall * high;
       for (let i = 1; i < 14; i++) {
         const id = ids[i],
           t = i / 14,
@@ -228,10 +252,12 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
         }
         // 腕と体側が近づくと縫い代が潰れる。脇底を水平に渡さず、
         // 短くなった分を袖の内側へ折り込んで三角形の反転を抑える。
-        const inset = 0.006 * tucked * Math.sin(Math.PI * t);
-        panel.x += side * 0.5 * inset;
-        panel.y += inset;
-        panel.z += inset;
+        const arc = Math.sin(Math.PI * t);
+        const inset = 0.006 * tucked * arc;
+        const fall = drop * arc;
+        panel.x += side * (0.5 * inset + 0.0039 * fall);
+        panel.y += inset - 0.0075 * fall;
+        panel.z += inset + 0.0058 * fall;
         position.setXYZ(id, panel.x, panel.y, panel.z);
       }
       // 脇の伸びを隣の列に分配する。袖ぐり側と上腕側の境界は固定する。
@@ -987,6 +1013,7 @@ export class SleeveFit {
         rear: number;
         dart: number;
         yoke: number;
+        clavicle: number;
         front: number;
       }[] = [];
       const point = new Vector3();
@@ -1043,6 +1070,7 @@ export class SleeveFit {
               spread: 0.21 * Math.tanh(z * 26) * Math.abs(inset) - 0.002 * ease,
               rear: 0.011 * rear,
               dart: Math.sign(dz) * tension * (0.0045 * pleat(line) - 0.002 * pleat(line + 2.8)),
+              clavicle: smoothstep(Math.abs(x), 0.06, 0.134) * smoothstep(dy, -0.105, 0.018),
               yoke: 0.017 * smoothstep(Math.abs(x), 0.059, 0.141) * smoothstep(dy, -0.081, 0.021),
               front:
                 smoothstep(dz, -0.016, 0.036) *
@@ -1160,7 +1188,8 @@ export class SleeveFit {
           position.setXYZ(i, x, y, z);
         }
         position.needsUpdate = true;
-        for (const { i, lift, dx, dy, inset, gusset, spread, rear, dart, yoke, front } of gussets) {
+        if (joined) for (const arm of this.arms) arm.followClavicle();
+        for (const { i, lift, dx, dy, inset, gusset, spread, rear, dart, yoke, clavicle, front } of gussets) {
           const tuck = inset * lift.tucked;
           const ease = rear * (1 - lift.extended);
           const slack = front * lift.loaded * (1 - lift.reach);
@@ -1176,9 +1205,15 @@ export class SleeveFit {
               0.006 * pull +
               0.29 * Math.abs(tuck) -
               0.57 * ease +
-              yoke * lift.loaded -
+              yoke * lift.loaded +
+              clavicle * lift.rise -
               0.006 * slack,
-            position.getZ(i) + spread * lift.tucked - ease + dart * (0.4 + 0.6 * lift.raised) + 0.009 * slack
+            position.getZ(i) +
+              clavicle * lift.advance +
+              spread * lift.tucked -
+              ease +
+              dart * (0.4 + 0.6 * lift.raised) +
+              0.009 * slack
           );
         }
         for (const head of heads) head.shape();

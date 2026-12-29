@@ -1459,6 +1459,41 @@ it("藤沢が腕を水平に張ると袖山の端が薄い弧を描いて地布�
   actor.dispose();
 });
 
+it("藤沢が片肩をすくめると袖山が鎖骨を追い、落ちた肩との間で布にゆとりが残る", async () => {
+  const actor = await buildActor("sub");
+  const blouse = mesh(actor.group, "StudioBlouse") as THREE.SkinnedMesh;
+  const { uv, _cloth: cut } = blouse.geometry.attributes;
+  const torso = blouse.skeleton.getBoneByName("Torso")!;
+  const pose = sampleFrame(dance, 427).actors[1];
+  const movement = pose.dance!;
+  const point = new THREE.Vector3();
+  for (const side of [-1, 1]) {
+    const joint = blouse.skeleton.getBoneByName(side > 0 ? "ShoulderL" : "ShoulderR")!;
+    // 体幹ごとの回転を除き、腕の目標を同じにして鎖骨の傾きを反転する。
+    const measure = (tilt: number) => {
+      actor.update(0, { ...pose, dance: { ...movement, shoulders: movement.sway + side * tilt } });
+      actor.group.updateMatrixWorld(true);
+      const local = torso.matrixWorld.clone().invert().multiply(blouse.matrixWorld);
+      const heights: number[] = [];
+      for (let i = 0; i < cut.count; ++i) {
+        const row = Math.round(uv.getY(i) * 56);
+        const crown = cut.getY(i) === side && cut.getW(i) < -0.91 && row >= 3 && row <= 7;
+        if (!crown) continue;
+        heights.push(blouse.getVertexPosition(i, point).applyMatrix4(local).y);
+      }
+      const shoulder = torso.worldToLocal(joint.getWorldPosition(point)).y;
+      const sleeve = heights.reduce((sum, y) => sum + y, 0) / heights.length;
+      return { shoulder, sleeve };
+    };
+    const low = measure(-0.225),
+      high = measure(0.225);
+    const travel = (high.sleeve - low.sleeve) / (high.shoulder - low.shoulder);
+    expect(travel).toBeGreaterThan(0.37);
+    expect(travel).toBeLessThan(0.72);
+  }
+  actor.dispose();
+});
+
 it("藤沢のTポーズでは袖口を手首に合わせ、後ろ中心の裾だけを開ける", async () => {
   const actor = await buildActor("sub");
   const { group } = actor;
