@@ -504,6 +504,27 @@ def refine_presenter(vertices, blink):
         0.001 * exterior * (-2.76 * root - 1.21 * sidewall + 0.78 * dorsum + 0.49 * crest + 0.20 * transition)
     )
 
+    # Across the two frontal passes, the outer cheek on camera left
+    # rests lower than the other cheek. The cheek facing the camera in
+    # profile has to keep its volume: move only the contour by the ear.
+    side = ease((np.abs(x) - 29) / 23) * ease((z - 7) / 22)
+    mass = bell(h, 29, 51) * bell(np.abs(x), 58, 22)
+    border = bell(h, 79, 17) * bell(np.abs(x), 37, 19) * bell(z, 57, 36)
+    side_view = 1 - ease((z - 40) / 22)
+    vertices[:, 0] += 0.001 * side_view * (2.41 - 1.60 * np.sign(x)) * (side * mass + border)
+    vertices[:, 1] += 0.001 * (1.54 * side * mass + 0.60 * border)
+
+    # In both oblique views the soft tissue recedes too quickly under
+    # the lower lip. Preserve the angle at the front of the chin.
+    curve = bell(h, 91, 10) * bell(np.abs(x), 18, 17) * ease((z - 47) / 28)
+    vertices[:, 2] += 0.00236 * curve
+    lateral = ease((-x - 24) / 18) * bell(h, 38, 32) * bell(z, 72, 18)
+    vertices[:, 0] -= 0.0037 * lateral
+    vertices[:, 1] += 0.00096 * lateral
+    lower_edge = bell(h, 86, 20) * bell(x, 37, 18) * ease((z - 27) / 30)
+    vertices[:, 0] -= 0.00176 * lower_edge
+    vertices[:, 1] -= 0.00120 * lower_edge
+
 
 def smooth_bridge(vertices, skin):
     """Soften the shallow ridge between the medial canthi along the nasal bridge."""
