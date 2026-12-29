@@ -297,6 +297,29 @@ class Side {
     );
     toHand.setLength(lower);
     arm.goal.add(arm.pole).add(toHand);
+    const presenter = this.desk !== undefined;
+    if (presenter) {
+      // 画面上の手首の位置を保ち、袖を押し潰す時だけ肘の向きを外へ振る。
+      const flank = this.humerus.copy(lateral).applyQuaternion(rotation);
+      const elbow = arm.goal.dot(flank) - toHand.dot(flank) - chest.dot(flank);
+      const elbowDepth = arm.goal.z - toHand.z - chest.z;
+      const transverse = this.humerus.copy(lateral).applyQuaternion(pelvis.quaternion);
+      const hipLine = arm.goal.dot(transverse) - toHand.dot(transverse) - pelvis.position.dot(transverse);
+      const width = 0.235;
+      const gap = width - side * (0.55 * hipLine + 0.45 * elbow);
+      const tight = smoothstep(gap, 0, 0.013) * (1 - smoothstep(Math.abs(elbowDepth), 0.068, 0.145));
+      arm.pole.addScaledVector(transverse, side * tight * Math.min(0.063, 1.21 * gap));
+      // 元映像に奥行きの観測値はない。手が当たる肩口と腿の外側でのみ、
+      // 目標を手前へ逃がし、手首の XY と指ごとの回転を残す。
+      const high = arm.goal.y - pelvis.position.y;
+      const front = arm.goal.z - pelvis.position.z;
+      const thigh = (1 - smoothstep(high, -0.034, 0.04)) * (1 - smoothstep(front, 0.115, 0.174));
+      const shoulder = smoothstep(high, 0.29, 0.37) * (1 - smoothstep(high, 0.51, 0.59));
+      const reach = 1 - smoothstep(Math.abs(arm.goal.x - chest.x), 0.19, 0.284);
+      arm.goal.z += this.skirted
+        ? 0.041 * shoulder * reach * (1 - smoothstep(front, 0.106, 0.186))
+        : 0.027 * thigh * smoothstep(Math.abs(arm.goal.x - pelvis.position.x), 0.193, 0.262);
+    }
     arm.solve(this.pivot, this.shoulderFrame);
 
     const hand = dance.hands[side > 0 ? 1 : 0];

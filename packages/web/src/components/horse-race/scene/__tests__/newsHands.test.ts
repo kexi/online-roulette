@@ -458,21 +458,20 @@ function deformed(mesh: SkinnedMesh) {
   );
 }
 
-function clothSurface(skirt: SkinnedMesh) {
+function clothSurface(mesh: SkinnedMesh, include?: (index: number) => boolean) {
   const upper = new Octree();
-  const points = deformed(skirt);
-  const indices = skirt.geometry.index!.array;
+  const points = deformed(mesh);
+  const indices = mesh.geometry.index!.array;
   for (let k = 0; k < indices.length; k += 3) {
+    const skip = include && (!include(indices[k]) || !include(indices[k + 1]) || !include(indices[k + 2]));
+    if (skip) continue;
     upper.addTriangle(new Triangle(points[indices[k]], points[indices[k + 1]], points[indices[k + 2]]));
   }
   upper.build();
   return upper;
 }
 
-it("ダンスで膝を上げるときも脚を開くときも、太腿とすねがスカートの表地と折り返しを突き抜けない", () => {
-  const actor = cast.actors[1];
-  const layer = actor.group.getObjectByName("BaseLayer") as SkinnedMesh;
-  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+function piercesCloth(layer: SkinnedMesh, cloth: Octree, include: (index: number) => boolean) {
   const ray = new Ray(),
     hit = new Vector3(),
     box = new Box3();
@@ -487,30 +486,63 @@ it("ダンスで膝を上げるときも脚を開くときも、太腿とすね�
   const crosses = ({ a, b, c }: Triangle, target: Triangle) =>
     pierced(a, b, target) || pierced(b, c, target) || pierced(c, a, target);
   const faces = layer.geometry.index!.array;
-  const { uv1 } = layer.geometry.attributes;
-  const failed: number[] = [];
-  for (const frame of [13, 27, 44, 85, 553]) {
-    for (let i = frame - 3; i <= frame; i++) actor.update(1 / dance.fps, sampleFrame(dance, i).actors[1], studioAir);
-    actor.group.updateMatrixWorld(true);
-    const cloth = clothSurface(skirt);
-    const points = deformed(layer);
-    for (let k = 0; k < faces.length; k += 3) {
-      const leg = Math.abs(uv1.getX(faces[k])) === 2;
-      if (!leg) continue;
-      const a = points[faces[k]],
-        b = points[faces[k + 1]],
-        c = points[faces[k + 2]];
-      candidates.length = 0;
-      cloth.getBoxTriangles(box.setFromPoints([a, b, c]), candidates);
-      const skin = new Triangle(a, b, c);
-      const exposed = candidates.some(f => crosses(skin, f) || crosses(f, skin));
-      if (exposed) {
-        failed.push(frame);
-        break;
-      }
-    }
+  const points = deformed(layer);
+  for (let k = 0; k < faces.length; k += 3) {
+    const selected = include(faces[k]);
+    if (!selected) continue;
+    const a = points[faces[k]],
+      b = points[faces[k + 1]],
+      c = points[faces[k + 2]];
+    candidates.length = 0;
+    cloth.getBoxTriangles(box.setFromPoints([a, b, c]), candidates);
+    const skin = new Triangle(a, b, c);
+    const exposed = candidates.some(f => crosses(skin, f) || crosses(f, skin));
+    if (exposed) return true;
   }
-  expect(failed).toEqual([]);
+  return false;
+}
+
+function danceAt(index: 0 | 1, frame: number) {
+  const actor = cast.actors[index];
+  for (let i = frame - 3; i <= frame; i++) actor.update(1 / dance.fps, sampleFrame(dance, i).actors[index], studioAir);
+  actor.group.updateMatrixWorld(true);
+  return (name: string) => actor.group.getObjectByName(name) as SkinnedMesh;
+}
+
+it("ダンスで膝を上げるときも脚を開くときも、太腿とすねがスカートの表地と折り返しを突き抜けない", () => {
+  for (const frame of [13, 27, 44, 85, 553]) {
+    const mesh = danceAt(1, frame);
+    const layer = mesh("BaseLayer");
+    const { uv1 } = layer.geometry.attributes;
+    const leg = (i: number) => Math.abs(uv1.getX(i)) === 2;
+    expect(piercesCloth(layer, clothSurface(mesh("Skirt")), leg), String(frame)).toBe(false);
+  }
+});
+
+it("踊りで肘を腰に寄せるときも、袖口と前腕がスカートへ潜らない", () => {
+  for (const frame of [38, 39, 40, 62, 202, 270, 381]) {
+    const mesh = danceAt(1, frame);
+    const top = mesh("StudioBlouse");
+    const { uv, _cloth: cut } = top.geometry.attributes;
+    const forearm = (i: number) => cut.getX(i) > 0 && uv.getY(i) > 0.48;
+    expect(piercesCloth(top, clothSurface(mesh("Skirt")), forearm), String(frame)).toBe(false);
+  }
+});
+
+it("踊りで小指がズボンやブラウスを突き抜けない", () => {
+  for (const [index, frame] of [
+    [0, 187],
+    [1, 373],
+    [1, 374],
+  ] as const) {
+    const mesh = danceAt(index, frame);
+    const hand = mesh("Skin");
+    const finger = (i: number) => hand.geometry.attributes.uv1.getX(i) !== 0;
+    const garment = mesh(index === 0 ? "Trousers" : "StudioBlouse");
+    const bodice = (i: number) => garment.geometry.attributes._cloth.getX(i) <= 0;
+    const surface = clothSurface(garment, index === 1 ? bodice : undefined);
+    expect(piercesCloth(hand, surface, finger), String(frame)).toBe(false);
+  }
 });
 
 it("膝を振り上げると前裾が後ろ裾より高くなり、踏み替えると引き上げる側が変わる", () => {
