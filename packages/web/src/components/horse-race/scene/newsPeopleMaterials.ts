@@ -486,7 +486,7 @@ const hairColor = /* glsl */ `
     float scatter = sin(2.8*vUv.x+detail.g*4.)+1.25*clump;
     float rimLight = exp(-pow(abs(p.y-bend-2.8*scatter)/(11.+8.*rear+1.3*scatter), 2.))*(1.-.57*sweptBrow);
     float inner = smoothstep(.92,.97,vUv.y);
-    float sheen = (1.+.99*clump)*(1.+.21*fine)*(1.-.24*closeHair);
+    float sheen = (1.+1.13*clump)*(1.+.24*fine)*(1.-.27*closeHair);
     color = pigment * (.71+.16*smoothstep(-71.,95.,p.y)) + vec3(.63,.509,.421)*rimLight*sheen;
     color *= 1.-.43*inner*(1.-.88*rim);
     detail.rgb=mix(detail.rgb,vec3(.5),.77*inner);
@@ -503,6 +503,9 @@ const bobTips = /* glsl */ `
   float endsAt = .925 + .016*sin(27.*turn+1.6*sin(11.*turn))+.009*sin(91.*turn)+.009*fine;
   float under = (1.-smoothstep(-96.,-77.,p.y))*(1.-smoothstep(16.,60.,p.z));
   diffuseColor.a *= 1.-.25*closeHair*under*smoothstep(endsAt-.039,endsAt+.027,vUv.y);
+  // 頬に沿う地毛の終端は細い毛束を通して肌が見える。
+  float overCheek = smoothstep(45.,64.,-p.x)*smoothstep(38.,66.,p.z)*(1.-smoothstep(27.,69.,abs(p.y+31.)));
+  diffuseColor.a *= 1.-.44*overCheek*closeHair*smoothstep(.81,.97,vUv.y+.028*clump);
 `;
 
 // 先端の細い繊維が同じ高さで途切れないよう、束の横断方向に長さを変える。
@@ -1460,7 +1463,18 @@ export function personMaterial(
           float sideLock = smoothstep(22.,84.,-p.x);
           outgoingLight *= 1.-shadeMask*(.19+.31*sideLock)*(1.-.51*rear);
           float lowerLight = exp(-pow(abs(p.y+98.-4.*clump)/16.,2.))*rear;
-          outgoingLight += vec3(.034,.021,.016)*lowerLight*(1.+.63*clump);
+          outgoingLight += vec3(.047,.029,.019)*lowerLight*(1.+.78*clump);
+          float endsLight = (1.-smoothstep(-107.,-66.,p.y-8.*clump))*smoothstep(10.,65.,p.z);
+          outgoingLight += vec3(.025,.014,.008)*endsLight*(.86+.71*clump+.15*fine);
+          float lowerBack = rear*(1.-smoothstep(12.,51.,p.y))*smoothstep(-108.,-63.,p.y);
+          outgoingLight *= vec3(1.07,.988,.91)*(1.-.29*lowerBack);
+          outgoingLight *= mix(vec3(1.),vec3(.97,.83,.74),smoothstep(67.,103.,p.y));
+          outgoingLight += vec3(.052,.029,.022)*smoothstep(73.,108.,p.y);
+          // 表面の束が開いた箇所は反射光も外側の毛を透過する。
+          // 下地だけが照明の青をそのまま返すと、つむじから銀色の筋になる。
+          float transmitted = smoothstep(.53,.88,outgoingLight.b/max(.001,outgoingLight.r));
+          vec3 innerGlow = vec3(1.31,.95,.72)*dot(vec3(.213,.715,.072),outgoingLight);
+          outgoingLight = mix(outgoingLight,innerGlow,transmitted);
         }
         // 分け目では毛の間に入る光が減る。曲げた頭頂の縫い目に強い反射を出さない。
         float part = smoothstep(85.,108.,p.y) * (1.-smoothstep(13.,38.,abs(p.x)));
