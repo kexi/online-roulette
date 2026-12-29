@@ -39,7 +39,8 @@ export function walkOnPose(index: number, time: number, first?: NewsPose) {
   const route = routes[index];
   const t = time - index * 0.21;
   const pull = smoothstep(t, 0, 0.75);
-  const rise = smoothstep(t, 0.53, 1.62);
+  const riseStart = 0.53;
+  const rise = smoothstep(t, riseStart, 1.62);
   const duration = walkOnSeconds - 2.32 - index * 0.21;
   // 等速区間を長く取り、発進と停止だけを緩める。距離で歩数を決めないと
   // 机の角を回る間に足裏が床を滑る。
@@ -66,7 +67,8 @@ export function walkOnPose(index: number, time: number, first?: NewsPose) {
   const advance = rise * (index === 1 ? 0.395 - 0.018 * strideWeight : 0.377);
   position.x -= Math.sin(yaw) * advance;
   position.z += (1 - pull) * 0.29 - Math.cos(yaw) * advance;
-  const chairZ = -0.55 - 0.29 * pull - 0.62 * smoothstep(t, 0.72, 1.69);
+  // 立ち始めは足を腰の下へ引く。椅子の動きが遅れると、両者とも踵が前輪に当たる。
+  const chairZ = -0.55 - 0.29 * pull - 0.62 * smoothstep(t, riseStart, 1.69);
   const ready = smoothstep(time, walkOnSeconds - 0.57, walkOnSeconds);
   if (first?.dance && ready) position.lerp(danceOrigin(index, first.dance.entry), ready);
   pose.walkOn = { strideWeight, ready, first };

@@ -1059,6 +1059,27 @@ const dance: Choreography = JSON.parse(
   readFileSync(new URL("../../../../../public/models/news/dance.json", import.meta.url), "utf8")
 );
 
+it.each(["main", "sub"] as const)("%sが立ち上がるときに靴と椅子の前輪が重ならない", async role => {
+  const actor = await buildActor(role, false);
+  const studio = (await asset("news-studio")).scene;
+  const index = role === "main" ? 0 : 1;
+  const chair = studio.getObjectByName(index === 0 ? "ChairL" : "ChairR")!;
+  const front = new THREE.Box3().setFromObject(chair, true).max.z - chair.position.z;
+  const shoes = ["Outsole", "Welt", "Shoes"].map(name => mesh(actor.group, name));
+  const bounds = new THREE.Box3();
+  for (let frame = 18; frame <= 48; frame += 3) {
+    const { position, yaw, chairZ, pose } = walkOnPose(index, frame / 30);
+    actor.group.position.copy(position);
+    actor.group.rotation.y = yaw;
+    actor.update(1 / 30, pose);
+    actor.group.updateMatrixWorld(true);
+    bounds.makeEmpty();
+    for (const shoe of shoes) bounds.expandByObject(shoe, true);
+    expect(bounds.min.z - chairZ, `frame ${frame}`).toBeGreaterThan(front);
+  }
+  actor.dispose();
+});
+
 it.each(["main", "sub"] as const)("%sの歩行から踊りの最初のコマへ、両手首と足首が飛ばずにつながる", async role => {
   const actor = await buildActor(role);
   const i = role === "main" ? 0 : 1;
