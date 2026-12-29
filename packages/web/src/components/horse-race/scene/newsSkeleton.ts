@@ -828,15 +828,10 @@ export class NewsSkeleton {
         continue;
       }
       if (mesh.userData.garment === "Radio") {
-        // 腰のプラグから耳カップまで一本の線。うなじの途中で分割すると首を振ったときに離れる。
+        // 耳との間のたるみは胴の座標で解く。首にも付けると傾きが二重に掛かる。
         const cable = mesh.name === "Headset";
-        const lower = point.y <= 1.424;
-        const neckWeight = smoothstep(point.y, 1.424, 1.515) * 2;
-        const belowHead = neckWeight <= 1;
-        if (!cable) set(this.pelvis, this.pelvis, 0);
-        else if (lower) set(this.torso, this.torso, 0);
-        else if (belowHead) set(this.torso, this.neck, neckWeight);
-        else set(this.neck, this.head, neckWeight - 1);
+        const anchor = cable ? this.torso : this.pelvis;
+        set(anchor, anchor, 0);
         continue;
       }
       const bodice = !uv1 && !uv;

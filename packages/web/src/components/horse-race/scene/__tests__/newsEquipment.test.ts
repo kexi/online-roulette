@@ -89,6 +89,34 @@ it("ADが振り向いても踊っても、腰と耳の端子から同じケー�
   }
 });
 
+it("ADの首を深く曲げても、耳とクリップの間のコードが折れず丸い断面を保つ", () => {
+  const cable = part("Radio", "Headset");
+  const { restPosition } = cable.geometry.attributes;
+  for (const frame of [139, 252, 525, 556, 568]) {
+    setPose(sampleFrame(dance, frame).actors[2]);
+    const vertices = points(cable);
+    const centers: THREE.Vector3[] = [];
+    for (let i = 0; i < vertices.length; i += 8) {
+      const aboveClip = restPosition.getY(i) > 1.414;
+      if (!aboveClip) continue;
+      const ring = vertices.slice(i, i + 8);
+      const center = ring.reduce((sum, point) => sum.add(point), new THREE.Vector3()).divideScalar(8);
+      centers.push(center);
+      for (const point of ring) {
+        const radius = point.distanceTo(center);
+        expect(radius).toBeGreaterThan(0.00158);
+        expect(radius).toBeLessThan(0.00172);
+      }
+    }
+    expect(centers.length).toBeGreaterThan(25);
+    for (let i = 1; i < centers.length - 1; i++) {
+      const before = new THREE.Vector3().subVectors(centers[i], centers[i - 1]);
+      const after = new THREE.Vector3().subVectors(centers[i + 1], centers[i]);
+      expect(before.angleTo(after)).toBeLessThan(THREE.MathUtils.degToRad(22));
+    }
+  }
+});
+
 function clearance(surface: THREE.Mesh) {
   const cloth = points(surface);
   const indices = surface.geometry.index!;

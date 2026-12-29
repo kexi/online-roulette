@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { bindHeadsetLead } from "./newsHeadsetLead";
 import { clothNormals } from "./newsClothNormals";
 import { addDetail } from "./newsMaterials";
 
@@ -736,7 +737,7 @@ export function bindRadioContact(body: THREE.Group) {
   const unavailable =
     !belt ||
     !buckle ||
-    !cable ||
+    !(cable instanceof THREE.SkinnedMesh) ||
     !panel ||
     !mount ||
     !socket ||
@@ -901,6 +902,7 @@ export function bindRadioContact(body: THREE.Group) {
       }
     : (p: WaistPoint) => shirt.getVertexPosition(p.index, p.position).applyMatrix4(relative);
   const collar = hook.parent!;
+  const upper = bindHeadsetLead(cable, collar, lead.rest, lead.fitted);
   return (dt: number) => {
     pass?.(dt);
     socket.updateWorldMatrix(true, false);
@@ -949,11 +951,9 @@ export function bindRadioContact(body: THREE.Group) {
     tether.fromBufferAttribute(anchor, 0).sub(reference);
     for (const { delta, index, rest } of bindings) delta.fromBufferAttribute(shirtPosition, index).sub(rest);
     const { smoothstep } = THREE.MathUtils;
-    for (let i = 0; i < lead.rest.count; i++) {
+    for (let i = 0; i < upper.startIndex; i++) {
       point.fromBufferAttribute(lead.rest, i);
       const y = point.y;
-      const fixed = y >= 1.447;
-      if (fixed) continue;
       const free = smoothstep(y, 0.971, 1.046);
       const lift = smoothstep(y, 0.971, 1.056 + 0.264 * belt.userData.folding);
       tangent.copy(point).applyMatrix4(matrix).sub(point);
@@ -969,10 +969,11 @@ export function bindRadioContact(body: THREE.Group) {
       const span = smoothstep(y, 1.035, 1.171) * (1 - smoothstep(y, 1.171, 1.307));
       tangent.y -= span * 0.008;
       tangent.z -= span * (0.004 + 0.016 * swing);
-      const atClip = smoothstep(y, 1.29, 1.392) * (1 - smoothstep(y, 1.42, 1.447));
+      const atClip = smoothstep(y, 1.29, 1.392);
       tangent.addScaledVector(tether, atClip);
       lead.fitted.setXYZ(i, tangent.x, tangent.y, tangent.z);
     }
+    upper.update(tether);
     lead.finish();
   };
 }
