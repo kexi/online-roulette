@@ -118,6 +118,30 @@ def _articulate(vertices, loops, shapes, groups, mid, half, role):
     lower = np.where(loops != 0, loops < 0, _ease((1.2 - height) / 3.5))
     fullness = np.exp(-((u / 0.61) ** 4)) * _ease((22 + height) / 16) * falloff
     shapes["Speech"][:, 1] -= 0.0033 * fullness * lower
+
+    # Lip opening alone stretches the chin pad. Carry the soft tissue below
+    # the lip crease with the mandible, fading out towards its hinge. Keep
+    # the five lip loops, the teeth and the upper face on their fitted paths.
+    if role in ("AnchorM", "AnchorF"):
+        skin = (groups["skin_exterior"] > 0) & (loops == 0)
+        depth = _ease((vertices[:, 2] - 3) / 69)
+        neck = _ease((height + 87) / 46)
+        jaw = skin * depth * neck * _ease((-height - 7) / 21)
+        travel = (0.00385 if role == "AnchorF" else 0.00328) * jaw
+        shapes["Speech"][:, 1] -= travel
+        shapes["Speech"][:, 2] -= 0.24 * travel
+
+        # Draw the cheek down on an open vowel. The oral commissure
+        # stretches it sideways on a wide vowel and releases it on rounding.
+        side = np.abs(x - mid)
+        malar = _ease((side - half) / 16) * _ease((63 - side) / 23)
+        pad = malar * depth * skin * np.exp(-(((height - 7) / 22) ** 2))
+        pull = pad * np.sign(x - mid)
+        shapes["Speech"][:, 0] -= 0.0017 * pull
+        shapes["Speech"][:, 1] -= 0.00215 * pad
+        shapes["Wide"][:, 0] += 0.00143 * pull
+        shapes["Wide"][:, 1] += 0.00156 * pad
+        shapes["Round"][:, 2] += 0.00153 * pad
     tongue = groups["tongue"] > 0
     shapes["Speech"][tongue, 1] += 0.0021 * _ease((vertices[tongue, 2] - 67) / 18)
     shapes["Funnel"] = np.zeros_like(shapes["Speech"])
@@ -143,7 +167,8 @@ def _articulate(vertices, loops, shapes, groups, mid, half, role):
             blend[:, 1] = 0.25 + 0.745 * side
             # Combine jaw opening with lip rounding in a separate corrective
             # shape. Using Round alone would cross the lips on a closed 'u'.
-            close = 1 - np.exp(-((reach / 0.44) ** 2.75))
+            spread = 0.495 if role == "AnchorF" else 0.44
+            close = 1 - np.exp(-((reach / spread) ** 2.75))
             inner = _ease((np.abs(loops[selected]) + 0.45) / 3.45)
             change = -0.5 * opening[:, 1] * (1 - blend[:, 1]) * close * 1.21
             # While saying 'o' the opening stays centred: the upper lip
@@ -157,6 +182,51 @@ def _articulate(vertices, loops, shapes, groups, mid, half, role):
         elif key == "Smile":
             blend[:, 1] = 0.72 + 0.26 * side
         delta[selected] -= 0.5 * opening * blend
+
+
+def _support_corners(points, loops, graph, groups, shapes):
+    """Carry the adjacent cheek with the lip commissure on the fitted portrait."""
+    lip = loops != 0
+    exterior = (groups["skin_exterior"] > 0) & ~lip
+    # The first skin strip nearly coincides with the lip after fitting. Leave
+    # both contact loops fixed and give the next two strips room to stretch.
+    spacing = np.where(graph @ lip > 0, 0.5, 1.0) * exterior
+    moving = exterior | lip | (groups["mouth_sock"] > 0)
+    rim = np.abs(loops) == 1
+    for side in (-1, 1):
+        corner = points[np.argmax(np.where(rim, side * points[:, 0], -np.inf))]
+        dx, dy, dz = (points - corner).T
+        local = _ease((11 - np.abs(dx)) / 7) * _ease((12 - np.abs(dy)) / 7)
+        local *= _ease((points[:, 2] - 80) / 9)
+        points[:, 0] += side * 0.64 * local * spacing
+        # Independent offsets can pull this thin strip inside out at full
+        # smile. Transport it with the rim, fading to the fitted cheek.
+        radius = np.sqrt(dx**2 + dy**2 + (0.82 * dz) ** 2)
+        influence = (_ease((16.5 - radius) / 15.5) * moving)[:, None]
+        weights = rim * np.exp(-(radius**2) / 7)
+        # Preserve the vertical opening on rounded vowels and the inner
+        # contact profile. The correction only needs to span the outer rim.
+        outer = 1 - 0.67 * _ease((np.abs(loops) - 1) / 3)
+        influence *= outer[:, None]
+        for name, delta in shapes.items():
+            shared = np.average(delta, weights=weights, axis=0)
+            strength = 0.47 if name == "Funnel" else 1.0
+            delta += strength * influence * (shared - delta)
+        # The corners turn in toward the incisors on rounded vowels.
+        turn = np.exp(-((radius / 11) ** 2)) * moving
+        shapes["Round"][:, 0] -= side * 0.0033 * turn
+        shapes["Round"][:, 1] += 0.00046 * turn
+        # Carry the depth change into the cheek. A sharp falloff leaves a
+        # vertical dimple when the jaw opens independently of the smile.
+        fade = _ease((25 - radius) / 17) * exterior
+        selected = np.flatnonzero(fade > 0)
+        neighbors = graph[selected]
+        count = np.asarray(neighbors.sum(axis=1)).reshape(-1)
+        for name in ("Speech", "Smile", "Round", "Wide", "Cheek"):
+            depth = shapes[name][:, 2]
+            for _ in range(7):
+                mean = (neighbors @ depth) / np.maximum(1, count)
+                depth[selected] += 0.55 * fade[selected] * (mean - depth[selected])
 
 
 def _enamel(vertices, graph, groups, shapes, mask, uv, role):
@@ -229,6 +299,8 @@ def fit_mouth(role, vertices, faces, groups, shapes, uv, mask):
     loops, graph = _loops(faces, groups)
     mid, half = _seal(points, loops, groups, role)
     _articulate(points, loops, shapes, groups, mid, half, role)
+    if role == "AnchorF":
+        _support_corners(points, loops, graph, groups, shapes)
     _enamel(points, graph, groups, shapes, mask, uv, role)
     changed = np.any(points != vertices * 1000, axis=1)
     vertices[changed] = points[changed] * 0.001

@@ -95,3 +95,58 @@ it("3人の上歯列は発音で移動せず、下歯列と舌はそれぞれ動
   }
   texture.dispose();
 });
+
+it("キャスターの口角のすぐ外で、発話と笑顔が重なっても頬が裏返らない", async () => {
+  const [human, equipment] = await Promise.all([load("anchors"), load("equipment")]);
+  const basic = new THREE.MeshBasicMaterial();
+  for (const role of ["AnchorM", "AnchorF"] as const) {
+    const head = new NewsHead({ human, equipment, wardrobe: equipment }, role, new THREE.Vector3(), () => basic);
+    const face = head.getObjectByName("Face") as THREE.Mesh;
+    const { position, uv1 } = face.geometry.attributes;
+    const index = face.geometry.index!.array;
+    const rest = Array.from({ length: position.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(position, i));
+    const cheek = rest.map(
+      (p, i) =>
+        Math.abs(p.x) > 0.016 &&
+        Math.abs(p.x) < 0.047 &&
+        p.y < 0.055 &&
+        p.y > 0 &&
+        p.z > 0.07 &&
+        Math.abs(uv1.getX(i)) < 0.06 &&
+        uv1.getY(i) < 0.02
+    );
+    // 首のスキニングをかける前の、口のモーフだけを評価する。
+    const local = new THREE.Mesh(face.geometry, basic);
+    local.morphTargetInfluences = face.morphTargetInfluences;
+    for (const [jaw, smile, lips] of [
+      [0.6, 0.22, 0],
+      [0.35, 0.5, -0.4],
+      [1, 0.9, 0.8],
+      [1, 0.9, -0.75],
+    ]) {
+      head.setExpression(jaw, 0, smile, { cheek: 0.8 * smile, lips });
+      const moved = rest.map((p, i) => (cheek[i] ? local.getVertexPosition(i, new THREE.Vector3()) : p));
+      let minimum = 1,
+        count = 0;
+      const before = new THREE.Vector3();
+      const after = new THREE.Vector3();
+      for (let i = 0; i < index.length; i += 3) {
+        const a = index[i],
+          b = index[i + 1],
+          c = index[i + 2];
+        const isSkin = cheek[a] && cheek[b] && cheek[c];
+        if (!isSkin) continue;
+        THREE.Triangle.getNormal(rest[a], rest[b], rest[c], before);
+        THREE.Triangle.getNormal(moved[a], moved[b], moved[c], after);
+        minimum = Math.min(minimum, before.dot(after));
+        count++;
+      }
+      expect(count).toBeGreaterThan(100);
+      expect(minimum, `${role} jaw=${jaw} smile=${smile} lips=${lips}`).toBeGreaterThan(0);
+    }
+    head.traverse(object => {
+      if (object instanceof THREE.Mesh) object.geometry.dispose();
+    });
+  }
+  basic.dispose();
+});
