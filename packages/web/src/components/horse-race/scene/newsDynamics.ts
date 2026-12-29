@@ -67,6 +67,7 @@ interface Link {
   b: Particle;
   length: number;
   alpha: number;
+  denominator: number;
   multiplier: number;
 }
 
@@ -245,7 +246,10 @@ class Lattice {
       b = this.points[j];
     if (a.pinned && b.pinned) return;
     const compliance = (1 / stiffness - 1) * 0.00008;
-    this.links.push({ a, b, alpha: compliance / (STEP * STEP), multiplier: 0, length: a.rest.distanceTo(b.rest) });
+    const alpha = compliance / (STEP * STEP);
+    // 固定点と質量は着付け後に変わらない。逆数の乗算にすると反復の丸めが変わる。
+    const denominator = (a.pinned || b.pinned ? 1 : 2) + alpha;
+    this.links.push({ a, b, alpha, denominator, multiplier: 0, length: a.rest.distanceTo(b.rest) });
   }
 
   // 変形前の頂点を残す。動いた表面に静止した模様を投影すると繊維が滑る。
@@ -547,15 +551,27 @@ class Lattice {
   private relax(rotation: THREE.Quaternion) {
     const d = this.delta;
     for (const link of this.links) {
-      const { a, b, length, alpha } = link;
-      d.subVectors(b.position, a.position);
-      const distance = Math.max(d.length(), 1e-7);
-      const mass = a.pinned || b.pinned ? 1 : 2;
-      const change = (distance - length - alpha * link.multiplier) / (mass + alpha);
+      const { a, b, length, alpha, denominator } = link;
+      // 一時 Vector3 を毎回書き換えると、3 回の反復で全拘束の読み書きが増える。
+      const left = a.position,
+        right = b.position;
+      const x = right.x - left.x,
+        y = right.y - left.y,
+        z = right.z - left.z;
+      const distance = Math.max(Math.sqrt(x * x + y * y + z * z), 1e-7);
+      const change = (distance - length - alpha * link.multiplier) / denominator;
       link.multiplier += change;
-      d.multiplyScalar(change / distance);
-      if (!a.pinned) a.position.add(d);
-      if (!b.pinned) b.position.sub(d);
+      const scale = change / distance;
+      if (!a.pinned) {
+        left.x += scale * x;
+        left.y += scale * y;
+        left.z += scale * z;
+      }
+      if (!b.pinned) {
+        right.x -= scale * x;
+        right.y -= scale * y;
+        right.z -= scale * z;
+      }
     }
     // 隣り合う毛束が重なるときだけ押し分ける。横糸のように引き合わせると
     // 首を振ったときに髪全体が一枚の布のように動く。
