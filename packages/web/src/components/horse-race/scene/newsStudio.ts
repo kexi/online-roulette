@@ -31,6 +31,7 @@ import { addDetail, addPlanarReflection, PlanarReflection } from "./newsMaterial
 import { createFloorMonitorScreen, createProgramLogo, createSideScreenBackground } from "./newsGraphicsTextures";
 import { NewsScreens, type NewsWallInfo } from "./newsScreens";
 import { ShaderWarmup } from "./shaderWarmup";
+import { loadPlate, loadTexturePlate, plateTexture, type Plate } from "./newsPlate";
 import { NEWS_VOLUMES, orderVolumes } from "./volumeStore";
 import { createVolumeTexture } from "./volumeTexture";
 
@@ -38,8 +39,8 @@ import { createVolumeTexture } from "./volumeTexture";
 // セットと人物・衣装・機材を組み合わせ、材質・照明・カメラワーク・画面の中身はここで付ける。
 
 interface PortraitImages {
-  skin: HTMLImageElement;
-  views: HTMLImageElement;
+  skin: Plate;
+  views: Plate;
 }
 
 export interface NewsModels {
@@ -49,29 +50,17 @@ export interface NewsModels {
   equipment: GLTF;
   crew: { model: GLTF; images: PortraitImages } | null;
   pendingCrew?: Promise<NewsModels["crew"]>;
-  wool: HTMLImageElement[];
+  wool: Plate[];
   wall: HTMLImageElement;
-  skyline: HTMLImageElement;
+  skyline: Plate;
   main: PortraitImages;
   sub: PortraitImages;
 }
 
-const loadPlate = (name: string) => {
-  // NetworkFirst がタイムアウトした場合も、動画への切り替え前の顔を再利用しない。
-  const revision = name === "sub-skin" ? "?v=video" : "";
-  return new THREE.ImageLoader().loadAsync(`${import.meta.env.BASE_URL}models/news/${name}.webp${revision}`);
-};
-
-const plateTexture = (image: HTMLImageElement) => {
-  const texture = new THREE.Texture(image);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
-  texture.needsUpdate = true;
-  return texture;
-};
-
 const loadPortrait = async (name: string): Promise<PortraitImages> => {
-  const [skin, views] = await Promise.all([loadPlate(`${name}-skin`), loadPlate(`${name}-views`)]);
+  // AD の顔はスタッフ証にも正立で転写する。
+  const skinLoader = name === "ad" ? loadPlate : loadTexturePlate;
+  const [skin, views] = await Promise.all([skinLoader(`${name}-skin`), loadTexturePlate(`${name}-views`)]);
   return { skin, views };
 };
 
@@ -94,10 +83,10 @@ export const loadNewsModels = async ({ read = loadModel, deferCrew = false } = {
     read("news-wardrobe.glb"),
     read("news-equipment.glb"),
     loadPlate("editorial-wall"),
-    loadPlate("skyline"),
+    loadTexturePlate("skyline"),
     loadPortrait("main"),
     loadPortrait("sub"),
-    Promise.all(["wool-diff", "wool-nor_gl", "wool-rough", "jacquard"].map(loadPlate)),
+    Promise.all(["wool-diff", "wool-nor_gl", "wool-rough", "jacquard"].map(loadTexturePlate)),
   ]);
   const desk = { studio, anchors, wardrobe, equipment, wall, skyline, main, sub, wool };
   const pendingCrew = loadCrew(read);
