@@ -220,10 +220,12 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
         // 折り返しを横断して平均すると、挙手した途端に袖山が丸い塊になる。
         const inner = i < 4;
         const outer = i > 10;
-        if (inner) next.fromBufferAttribute(position, ids[4]).lerp(seam, 1 - i / 4);
-        else if (outer) next.fromBufferAttribute(position, ids[10]).lerp(upper, (i - 10) / 4);
-        else next.fromBufferAttribute(position, id);
-        panel.lerp(next, pleated);
+        if (pleated) {
+          if (inner) next.fromBufferAttribute(position, ids[4]).lerp(seam, 1 - i / 4);
+          else if (outer) next.fromBufferAttribute(position, ids[10]).lerp(upper, (i - 10) / 4);
+          else next.fromBufferAttribute(position, id);
+          panel.lerp(next, pleated);
+        }
         // 腕と体側が近づくと縫い代が潰れる。脇底を水平に渡さず、
         // 短くなった分を袖の内側へ折り込んで三角形の反転を抑える。
         const inset = 0.006 * tucked * Math.sin(Math.PI * t);
@@ -233,6 +235,8 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
         position.setXYZ(id, panel.x, panel.y, panel.z);
       }
       // 脇の伸びを隣の列に分配する。袖ぐり側と上腕側の境界は固定する。
+      const tautPleat = pleated === 1;
+      if (tautPleat) continue;
       const limit = Math.max(0.009, span * 0.106);
       for (let i = 1; i < 14; i++) {
         panel.fromBufferAttribute(position, ids[i]);
@@ -248,10 +252,11 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
   };
   const arc = rows.slice(0, 15).map(() => new Vector3());
   const length = new Float32Array(arc.length);
-  const finish = () => {
+  const redistribute = (extended: number) => {
     // 身頃と袖で三角形の向きが違う。脇の張力を分けた後、縦糸の間隔まで
     // そのままにすると肩先で一段だけ大きく伸びた三角形が生じる。
-    const extended = lift.extended;
+    const fixed = extended === 1;
+    if (fixed) return;
     for (const { ids } of columns) {
       arc[0].fromBufferAttribute(position, ids[0]);
       for (let i = 1; i < arc.length; i++) {
@@ -270,6 +275,10 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
         position.setXYZ(ids[i], panel.x, panel.y, panel.z);
       }
     }
+  };
+  const finish = () => {
+    const extended = lift.extended;
+    redistribute(extended);
     // ひじを曲げると袖山は身頃へ回り込む。袖全体の芯線のままひだを
     // 持ち上げると脇側へ倒れるので、縫い合わせ後の布の法線を使う。
     const n = columns.length;
@@ -533,7 +542,12 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
     for (let i = join - 1; i >= 0; i--) transport(i + 1, i);
     for (let i = join + 1; i <= end; i++) transport(i - 1, i);
     for (const ring of rings) ring.cross.crossVectors(ring.axis, ring.seam);
-    for (let i = gathered ? 1 : 0; i <= end; i++) {
+    // 袖山の内外は、袖を縫うとき身頃と上腕の間で張り直す。
+    // そこへ先に腕の皺と風を解いても上書きされる。水平時の折り返しだけ残す。
+    const first = gathered ? (extended ? 4 : 14) : 0;
+    for (let i = first; i <= end; i++) {
+      const rejoined = gathered && i > 10 && i < 14;
+      if (rejoined) continue;
       const ring = rings[i];
       if (gathered) twist.identity().slerp(arm.hinge.quaternion, smoothstep(i / end, 0.38, 0.74));
       const top = narrow ? 0.054 : 0.06;
