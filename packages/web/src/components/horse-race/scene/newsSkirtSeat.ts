@@ -9,12 +9,15 @@ function cushion(x: number, z: number, gradient?: Vector3) {
   const u = x / 0.26;
   const v = clamp(z / 0.24, 0, 1);
   const edge = clamp((z - 0.203) / 0.07, 0, 1);
+  const u2 = u * u,
+    v2 = v * v,
+    u4 = u2 * u2;
   if (gradient) {
-    const side = ((5 * 0.019) / 0.26) * Math.sign(u) * u ** 4;
-    const front = v < 1 ? ((4 * 0.014) / 0.24) * v ** 3 : 0;
+    const side = ((5 * 0.019) / 0.26) * Math.sign(u) * u4;
+    const front = v < 1 ? ((4 * 0.014) / 0.24) * (v2 * v) : 0;
     gradient.set(side, -1, -front - ((6 * 0.075) / 0.07) * edge * (1 - edge));
   }
-  return 0.473 + 0.019 * Math.abs(u) ** 5 - 0.014 * v ** 4 - 0.075 * edge * edge * (3 - 2 * edge);
+  return 0.473 + 0.019 * (Math.abs(u) * u4) - 0.014 * (v2 * v2) - 0.075 * edge * edge * (3 - 2 * edge);
 }
 
 // 布だけを押し上げると腿の中を横切る。柔らかい組織は座面の高さで

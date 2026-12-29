@@ -63,7 +63,17 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
   const turnHem = turnedHem(mesh);
   const seat = skirtSeat(mesh, legs, hip);
   const length = legs[0].hinge.position.length();
-  const legsAt = legs.map(leg => ({ leg, knee: new Vector3(), calf: new Vector3() }));
+  const legsAt = legs.map(leg => ({
+    leg,
+    knee: new Vector3(),
+    calf: new Vector3(),
+    base: leg.start.clone().sub(hip),
+    thighInvY: 0,
+    shinInvY: 0,
+    thighScale: 0,
+    shinScale: 0,
+    releaseZ: 0,
+  }));
   const pattern = Array.from({ length: position.count }, (_, i) => {
     const a = uv.getX(i) * Math.PI * 2;
     const t = uv.getY(i);
@@ -155,11 +165,14 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     );
     return {
       i,
-      front,
-      s,
-      c,
-      station,
-      flare,
+      // 歩幅に対する布の移動率は型紙上の列と丈で決まる。
+      side: (s + 1) * 0.5,
+      drift: (0.94 - 0.12 * flare) * unpinned,
+      forward: 1 - 0.54 * flare,
+      sideBias: s * 0.32,
+      frontBias: 0.87 * front,
+      rise: flare * (0.09 + 0.17 * Math.abs(c)),
+      overKnees: station > 0.18 ? smoothstep(front, 0, 0.34) : 0,
       waist,
       d,
       drape,
@@ -183,27 +196,33 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     delta = new Vector3();
   const outside = (point: Vector3, nx: number, nz: number, stride: number) => {
     let limit = -Infinity;
-    for (const { leg, knee, calf } of legsAt) {
+    for (const axis of legsAt) {
+      const { knee, calf, base } = axis;
       const above = point.y - knee.y;
       const soft = 0.5 * (above + Math.sqrt(above * above + 0.055 ** 2));
-      const fraction = clamp(1 + soft / Math.min(knee.y, -0.11), 0, 1);
-      const shin = clamp((above - soft) / Math.min(calf.y, -0.42), 0, 0.31);
-      const release = smoothstep(shin, 0, 0.085) * smoothstep(calf.z * -0.8, 0.08, 0.36) * Math.max(0, nz);
-      const x = leg.start.x - hip.x + knee.x * fraction + calf.x * shin;
-      const z = leg.start.z - hip.z + knee.z * fraction + calf.z * shin * (1 - 0.72 * release);
+      const fraction = clamp(1 + soft * axis.thighScale, 0, 1);
+      const shin = clamp((above - soft) * axis.shinScale, 0, 0.31);
+      const front = nz > 0 && axis.releaseZ > 0;
+      const release = front ? smoothstep(shin, 0, 0.085) * axis.releaseZ * nz : 0;
+      // 膝と脛への距離は同じ法線に投影してから合成し、断面の傾きにも使う。
+      const upper = nx * knee.x + nz * knee.z;
+      const lower = nx * calf.x + nz * calf.z;
+      const reach = nx * base.x + nz * base.z + upper * fraction + (lower - 0.72 * nz * calf.z * release) * shin;
       const pad = 0.074 + 0.012 * smoothstep(above, 0.035, 0.2) - 0.009 * smoothstep(shin, 0.06, 0.18);
       // 脚を前や横へ振ると水平断面は楕円になる。布に向かう軸成分だけ
       // 半径を広げ、膝で脛と腿を急に切り替えてできる稜線を避ける。
       let margin = 0;
       if (stride) {
-        const slope = Math.max(0, nx * knee.x + nz * knee.z) / Math.max(-knee.y, 0.16);
-        const shinSlope = Math.max(0, nx * calf.x + nz * calf.z) / Math.max(-calf.y, 0.38);
+        const slope = Math.max(0, upper) * axis.thighInvY;
+        const shinSlope = Math.max(0, lower) * axis.shinInvY;
         const tilt = lerp(shinSlope, slope, smoothstep(above, -0.103, 0.089));
         const wide = stride * smoothstep(tilt, 0.29, 0.64);
-        const gain = lerp(0.66, 1, smoothstep(above, 0.048, 0.123));
-        margin = wide * pad * gain * (Math.sqrt(1 + tilt * tilt) - 1);
+        if (wide) {
+          const gain = lerp(0.66, 1, smoothstep(above, 0.048, 0.123));
+          margin = wide * pad * gain * (Math.sqrt(1 + tilt * tilt) - 1);
+        }
       }
-      limit = Math.max(limit, nx * x + nz * z + pad + margin);
+      limit = Math.max(limit, reach + pad + margin);
     }
     const gap = limit - nx * point.x - nz * point.z;
     return 0.5 * (gap + Math.sqrt(gap * gap + 0.012 ** 2));
@@ -212,8 +231,8 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
   // 最後に前身頃を左右の膝頭とその間を結ぶ丸い面に沿わせる。
   const support = (point: Vector3, weight: number) => {
     const [right, left] = legsAt;
-    const start = right.leg.start.x - hip.x + right.knee.x;
-    const end = left.leg.start.x - hip.x + left.knee.x;
+    const start = right.base.x + right.knee.x;
+    const end = left.base.x + left.knee.x;
     const span = end - start;
     const t = Math.abs(span) < 0.001 ? 0.5 : clamp((point.x - start) / span, 0, 1);
     const x = point.x - lerp(start, end, t);
@@ -229,13 +248,20 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     point.z += weight * push * (1 - smoothstep(r2, 0.55, 1));
   };
   return () => {
-    for (const { leg, knee, calf } of legsAt) {
+    for (const axis of legsAt) {
+      const { leg, knee, calf } = axis;
       knee.copy(leg.hinge.position).applyQuaternion(leg.first.quaternion);
       calf
         .copy(leg.tip.position)
         .normalize()
         .applyQuaternion(leg.hinge.quaternion)
         .applyQuaternion(leg.first.quaternion);
+      // 水平断面における軸の傾きは姿勢で決まり、布の全頂点で同じ。
+      axis.thighScale = 1 / Math.min(knee.y, -0.11);
+      axis.shinScale = 1 / Math.min(calf.y, -0.42);
+      axis.thighInvY = 1 / Math.max(-knee.y, 0.16);
+      axis.shinInvY = 1 / Math.max(-calf.y, 0.38);
+      axis.releaseZ = smoothstep(calf.z * -0.8, 0.08, 0.36);
     }
     const [right, left] = legsAt;
     const swing = (right.knee.z + left.knee.z) * 0.5;
@@ -248,26 +274,27 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
       cos = Math.cos(angle);
     const pressure = seated ? mesh.geometry.getAttribute("handPressure")?.array : undefined;
     // 左右を揃えて腰を落とすときは座位の型紙に任せる。
-    const incline = (k: Vector3) => Math.hypot(k.x, k.z) / Math.max(-k.y, 0.16);
+    const incline = (axis: (typeof legsAt)[number]) => Math.hypot(axis.knee.x, axis.knee.z) * axis.thighInvY;
     const lateral = smoothstep(Math.max(Math.abs(left.knee.x), Math.abs(right.knee.x)), 0.026, 0.053);
     const step = smoothstep(angle, 0.35, 0.445) * smoothstep(Math.abs(left.knee.y - right.knee.y), 0.002, 0.016);
     const stride =
       Math.max(lateral, step) *
-      smoothstep(Math.max(incline(left.knee), incline(right.knee)), 0.38, 0.62) *
+      smoothstep(Math.max(incline(left), incline(right)), 0.38, 0.62) *
       (1 - smoothstep(angle, 0.72, 1.02));
     const rising = smoothstep(angle, 0.32, 0.47) * (1 - smoothstep(angle, 1.075, 1.243));
     for (const piece of pattern) {
-      const { i, front, s, c, station, flare, panel, thigh, nx, nz, unpinned, u, below } = piece;
+      const { i, panel, thigh, nx, nz, unpinned, u, below } = piece;
       delta.fromBufferAttribute(position, i).sub(panel).sub(hip);
       const nearR = right.knee.z * u + below * right.calf.z;
       const nearL = left.knee.z * u + below * left.calf.z;
-      const sx = lerp(right.knee.x * u + below * right.calf.x, left.knee.x * u + below * left.calf.x, (s + 1) * 0.5);
+      const sx = lerp(right.knee.x * u + below * right.calf.x, left.knee.x * u + below * left.calf.x, piece.side);
       const swingZ = (nearR + nearL) * 0.5;
       const spread = Math.abs(nearR - nearL) * 0.5;
       p.copy(panel);
-      p.x += sx * (0.94 - 0.12 * flare) * unpinned;
-      p.z += unpinned * (swingZ * (1 - 0.54 * flare) + spread * (s * 0.32 * Math.sign(nearL - nearR) + 0.87 * front));
-      p.y += (length - height) * u * 0.64 + spread * flare * (0.09 + 0.17 * Math.abs(c));
+      p.x += sx * piece.drift;
+      p.z +=
+        unpinned * (swingZ * piece.forward + spread * (piece.sideBias * Math.sign(nearL - nearR) + piece.frontBias));
+      p.y += (length - height) * u * 0.64 + spread * piece.rise;
       // 弧長を膝頭で下に回す。座面と膝裏の間では、後ろ裾は座面に沿わせる。
       if (seated) {
         const { d, drape, fold } = piece;
@@ -303,8 +330,8 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
         p.y += push * sin;
         p.z += push * cos;
       }
-      const overKnees = front > 0 && station > 0.18 && bend > 0;
-      if (overKnees) support(p, bend * smoothstep(front, 0, 0.34));
+      const overKnees = bend * piece.overKnees;
+      if (overKnees) support(p, overKnees);
       if (pressure) p.y -= 0.00055 * pressure[i] * seated;
       p.add(hip);
       supportSeat?.(p);
