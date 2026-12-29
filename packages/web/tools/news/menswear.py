@@ -177,8 +177,11 @@ def coat_front(body, shell, base, y, phi, button, width):
     shell[:, :, 2] -= 0.005 * np.maximum(0, -front) ** 2 * np.exp(-(((y - 1.084) / 0.093) ** 2))
     across_button = np.exp(-(((y - button) / 0.064) ** 2)) * front_edge
     shell[:, :, 2] += 0.0055 * across_button * np.exp(-((x / 0.076) ** 4))
-    overlap = np.clip((0.004 - width) / 0.007, 0, 1)
-    shell[:, :, 2] += 0.0048 * overlap * (side > 0) * np.exp(-((x / 0.048) ** 4))
+    overlap = np.clip((0.011 - width) / 0.014, 0, 1)
+    shell[:, :, 2] += 0.0053 * overlap * (side > 0) * np.exp(-((x / 0.048) ** 4))
+    # Keep a little spring in the unfastened edge, strongest at the hole.
+    lip = np.exp(-(((y - button + 0.089) / 0.065) ** 2)) * (side > 0) * front_edge
+    shell[:, :, 2] += 0.0019 * lip * np.exp(-(((x - width) / 0.016) ** 2))
     taper = 0.0155 * waist_taper(body, y) * np.maximum(0, front) ** 3
     # Leave room for the buckle and ease out the lower corners before
     # pressing. The waistband is narrower than the thigh directly below it.

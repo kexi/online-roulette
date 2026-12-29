@@ -616,10 +616,6 @@ const suiting = (merino: boolean) => /* glsl */ `
       : ""
   }
   diffuseColor.rgb *= fleece * (1.+nap+.075*fine)*joined*(1.-.17*armhole-.32*rim+.145*roll+.28*pick);
-  if(vCut.z<-.5){
-    float holes=1.-smoothstep(.00062,.00128,length(abs(vCut.xy)-.0017));
-    diffuseColor.rgb=mix(vec3(.021,.018,.015)*(1.+.23*sin(950.*vCut.x+9.*detail.r)),vec3(.002),holes);
-  }
   if(skirt>.5){
     float fold=exp(-abs(vCut.w-.014)*480.);
     float band=1.-smoothstep(.040,.054,vCut.y);
@@ -672,6 +668,24 @@ const suiting = (merino: boolean) => /* glsl */ `
     detail.a+=.075*pressed-.19*legSeam-.11*hem;
   }
   detail.a = mix(.5,detail.a,.35+.55*resolved)+.11*fine+.15*pick-.15*seam;
+  if(vCut.z<-.5){
+    float holes=1.-smoothstep(.00062,.00128,length(abs(vCut.xy)-.0017));
+    ${
+      merino
+        ? `vec2 pair = abs(vCut.xy);
+    float eye = length(vec2(max(0.,pair.x-.0017),pair.y-.0017));
+    float stitch = (1.-smoothstep(.00020,.00048,eye))*(1.-smoothstep(.00018,.00062,fwidth(pair.x)));
+    float twist = .025+.006*cos(11500.*vCut.x+4100.*vCut.y);
+    localRoughness = .44 + .23*stitch;
+    float vein = dot(vCut.xy,vec2(702.,330.)) + .76*cos(360.*vCut.y);
+    float fiber = sin(vein) + .48*sin(2.9*vein + 1.24*cos(970.*vCut.y));
+    vec3 horn = vec3(.023,.019,.016)*(1.+.14*fiber);
+    diffuseColor.rgb = mix(mix(horn,vec3(.002),holes),vec3(.82,.93,1.17)*twist,stitch);
+    // 身頃の綾目をそのまま凹凸に使うと、水牛ボタンまでウールに見える。
+    detail.a = .5 + .021*fiber + .25*stitch - .29*holes;`
+        : `diffuseColor.rgb=mix(vec3(.021,.018,.015)*(1.+.23*sin(950.*vCut.x+9.*detail.r)),vec3(.002),holes);`
+    }
+  }
 `;
 
 // シャツに正面写真を投影すると、実際に結んだシルクの左右にもう一本の影や襟が残る。
@@ -692,6 +706,9 @@ const dressShirt = /* glsl */ `
     float shade = (1.-smoothstep(.038,.079,x))*smoothstep(.104,.17,y)*(1.-smoothstep(.345,.445,y));
     diffuseColor.rgb *= (1.-.23*stand-.17*hem-.14*stitch) * (1.-front*(.43*fold+.14*shade));
     diffuseColor.rgb *= vec3(1.45,1.5,1.66);
+    // 袖と襟へは掛けず、前合わせの奥でだけシャツの反射を抑える。
+    float quarter = (1.-smoothstep(.801,.872,p.y))*(.62+.38*smoothstep(.588,.734,p.y));
+    diffuseColor.rgb *= 1.-.78*front*quarter;
     detail.a += .074*stitch-.12*hem;
     if(cuff>.5){
       float angle = atan(vCut.x,vCut.y);
@@ -830,7 +847,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
     lighting: skirt ? "outgoingLight *= 1.-vec3(.235,.28,.31)*vHandPressure;" : undefined,
     color: suit ? suiting(merino) : fabricLight(shirt, silk),
     roughness: suit
-      ? "roughnessFactor=vCut.z<-.5 ? .33 : clamp(.78+1.28*(localRoughness-.86)+.12*(detail.g-.5),.41,.99);"
+      ? `roughnessFactor=vCut.z<-.5 ? ${merino ? "localRoughness" : ".33"} : clamp(.78+1.28*(localRoughness-.86)+.12*(detail.g-.5),.41,.99);`
       : crew
         ? "roughnessFactor = clamp(roughnessFactor + .53*(detail.g-.5) + .39*(detail.b-.49) - .22*(detail.r-.5),.59,.94);"
         : "roughnessFactor = clamp(roughnessFactor + .24*(detail.g-.5),.3,.98);",
@@ -895,6 +912,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
         vec3 warp=sx*du.x+sy*dv.x, weft=sx*du.y+sy*dv.y;
         float density=inversesqrt(max(1e-17,max(dot(warp,warp),dot(weft,weft))));
         vec2 slopes=texture2D(uWeave,clothUV).xy*2.-1.;
+        ${merino ? "slopes *= step(-.5,vCut.z);" : ""}
         normal=normalize(normal+.81*faceDirection*density*(warp*slopes.x+weft*slopes.y));
       `
       );

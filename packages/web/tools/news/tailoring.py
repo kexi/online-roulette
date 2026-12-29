@@ -45,15 +45,28 @@ def bodice(body, mesh, material, placed, y, phi, cloth):
     return panel
 
 
-def horn_button(coat, mat, center):
+def horn_button(coat, mat, center, slope=None, backing=None):
     angle = np.arange(32) * 2 * np.pi / 32
     radius = np.array([0.004, 0.0086, 0.0094, 0.0091, 0.0078, 0.0067, 0.0054, 0.0001])[:, None]
     depth = np.array([-0.003, -0.0003, 0.0005, 0.0032, 0.0039, 0.0034, 0.0024, 0.0022])[:, None]
+    loose = slope is not None
+    if loose:
+        # The thread shank stays on the underlap when the lower button is
+        # undone. Keeping the disc flush with the wool hides its whole rim.
+        radius = np.vstack(([0.00135], [0.00112], [0.00142], radius))
+        depth[1] = -0.0014
+        depth = np.vstack(([-0.00465], [-0.0036], [-0.0030], depth))
     ring = np.stack(np.broadcast_arrays(radius * np.cos(angle), radius * np.sin(angle), depth), axis=2)
+    if loose:
+        ring[:, :, 2] += ring[:, :, :2] @ slope
     cut = np.zeros((*ring.shape[:2], 4))
     cut[:, :, :2] = ring[:, :, :2]
     cut[:, :, 2] = -1
-    coat.surface(ring + center, mat, True, cloth=cut)
+    shape = ring + center
+    # Give the shank the same collision plane as the wool beneath it. If
+    # only the panel is pressed out by the shirt, it covers the button.
+    contact = backing(shape[:, :, :2]) if backing is not None else None
+    coat.surface(shape, mat, True, contact=contact, cloth=cut)
 
 
 def tailored_front(body, coat, mat):
@@ -79,9 +92,9 @@ def tailored_front(body, coat, mat):
                 0.056,
                 0.031,
                 0.014,
-                0.0020,
+                0.0047,
+                -0.0007,
                 -0.0028,
-                -0.0039,
                 -0.0135,
                 0.0015,
                 0.013,
@@ -157,6 +170,16 @@ def tailored_front(body, coat, mat):
     tailoring[:, :, 0] = across * (1 - blend) + across[-19:-18] * blend
     tailoring[:, :, 1] = y
     tailoring[:, :, 3] = 0.46 * roll * np.exp(-edge / 0.004)
+    if not body.female:
+        loose_y = button - 0.089
+        loose_x = shell[np.argmin(np.abs(y[:, 0] - loose_y)), -1, 0] - 0.0224
+        rim = np.hypot(shell[:, :, 0] - loose_x, shell[:, :, 1] - loose_y + 0.001)
+        tailoring[:, :, 3] += 1.15 * np.exp(-((rim / 0.0109) ** 2)) * np.maximum(0, front)
+        # The top front casts onto the other panel. Measure from the top
+        # edge, since the two cut edges separate towards the hem.
+        underlap = (side < 0) * np.maximum(front, 0) * np.exp(-(((y - loose_y) / 0.080) ** 2))
+        exposed = shell[:, :, 0] - shell[:, :1, 0] + 0.0024
+        tailoring[:, :, 3] += 0.86 * underlap * np.exp(-((exposed / 0.0062) ** 2))
     coat.surface(shell, mat, contact=contact, cloth=tailoring)
     # The front quarters carry an extra layer of facing. Roll the wool
     # around it rather than exposing a paper-thin edge during a high step.
@@ -187,13 +210,19 @@ def tailored_front(body, coat, mat):
 
     # Pick the actual front panel at each height. The lapel is sewn into the
     # first column and folds back over the wool, including the gorge notch.
-    for height in [button] if body.female else [button, button - 0.089]:
-        index = np.argmin(np.abs(y[:, 0] - height))
-        fastened = height == button
-        lip = shell[index, :6] if fastened else shell[index, -6:]
-        cx = 0.0 if fastened else shell[index, 0, 0] - 0.017
-        z = np.interp(cx, lip[:, 0], lip[:, 2])
-        horn_button(coat, mat, [cx, height, z + 0.0034])
+    lip = shell[np.argmin(np.abs(y[:, 0] - button)), :6]
+    horn_button(coat, mat, [0, button, np.interp(0, lip[:, 0], lip[:, 2]) + 0.0034])
+    if not body.female:
+        # Match the lean of the underlap. Sampling its nearest row alone
+        # leaves the low edge of a loose button hovering above the wool.
+        cloth = shell[:, -7:].reshape(-1, 3)
+        support = LinearNDInterpolator(cloth[:, :2], cloth[:, 2])
+        axis = 0.005 * np.eye(2)
+        center = np.array([loose_x, loose_y])
+        slope = (support(center + axis) - support(center - axis)) / 0.010
+        height = float(support(*center)) + 0.0040
+        backing = LinearNDInterpolator(cloth[:, :2], contact[:, -7:].reshape(-1, 4))
+        horn_button(coat, mat, [*center, height], slope, backing)
     start = np.searchsorted(y[:, 0], button if body.female else button + 0.021)
     # Insert extra rows only around the notch so smoothing the roll cannot
     # round off the two points where the upper and lower collars meet.
@@ -276,7 +305,7 @@ def tailored_front(body, coat, mat):
         welt = np.stack([pocket[0], pocket[0] - [side * 0.0015, 0, 0.0037]])
         coat.surface(welt, mat, flip=side > 0)
     if not body.female:
-        menswear.buttonhole(coat, shell[:, :12], (0.017, button - 0.089), 0.021, 0)
+        menswear.buttonhole(coat, shell[:, :12], (0.020, loose_y), 0.021, 0)
         # The breast welt follows the same triangular surface as the left lapel.
         front = shell[:, :28].reshape(-1, 3)
         support = LinearNDInterpolator(front[:, :2], front[:, 2])

@@ -615,6 +615,48 @@ it("杉浦の台襟は前下がりで両方の襟先が胸に沿い、ネクタ�
   actor.dispose();
 });
 
+it("杉浦の下ボタンは挙手しても糸足だけ浮き、前合わせはその下で開く", async () => {
+  const actor = await buildActor("main");
+  const coat = mesh(actor.group, "SuitM");
+  const torso = actor.group.getObjectByName("Torso")!;
+  (coat.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  const { restPosition: rest, _cloth: cut } = coat.geometry.attributes;
+  const button: number[] = [];
+  for (let i = 0; i < rest.count; i++) {
+    const lower = cut.getZ(i) < -0.5 && rest.getY(i) < 0.79;
+    if (lower) button.push(i);
+  }
+  expect(button.length).toBeGreaterThan(0);
+  const check = () => {
+    actor.group.updateMatrixWorld(true);
+    const local = torso.matrixWorld.clone().invert().multiply(coat.matrixWorld);
+    const bounds = new THREE.Box3();
+    const p = new THREE.Vector3();
+    for (const i of button) bounds.expandByPoint(coat.getVertexPosition(i, p).applyMatrix4(local));
+    const center = bounds.getCenter(p);
+    const direction = new THREE.Vector3(0, 0, -1).transformDirection(torso.matrixWorld);
+    const front = (x: number, y: number) => {
+      const origin = torso.localToWorld(new THREE.Vector3(x, y, 0.18));
+      return new THREE.Raycaster(origin, direction, 0, 0.18).intersectObject(coat, false);
+    };
+    for (const dx of [-0.003, 0.003]) {
+      const hits = front(center.x + dx, center.y);
+      const underside = hits.filter(hit => cut.getZ(hit.face!.a) < -0.5).at(-1)!;
+      const wool = hits.find(hit => cut.getZ(hit.face!.a) === 0)!;
+      const shank = wool.distance - underside.distance;
+      expect(shank).toBeGreaterThan(0.0002);
+      expect(shank).toBeLessThan(0.0018);
+    }
+    expect(front(0, center.y)).not.toHaveLength(0);
+    expect(front(0, center.y - 0.095)).toHaveLength(0);
+  };
+  actor.update(1 / 30, sampleAction("stand", 1.3));
+  check();
+  for (let i = 0; i < 40; i++) actor.update(1 / 30, sampleAction("raise", i / 30));
+  check();
+  actor.dispose();
+});
+
 it("杉浦のシャツ裾とベルトは立位・交差時に正しい順で重なり、股上が引き伸ばされない", async () => {
   const actor = await buildActor("main");
   const trousers = mesh(actor.group, "Trousers");
