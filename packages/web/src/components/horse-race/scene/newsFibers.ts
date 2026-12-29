@@ -331,6 +331,10 @@ export function fibers(role: Person, lamps?: HairLights) {
           // 頭頂は光源の映り込みより毛の内部で散乱した暖色が支配的になる。
           tint+=high*vec3(.083,.056,.043)*(.83+.30*lock+.18*seed);
           tint*=1.-.113*fringe*(1.-.62*bundle);
+          // 毛先には襟元からの青い間接光が届く。根元と同じ色で
+          // 切り返しまで照らすと、影の中の短い毛まで赤く浮いてしまう。
+          float lowLight=1.-smoothstep(-72.,47.,mm.y+6.*bundle);
+          tint*=mix(vec3(1.),vec3(.841,.96,1.061),lowLight);
           tint+=vec3(.036,.019,.011)*shadeMask*litSide*smoothstep(-10.,39.,mm.y);
           tint+=vec3(.023,.011,.007)*curl*temple*around*smoothstep(25.,52.,mm.z);
         #else

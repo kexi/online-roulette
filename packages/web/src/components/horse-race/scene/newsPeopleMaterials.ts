@@ -1495,6 +1495,7 @@ export function personMaterial(
           float transmitted = smoothstep(.53,.88,outgoingLight.b/max(.001,outgoingLight.r));
           vec3 innerGlow = vec3(1.31,.95,.72)*dot(vec3(.213,.715,.072),outgoingLight);
           outgoingLight = mix(outgoingLight,innerGlow,transmitted);
+          outgoingLight *= mix(vec3(.84,.947,1.064),vec3(1.),smoothstep(-66.,39.,p.y));
         }
         // 分け目では毛の間に入る光が減る。曲げた頭頂の縫い目に強い反射を出さない。
         float part = smoothstep(85.,108.,p.y) * (1.-smoothstep(13.,38.,abs(p.x)));
