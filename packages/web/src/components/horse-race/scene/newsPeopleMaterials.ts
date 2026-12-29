@@ -1302,13 +1302,13 @@ export function personMaterial(
         // 粗い血色と同じ軸に毛穴を並べると手首の曲面に格子が見える。
         const mat3 axes = mat3(.36,-.48,.8, .8,.6,0., -.48,.64,.6);
         vec3 warp = vec3(detail.r,detail.b,dermis.b)-.5;
-        vec3 grain = texture(uDetail,axes*vDetailPos*8.13+9.7*warp).rgb;
+        vec3 grain = texture(uDetail,axes*vDetailPos*6.45+13.7*warp).rgb;
         float relief = fine*(grain.b-.5);
         float pores = fine*(1.-smoothstep(.37,.50,grain.g))*(1.-palm);
         float blood = dermis.r-.5+.51*(detail.b-.5);
         hand *= 1.+blood*vec3(.37,1.28,1.6)+.75*(detail.r-.5)
-                +fine*1.22*(grain.r-.5)+.54*relief-.092*pores;
-        detail.a += .34*relief-.094*pores-.18*fold;
+                +fine*.89*(grain.r-.5)+.54*relief-.092*pores;
+        detail.a += .24*relief-.094*pores-.18*fold;
         detail.b += 1.12*relief+.071*pores;
         hand *= 1.-.14*fold-joint*vec3(.0,.109,.106);
         palmSkin(hand,detail,palm);

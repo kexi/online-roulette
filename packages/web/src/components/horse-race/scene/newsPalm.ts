@@ -126,7 +126,8 @@ export const palmPattern = /* glsl */ `
     hand *= 1.-vec3(.063,.132,.115)*recess+.022*cuticle;
     hand = mix(hand,nailBed,nail);
     detail.a = mix(detail.a-.21*recess+.088*cuticle,.68-.137*x*x+.011*fine+.18*rim,nail);
-    detail.b = mix(detail.b+.083*recess,.224+.034*fine+.069*tip-.069*rim+.054*x*x,nail);
+    float polish = .254+.048*sin(.098*vPalm.x+.061*vPalm.y+uPalmVariation);
+    detail.b = mix(detail.b+.083*recess,polish+.027*fine+.069*tip-.069*rim+.054*x*x,nail);
   }
   float pad(vec2 p, vec2 size) {
     vec2 q = p/size;
