@@ -254,6 +254,15 @@ def shape_bob(points):
     chin = ease((-y - 70) / 41) * ease((z - 12) / 33) * ease((-x - 23) / 31)
     width += 4.6 * opening - np.sign(x) * (1.5 * ends + 2.9 * curl)
     depth += -9.5 * wing + 8.1 * curl - 4.5 * chin
+    # The lower edge in profile extends forward below the ear. Rotating
+    # the whole side would cover the eye and undo the temple registration.
+    hem = ease((-y - 61) / 57)
+    wrap = hem * ease((z - 7) / 38) * ease((abs(x) - 33) / 31)
+    depth += 10.6 * wrap
+    under = ease((abs(x) - 49) / 30) * hem**2
+    width += np.sign(x) * (under * (4.6 + 3.5 * back) - 3.3 * wrap)
+    width -= 2.6 * jaw
+    y = y - hem * (6.5 - 4.9 * back - 2.1 * wrap)
     return np.column_stack(
         [
             width + 2.3 * jaw + 2.8 * return_corner + 2.8 * round_back,
@@ -477,9 +486,9 @@ def comb_bob(path, seed):
     x[:], z[:] = x * np.cos(sweep) - z * np.sin(sweep), z * np.cos(sweep) + x * np.sin(sweep)
     # Keep the outer tips turning in under the bob. Straight extensions
     # beyond the hem turn into spikes against the collar in silhouette.
-    below = np.maximum(-y - 106, 0)
+    below = np.maximum(-y - 111, 0)
     outside = ease((np.hypot(x, z) - 51) / 37)
-    roll = (0.00027 + 0.00020 * seed) * below**2 * outside
+    roll = (0.00020 + 0.00015 * seed) * below**2 * outside
     x *= 1 - roll
     z *= 1 - roll
     y += (0.48 + 0.32 * seed) * np.maximum(below - 9, 0)
@@ -490,7 +499,14 @@ def comb_bob(path, seed):
     # Nearby locks share the same cut, but the loose tips vary in length.
     y += shift * 1.8 * ease((abs(x) - 41) / 36)
     local = np.sin(17 * arc + 0.63 * np.sin(8 * arc)) + 0.42 * np.sin(39 * arc)
-    y += shift * (2.6 * local + 3.7 * (seed - 0.5) + 2.1 - 1.6 * nape)
+    y += shift * (3.1 * local + 6.3 * (seed - 0.5) + 1.3 - 1.6 * nape)
+    # Tips on the exposed side turn in a little later than the lining.
+    # Vary the bend over the lock, without moving the roots of short hairs.
+    release = ease(np.linspace(0, 1, len(path)) / 0.63) * shift
+    sweep_out = (1.9 * local + 3.5 * (seed - 0.5)) * release
+    x += np.sin(arc) * sweep_out
+    z -= np.cos(arc) * sweep_out
+    z += 4.6 * release * ease((z - 12) / 41)
     # Only the outer few millimetres turn under. Tightening every layer
     # pushes the innermost tips into the collar during a head turn.
     radius = np.hypot(x, z + 8)
@@ -531,6 +547,34 @@ def fringe_lock(t, right, f):
     return line
 
 
+def cheek_wisps(guides, rng):
+    """Bridge the short fringe and the locks falling in front of the ear (mm)."""
+    # At jaw height the backing turns under. Extending it forward hides
+    # the cheek. Only the finer, individually rooted hairs cross that edge.
+    arc = CubicSpline(
+        [0, 0.18, 0.36, 0.55, 0.70, 0.86, 1],
+        [
+            [-14, 70, 77],
+            [-44, 29, 95],
+            [-60, -6, 93],
+            [-68, -34, 64],
+            [-69, -60, 58],
+            [-59, -91, 70],
+            [-41, -118, 90],
+        ],
+        bc_type="natural",
+    )
+    for i in range(19):
+        phase = i * 2.4
+        end = rng.uniform(0.55, 1.01)
+        t = np.linspace(0, end, 21)
+        path = arc(t)
+        layer = np.sin(phase) + rng.normal(0, 0.31)
+        path[:, 0] += (5.8 * layer + 1.9 * np.sin(t * 8 + phase)) * ease(t / 0.36)
+        path[:, 2] += (5.5 * layer + 4.8 * np.cos(t * 7 - phase)) * ease(t / 0.38)
+        guides.append((path, rng.uniform(0.18, 0.47), rng.random()))
+
+
 def jaw_wisps(guides, rng):
     """A light inner layer turns forward below the jaw in frames 340–376."""
     # Moving the cap would widen the whole hem. Only these fine ends
@@ -546,10 +590,10 @@ def jaw_wisps(guides, rng):
                     [46, 68, 67],
                     [73, 18, 65],
                     [76, -37, 53],
-                    [68, -77, 50],
-                    [58, -101, 56],
-                    [47, -111, 64],
-                    [39, -110, 71],
+                    [69, -78, 54],
+                    [59, -106, 62],
+                    [47, -119, 78],
+                    [36, -125, 94],
                 ],
                 dtype=float,
             )
@@ -561,7 +605,7 @@ def jaw_wisps(guides, rng):
             # These fine locks are added after fitting the main bob. Carry
             # the sweep through the cheek but let the tips turn forwards.
             path[:, 2] -= setback * ease((70 - path[:, 1]) / 66) * ease((path[:, 1] + 94) / 44)
-            path[:, 2] -= (7 if short_side else 10) * ease((-path[:, 1] - 78) / 35)
+            path[:, 2] -= (5 if short_side else 8) * ease((-path[:, 1] - 78) / 35)
             guides.append((path, rng.uniform(0.32, 1.36), rng.random()))
 
 
@@ -1361,6 +1405,7 @@ def build_hair(role, joint, eye_y, head):
         jaw_wisps(guides, groom_rng)
         baby_hairs(guides, undercoat, offset, groom_rng)
         temple_wisps(guides, groom_rng)
+        cheek_wisps(guides, np.random.default_rng(71))
     if crew:
         guides = [(seat_headband(path), width, seed) for path, width, seed in guides]
     strands = Mesh(f"{role}_Strands", location=joint)
