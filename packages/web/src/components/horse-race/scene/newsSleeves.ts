@@ -19,14 +19,30 @@ function pleat(distance: number) {
 // 袖付けの折り返し。縫い目からの距離と折り山の高さ（m）。
 // 半径を増やすだけでは布の両面が離れ、肩パッドのように膨らむ。
 const shoulderPleat = [
-  [-0.016, -0.001],
-  [-0.0115, 0.002],
-  [-0.006, 0.0063],
-  [-0.0005, 0.0076],
-  [0.005, 0.0065],
-  [0.011, 0.0015],
-  [0.019, 0],
+  [-0.0134, 0.00157],
+  [-0.01, 0.00334],
+  [-0.00579, 0.0052],
+  [-0.00152, 0.00591],
+  [0.00178, 0.00544],
+  [0.00383, 0.00316],
+  [0.00251, 0.00125],
 ] as const;
+
+// 前からは細い縦のひだ、真横からは滑らかな弧になる。半径だけを周期的に
+// 変えると輪郭が歯形になるため、余った長さは周方向にも寄せておく。
+function sleeveTuck(row: number, phi: number, sign: number) {
+  const section = shoulderPleat[row - 4];
+  if (!section) return;
+  const [run, rise] = section;
+  const phase = 11 * phi + 0.91 * Math.sin(4 * phi + 0.39 * sign) + 0.53 * Math.cos(3 * phi) + 0.56 * sign;
+  const ripple = Math.sin(phase) - 0.29 * Math.cos(7 * phi - 0.26 * sign);
+  return {
+    axial: run + 0.006 + (0.00052 + 0.125 * rise) * ripple,
+    pinch: 0.12 * rise * Math.cos(phase + 0.34 * (row - 7)),
+    side: rise * (0.892 + 0.103 * ripple),
+    lift: rise * (0.108 - 0.083 * ripple),
+  };
+}
 
 // 前腕の座標で手首近くの皮膚を計測する。手のひら全体を当たり判定に
 // 含めると、指を曲げるだけで袖口まで膨らむ。
@@ -270,17 +286,18 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
       // 部分は小さく寄せ、袖ぐりに沿う一本の硬い角にならないようにする。
       const flank = smoothstep(Math.abs(front), 0.1, 0.78);
       const ripple = Math.sin(6.5 * front + side) + 0.42 * Math.cos(4 * front);
-      const height = (0.0066 + 0.00065 * lift.raised + 0.00072 * ripple) * (1 - extended) * (1 - 0.75 * lift.loaded);
+      const height = (0.00628 + 0.00055 * lift.raised + 0.00042 * ripple) * (1 - extended) * (1 - 0.75 * lift.loaded);
       const peak = 5.21 + 0.7 * lift.raised + 0.32 * ripple + 1.37 * flank;
-      const pinch = (1 - 0.43 * flank) * height;
+      const pinch = (1 - 0.46 * flank) * height;
       const rear = smoothstep(-front, 0.28, 0.88);
       for (let i = 2; i < 14; i++) {
-        const u = (i - peak) / (1.24 + 0.11 * lift.tucked);
-        const crest = Math.exp(-((u / 0.95) ** 2)) - 0.34 * Math.exp(-(((u + 1.54) / 1.19) ** 2));
-        const phase = 17 * front + side + 0.76 * Math.sin(5 * front + side) + 0.32 * u;
+        const u = (i - peak) / (1.26 + 0.086 * lift.tucked);
+        const crest = Math.exp(-((u / 0.95) ** 2)) - 0.136 * Math.exp(-(((u + 1.54) / 1.23) ** 2));
+        const phase = 19 * front + side + 0.7 * Math.sin(5 * front + side) + 0.58 * u;
         const bias = Math.sin(phase) - 0.27 * Math.cos(2 * phase);
-        const gather = 0.0023 * (0.34 + 0.66 * flank) * bias * Math.exp(-(((u - 0.9) / 2.25) ** 2));
-        const fold = 0.00145 * flank * Math.exp(-(((u - 3.6 * top) / 1.18) ** 2));
+        const gather =
+          (0.00213 + 0.00089 * (1 - extended)) * (0.15 + 0.85 * flank) * bias * Math.exp(-(((u - 0.9) / 2.25) ** 2));
+        const fold = 0.00127 * flank * Math.exp(-(((u - 3.6 * top) / 1.18) ** 2));
         panel.fromBufferAttribute(position, ids[i]);
         panel.addScaledVector(
           normal,
@@ -306,6 +323,7 @@ type SleeveSample = {
   gathers: number;
   elbow: number;
   wrinkle: number;
+  tuck: ReturnType<typeof sleeveTuck>;
 };
 
 function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
@@ -334,7 +352,8 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
     const phi = uv.getX(id) * Math.PI * 2;
     const c = Math.cos(phi),
       s = Math.sin(phi);
-    const sample = { id, phi, c, s, turn, ease: 0, creases: 0, gathers: 0, elbow: 0, wrinkle: 0 };
+    const tuck = gathered ? sleeveTuck(i, phi, sign) : undefined;
+    const sample = { id, phi, c, s, turn, ease: 0, creases: 0, gathers: 0, elbow: 0, wrinkle: 0, tuck };
     const upperSleeve = suit && i < 34;
     if (upperSleeve) {
       const bias = i + 2.8 * s + 1.1 * c + 0.8 * sign;
@@ -344,7 +363,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
     const { gather, crown } = rings[i];
     const phase = sign * (10 * phi + 0.72 * s) + 0.22 * i + 0.68 * Math.cos(3 * phi) - 1.8;
     sample.gathers =
-      (0.0062 * gather + 0.0028 * crown) * (Math.sin(phase) + 0.21 * Math.cos(2 * phase)) +
+      (0.0072 * gather + 0.0028 * crown) * (Math.sin(phase) + 0.21 * Math.cos(2 * phase)) +
       0.0017 * Math.sin(5 * phi + 0.062 * i + sign);
     sample.wrinkle = Math.sin(0.71 * i + 4.1 * s + 2.2 * c + sign);
     const slant = i + 3.9 * c + sign * (3.3 * s - 0.41);
@@ -543,7 +562,6 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
       const folds = (0.18 + 0.72 * smoothstep(i, 10, 28)) * (1 - 0.53 * (1 - bend) * Math.exp(-(((i - 32) / 12) ** 2)));
       const band = smoothstep(i, 46, 49);
       const { gather, crown } = ring;
-      const tuck = gathered ? shoulderPleat[i - 4] : undefined;
       const envelope = smoothstep(i, 0, 8) * (1 - band);
       const taper = smoothstep(i, 31, 49);
       const tension = extended * smoothstep(i, 9, 17) * (1 - smoothstep(i, 27, 41));
@@ -594,7 +612,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
       const hangingPleat = lift.tucked * smoothstep(i, 11, 15) * (1 - smoothstep(i, 31, 40));
       const slack = lift.loaded * Math.exp(-(((i - 14) / 6.6) ** 2));
       for (const sample of ring.samples) {
-        const { id, c, s, ease, phi } = sample;
+        const { id, c, s, ease, phi, tuck } = sample;
         radial.copy(ring.seam).multiplyScalar(c).addScaledVector(ring.cross, s);
         const movement = wind.fromBufferAttribute(position, id).sub(a.fromBufferAttribute(rest, id));
         const shift = gathered ? 0 : movement.dot(a.fromBufferAttribute(contact, id));
@@ -642,13 +660,13 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
                 strain *
                 smoothstep(i, 12.5, 17) *
                 (1 - smoothstep(drop, 0.59, 0.97)) *
-                (0.0147 * pleat((i - 18.8 + 5.5 * drop - 0.6 * sign) / (1.99 * span)) +
-                  0.0113 * pleat((i - 27 + 6.7 * drop + 0.8 * sign) / (2.16 * span)) +
-                  0.0056 * pleat((i - 38.1 + 6.9 * drop) / 1.71));
+                (0.0164 * pleat((i - 18.6 + 5.13 * drop - 0.6 * sign) / (1.9 * span)) +
+                  0.0129 * pleat((i - 26.5 + 7.15 * drop + 0.8 * sign) / (2.07 * span)) +
+                  0.0068 * pleat((i - 37.7 + 7.45 * drop) / 2.06));
           const seamAngle = sign * phi + 0.018 * (i - 14) + 1.35 * wind.dot(radial);
           const fluting = !loose
             ? 0
-            : loose * strain * (0.0025 * Math.sin(4 * seamAngle + c) + 0.0012 * Math.cos(6 * seamAngle - 0.1 * i));
+            : loose * strain * (0.0032 * Math.sin(4 * seamAngle + c) + 0.0018 * Math.cos(6 * seamAngle - 0.1 * i));
           // カフスのギャザーは手首に固定し、たるむ側だけ短辺を深く畳む。
           const gathers = sample.gathers;
           const crease = 0.0032 * compression * sample.wrinkle;
@@ -719,15 +737,17 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
           radial.copy(base.seam).multiplyScalar(c).addScaledVector(base.cross, s);
           const height = -lift.gravity.dot(radial);
           const foldWeight = extended * smoothstep(height, -0.23, 0.48);
-          const ripple = Math.sin(8 * phi + 0.76 * c + sign) + 0.46 * Math.cos(5 * phi + 1.3);
-          const [run, rise] = tuck;
-          const pleatHeight = rise * (0.42 + 0.58 * height + 0.12 * ripple);
-          const axial = run + 0.006 - 0.01 * height + (0.0007 + 0.14 * rise) * ripple;
+          // 真横から見える薄い返しを袖ぐり一周に延ばすと、腕の前後に黒い溝が残る。
+          const release = i > 8 ? 0.00145 * (i - 8) ** 2 * (1 - smoothstep(height, 0.39, 0.94)) : 0;
+          const axial = tuck.axial - 0.01 * height + release;
+          const pleatHeight = tuck.side + height * tuck.lift;
           fold
             .copy(base.center)
             .addScaledVector(base.axis, axial + 0.002 * lift.gravity.dot(base.axis))
-            .addScaledVector(lift.gravity, -0.002)
-            .addScaledVector(radial, 0.055 + pleatHeight);
+            .addScaledVector(lift.gravity, -0.00225)
+            .addScaledVector(radial, 0.05565 + pleatHeight)
+            .addScaledVector(base.seam, -s * tuck.pinch)
+            .addScaledVector(base.cross, c * tuck.pinch);
           p.lerp(fold, foldWeight);
         }
         if (gathered) {

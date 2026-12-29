@@ -1426,6 +1426,39 @@ it("藤沢の袖山は着席しても小さなひだが残り、水平に伸ば�
   }
 });
 
+it("藤沢が腕を水平に張ると袖山の端が薄い弧を描いて地布の上に返る", async () => {
+  const actor = await buildActor("sub");
+  const blouse = mesh(actor.group, "StudioBlouse") as THREE.SkinnedMesh;
+  const { _cloth: cut, uv } = blouse.geometry.attributes;
+  actor.update(1 / 30, sampleAction("tpose", 1.24));
+  actor.group.updateMatrixWorld(true);
+  for (const side of [-1, 1]) {
+    const arc = new Map<number, THREE.Vector3[]>();
+    for (let i = 0; i < cut.count; ++i) {
+      const crown = cut.getY(i) === side && cut.getW(i) < -0.87;
+      if (!crown) continue;
+      const angle = Math.round(uv.getX(i) * 72);
+      const row = Math.round(uv.getY(i) * 56);
+      const points: THREE.Vector3[] = arc.get(angle) ?? [];
+      points[row] = blouse.getVertexPosition(i, new THREE.Vector3());
+      arc.set(angle, points);
+    }
+    // 上からの高さだけでは、身頃から上腕までを丸く膨らませた形も合格する。
+    const returns: number[] = [];
+    for (const p of arc.values()) {
+      const rise = p[7].y - p[10].y;
+      expect(rise).toBeGreaterThan(0.003);
+      expect(rise).toBeLessThan(0.0105);
+      returns.push(side * (p[9].x - p[10].x));
+    }
+    expect(arc.size).toBeGreaterThan(9);
+    const mean = returns.reduce((sum, dx) => sum + dx, 0) / returns.length;
+    expect(mean).toBeGreaterThan(0.0004);
+    expect(mean).toBeLessThan(0.0038);
+  }
+  actor.dispose();
+});
+
 it("藤沢のTポーズでは袖口を手首に合わせ、後ろ中心の裾だけを開ける", async () => {
   const actor = await buildActor("sub");
   const { group } = actor;
