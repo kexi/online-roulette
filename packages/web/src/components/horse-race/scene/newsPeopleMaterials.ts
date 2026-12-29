@@ -124,7 +124,7 @@ const filmFeatures = [
 
 const faceDetail = /* glsl */ `
   varying vec2 vAnatomy, vLid;
-  varying float vJaw;
+  varying float vJaw, vLipStretch;
   uniform vec4 uFilmFeatures[${filmFeatures.length}];
   vec2 filmPoint(int index, float side) {
     vec4 point = uFilmFeatures[index];
@@ -417,6 +417,31 @@ const faceColor = /* glsl */ `
   float blush = skinFront*(1.-lip)*exp(-dot(cheekbone,cheekbone))*smoothstep(8.,17.,-p.y);
   float warmth = clamp(5.*(dermis.r-.5)+2.*(dermis.b-.49),-.65,.65);
   diffuseColor.rgb *= 1.+blush*(vec3(.02,-.023,-.015)+warmth*vec3(.043,-.062,-.052));
+  // 固定の線を焼くと無表情でも口の横にしわが残る。まぶたにも使う
+  // 上下変位から、頬が持ち上がって鼻翼に寄った部分の圧縮を拾う。
+  float creaseT = clamp((-p.y-(39.+8.*mainAnchor))/33.,0.,1.);
+  float creaseX = 16.7+3.1*mainAnchor+creaseT*(23.6-10.3*creaseT);
+  float cheekArc = abs(p.x)-creaseX+.56*sign(p.x)+3.6*(detail.r-.49);
+  float compression = smoothstep(.27,3.86,-vLid.x+.62*vJaw+1.3*vLipStretch);
+  float smileSpan = front*(1.-lip)*(1.-inside)*compression*
+    smoothstep(0.,.22,creaseT)*(1.-smoothstep(.67,1.,creaseT));
+  float creaseEdge = exp(-pow(abs(cheekArc)/2.49,2.));
+  float softBank = exp(-pow(abs(cheekArc-3.94)/3.51,2.));
+  float cheekFold = smileSpan*(creaseEdge-.33*softBank)*(.95+.22*warmth);
+  diffuseColor.rgb *= 1.-vec3(.084,.122,.15)*cheekFold;
+  // 下唇がせり出すと顎先との間に影が落ちる。顎を引いて開くと溝は伸びる。
+  vec2 lipChin = vec2(p.x/15.4,(p.y+76.+.004*p.x*p.x)/4.8);
+  float lipHollow = skinFront*(1.-lip)*exp(-dot(lipChin,lipChin));
+  diffuseColor.rgb *= 1.-(.104+.17*max(0.,-vLipStretch)-.15*vJaw)*lipHollow;
+  // 皮膚の浅い色素斑を目の縁や唇に乗せない。頬と鼻で密度を変え、
+  // 溝の細かいところは画素幅に合わせて粗さと色の変化を減らす。
+  float grainArea = exterior*front*(1.-lip)*(1.-eyeArea);
+  float melanin = smoothstep(.527,.555,lobule.r+.37*(detail.b-.50));
+  float mottling = (.18+.56*cheek+.33*nose)*(melanin-.092);
+  float grainMask = grainArea*(1.-smoothstep(.53,1.51,footprint));
+  float mottled = grainMask*mottling*(.64+.47*warmth);
+  diffuseColor.rgb *= 1.-vec3(.194,.276,.313)*mottled
+    +grainArea*flushVariation*vec3(.19,.81,.85) +grainMask*(1.37*relief-.127*pore);
   ${lipSurface}
   float bow = skinFront*(1.-smoothstep(8.,22.,abs(p.x)))*(1.-smoothstep(1.,7.,abs(p.y+54.)));
   diffuseColor.rgb += bow * .082 * neckPixel;
@@ -472,7 +497,7 @@ const faceColor = /* glsl */ `
   // 個人の写真にある細かい溝だけを高さ・粗さに伝える。頬の大きい陰影は除く。
   float fine = clamp(dot(photo-low,vec3(.3,.6,.1)),-.08,.08)*front;
   detail.a = detail.a * (1.-lip*.68) + fine*1.35*(1.-ink) + grain.g*contour-.16*folds+.07*skinRoll;
-  detail.a += .131*lipLine-.09*pore+(1.27+.59*neckGrain+.55*pinna)*relief+.035*browHair+.038*lashes;
+  detail.a += .131*lipLine-.113*pore-.116*cheekFold+1.14*grainMask*relief+(1.27+.59*neckGrain+.55*pinna)*relief+.035*browHair+.038*lashes;
 `;
 
 const hairColor = /* glsl */ `
@@ -1515,7 +1540,7 @@ export function personMaterial(
     roughness: hair
       ? "roughnessFactor += 0.16 * (detail.b - 0.5) + .14*smoothstep(78.,111.,p.y) + closeHair*.092;"
       : `float tZone = (1.-smoothstep(8., 28., abs(p.x))) * front;
-         float skinSheen = .73*relief+.063*pore-.044*lipLine+.42*surfaceMask*(dermis.b-.49);
+         float skinSheen = .57*mottled+(.73+.42*grainMask)*relief+.063*pore-.044*lipLine+.42*surfaceMask*(dermis.b-.49);
          float pinnaMatte = ear*(.043+.129*smoothstep(0.,.26,earCanal));
          float lipGloss = lip*(.12-.019*sub)+.084*wet;
          roughnessFactor = clamp(roughnessFactor + (.24+.68*sub)*(detail.b-.5) - lipGloss - .08*tZone - fine*.48 + skinSheen-localSheen+pinnaMatte, .32-.031*wet,.76);`,
@@ -1535,16 +1560,19 @@ export function personMaterial(
          reflectedLight.directDiffuse *= 1.-vec3(.12,.237,.36)*inEar;`
       );
       shader.vertexShader =
-        "varying vec2 vAnatomy, vLid; varying float vJaw;\n" +
+        "varying vec2 vAnatomy, vLid; varying float vJaw, vLipStretch;\n" +
         shader.vertexShader.replace("#include <uv_vertex>", "#include <uv_vertex>\nvAnatomy = uv1;").replace(
           "#include <morphtarget_vertex>",
           `#include <morphtarget_vertex>
              vLid = vec2(0.);
              vJaw = 0.;
+             vLipStretch = 0.;
              #if defined(USE_MORPHTARGETS) && !defined(USE_INSTANCING_MORPH)
                // newsHead の先頭モーフは Blink。視線や首の回転を含めると閉眼位置がずれる。
                vLid = vec2((position.y-transformed.y)*1000.,morphTargetInfluences[0]);
                vJaw = morphTargetInfluences[1];
+               // 唇の開閉とは別に、左右の変位を使って横引きとすぼめを見分ける。
+               vLipStretch = clamp((transformed.x-position.x)*sign(position.x)*210.,-1.,1.);
              #endif`
         );
     };

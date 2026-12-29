@@ -136,7 +136,7 @@ const gums = /* glsl */ `
   diffuseColor.rgb=mix(vec3(.218,.052,.040),vec3(.423,.113,.129),tongue);
   diffuseColor.rgb*=1.+papilla*.52-.31*ridge*tongue+.19*pits-.45*(1.-vCrown.y)*tongue;
   detail.a+=.71*papilla+.45*pits-.19*ridge;
-  float exposure=exp2(-.091*recess)*reveal*(.51+1.1*tongue);
+  float exposure=exp2(-.080*recess)*reveal*(.51+1.24*tongue);
   exposure*=mix(.63,1.,smoothstep(.0,.86,vCrown.y));
 `;
 
@@ -184,9 +184,11 @@ export function oralMaterial(role: Person, teeth: boolean, texture: THREE.Data3D
       outgoingLight=exposure*(transmitted+flash*relief)+.35*indirect*exp2(-.18*recess);
     #else
       float dew=glisten(normal,vViewPosition,.17)*tongue;
-      vec3 fill=indirect*(1.68-.12*tongue);
+      // 唇の隙間が広いほど、頬の内側の赤い拡散光が舌背にも届く。
+      float openMouth=smoothstep(.82,8.2,opening);
+      vec3 fill=indirect*(1.68+tongue*(1.49*openMouth-.03));
       float droplets=dew*clamp(1.+3.64*papilla-1.14*pits,.16,1.8);
-      outgoingLight=exposure*(.59*totalDiffuse+.67*saliva/(1.+8.*saliva)+fill+.115*droplets)+.195*indirect;
+      outgoingLight=exposure*(.59*totalDiffuse+.67*saliva/(1.+8.*saliva)+fill+.225*droplets)+.195*indirect;
     #endif`,
   });
   const prepare = material.onBeforeCompile;
@@ -229,6 +231,9 @@ export const lipSurface = /* glsl */ `
   float mainFold=smoothstep(.42,.99,groove);
   float fineFold=cos(11.36*pos+2.2*crinkle+11.72*skinGrain.r);
   float lipLine=veil*((.265-mainFold)*(.65*broken+.22)+.21*fineFold+1.12*(skinGrain.g-.5));
+  // すぼめた唇の中央では縦じわの間隔が狭くなる。
+  float rounding = max(0.,-vLipStretch);
+  lipLine *= 1.+.78*rounding;
   vec3 blood=vec3(.614,.172,.159);
   vec3 filmColor=mix(blood,vec3(.437,.156,.122),upperLip);
   float lightStain=smoothstep(.32,.71,diffuseColor.g)*(1.-upperLip);
@@ -263,14 +268,15 @@ export const lipLighting = /* glsl */ `
   vec3 rim=totalDiffuse*(1.-.28*softRim)+wetLight*(1.-.77*softRim);
   float glossArea=wet+.38*(1.-upperLip)*creaseMask*(1.-softRim);
   float meniscus=glisten(normal,vViewPosition,roughnessFactor);
-  float dew=glossArea*meniscus*(.241-.041*sub)*clamp(1.+1.37*lipLine,.21,1.83);
+  float dew=glossArea*meniscus*(.321-.020*sub+.082*rounding)*clamp(1.+1.37*lipLine,.21,1.83);
   vec3 thinLight=normalize(mat3(viewMatrix)*uLipFill-.59*viewMatrix[1].xyz);
   float lowerPanel=softBox(reflect(-normalize(vViewPosition),normal),thinLight,viewMatrix[1].xyz,.196);
-  float glaze=lowerPanel*upperLip*(1.-softRim)*creaseMask*(.078+.051*lipLine);
+  float glaze=lowerPanel*upperLip*(1.-softRim)*creaseMask*(.095+.064*lipLine);
   rim+=vec3(.99,.914,.843)*(dew+glaze)*(1.-.73*seal);
   outgoingLight=mix(outgoingLight,rim,lip);
   float scatter=dot(totalDiffuse,vec3(.4,.5,.1));
   float depth=smoothstep(56.,101.,p.z);
   vec3 reflected=vec3(.038,.0065,.0048)*(.34+.54*depth+min(.38,2.7*scatter));
+  reflected+=vec3(.020,.0039,.0025)*smoothstep(.08,.70,vJaw)*(.38+.62*depth);
   outgoingLight=mix(outgoingLight,reflected,backMouth);
 `;
