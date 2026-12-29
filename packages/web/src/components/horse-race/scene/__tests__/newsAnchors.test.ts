@@ -1974,8 +1974,8 @@ it.each(cast)("ダンス中に%sの足が滑らず、腰と両手が独立して
   actor.dispose();
 });
 
-function headSurface(group: THREE.Group) {
-  const face = mesh(group, "Face").geometry;
+function headSurface(group: THREE.Group, name = "Face") {
+  const face = mesh(group, name).geometry;
   const skin = face.getAttribute("position");
   const indices = face.index!.array;
   const scalp = new Octree();
@@ -2055,7 +2055,30 @@ it.each(cast)("%sの髪の全レイヤーで毛根が頭皮の三角形から0.1
   actor.dispose();
 });
 
-it.each(["main", "AD"] as const)("%sの左右のもみあげが強風でも肌から2.5mm以内に留まる", async role => {
+it("男性キャスターの後頭部は斜め後ろから見ても頭皮より先に髪の下地に当たる", async () => {
+  const actor = await buildActor("main");
+  const scalp = headSurface(actor.group);
+  const hair = headSurface(actor.group, "HairM");
+  // 頭皮から毛先までの距離は、頭皮が毛を突き抜けても正の値になる。
+  // 後頭部の左右を外側から横切り、肌と髪のどちらが手前にあるかを比べる。
+  const ray = new THREE.Ray();
+  let clearance = Infinity;
+  for (let angle = -60; angle <= 60; angle += 2) {
+    const rad = THREE.MathUtils.degToRad(angle);
+    ray.direction.set(Math.sin(rad), 0, Math.cos(rad));
+    for (let up = 10; up <= 62; up += 2) {
+      ray.origin.set(0, 0.092 + up / 1000, -0.008).addScaledVector(ray.direction, -0.15);
+      const face = scalp.rayIntersect(ray);
+      const cap = hair.rayIntersect(ray);
+      if (!face || !cap) throw new Error(`後頭部の面が欠けています ${angle}° ${up}mm`);
+      clearance = Math.min(clearance, face.distance - cap.distance);
+    }
+  }
+  expect(clearance).toBeGreaterThan(0.0005);
+  actor.dispose();
+});
+
+it.each(["main", "AD"] as const)("%sの左右のもみあげと耳上の生え際が強風でも肌から2.5mm以内に留まる", async role => {
   const actor = await buildActor(role);
   const eyeHeight = role === "AD" ? 0.123 : 0.092;
   const scalp = headSurface(actor.group);
@@ -2063,17 +2086,20 @@ it.each(["main", "AD"] as const)("%sの左右のもみあげが強風でも肌�
   const closest = new THREE.Vector3();
   const nearby: THREE.Triangle[] = [];
   const layers = ["HairM", "HairLocks", "Fibers"].map(name => {
-    const { position, restPosition } = mesh(actor.group, name).geometry.attributes;
+    const { position, restPosition, uv } = mesh(actor.group, name).geometry.attributes;
     const indices: number[] = [];
     const sides = new Set<number>();
+    const rim = new Set<number>();
     for (let i = 0; i < restPosition.count; i++) {
       const { x, y, z } = probe.center.fromBufferAttribute(restPosition, i);
       const belowTemple = Math.abs(x) > 0.059 && y < eyeHeight && z > 0.016 && z < 0.054;
-      if (!belowTemple) continue;
-      indices.push(i);
-      sides.add(Math.sign(x));
+      const aboveEar = name === "HairM" && uv.getY(i) === 1 && Math.abs(z) < 0.016 && Math.abs(x) > 0.059;
+      if (aboveEar) rim.add(Math.sign(x));
+      if (belowTemple) sides.add(Math.sign(x));
+      if (aboveEar || belowTemple) indices.push(i);
     }
     expect(sides.size, name).toBe(2);
+    expect(rim.size, name).toBe(name === "HairM" ? 2 : 0);
     return { name, position, indices };
   });
   for (const direction of [0, 90, 270]) {

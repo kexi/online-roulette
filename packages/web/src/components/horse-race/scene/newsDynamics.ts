@@ -312,11 +312,11 @@ class Lattice {
           : 0;
       // 短い産毛も毛先の UV は 1 になる。長い襟足と同じだけ動かすと頭頂で跳ね上がる。
       const crown = hair ? smoothstep(y - hair.eyeY, 0.014, 0.088) : 0;
-      // 短髪のもみあげは耳の手前に沿う。前髪と同じ振幅では肌から浮く。
+      // 耳の前だけを押さえると、短いもみあげに繋がる耳輪の上の下地が風で浮く。
       const sideburn = hair?.sideburns
         ? smoothstep(Math.abs(x), 0.049, 0.059) *
-          (1 - smoothstep(y - hair.eyeY, 0, 0.032)) *
-          smoothstep(z, 0.006, 0.016) *
+          (1 - smoothstep(y - hair.eyeY, 0.006, 0.032)) *
+          smoothstep(z, -0.037, -0.017) *
           (1 - smoothstep(z, 0.054, 0.074))
         : 0;
       // カフス・手元と着座部は動かさない。毛束は生え際で頭皮から離さない。

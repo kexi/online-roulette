@@ -487,7 +487,8 @@ const hairColor = /* glsl */ `
   float lowerFringe = curtain*(1.-smoothstep(-8.,13.,p.y+strand));
   // 耳の前は、下地まで残すと短い毛先が黒い三角に潰れる。
   float shortHair = (1.-bob)*smoothstep(54.,69.,abs(p.x))*smoothstep(8.,22.,p.z);
-  diffuseColor.a *= 1.-.79*shortHair*(1.-smoothstep(-9.,10.,p.y+strand));
+  // 透けを繰り返し模様で切ると耳当ての下に格子状の肌が出る。
+  diffuseColor.a *= 1.-.79*shortHair*(1.-smoothstep(-9.,7.,p.y+3.5*clump));
   if(diffuseColor.a<.12) discard;
   float safe = (1.-smoothstep(.11,.23,max(source.r,source.b))) * (1.-smoothstep(.038,.115,source.r-source.b));
   float fiber = vUv.x * 19. + 0.19 * sin(9.*vUv.y + vUv.x) + 0.12*sin(27.*vUv.x);
@@ -1530,6 +1531,12 @@ export function personMaterial(
           vec3 innerGlow = vec3(1.31,.95,.72)*dot(vec3(.213,.715,.072),outgoingLight);
           outgoingLight = mix(outgoingLight,innerGlow,transmitted);
           outgoingLight *= mix(vec3(.84,.947,1.064),vec3(1.),smoothstep(-66.,39.,p.y));
+        } else {
+          // 耳の上の折り返しでは外側の毛がリム光を遮る。下地まで同じ光を当てると青い帯になる。
+          float temple = smoothstep(60.,75.,abs(p.x))*(1.-smoothstep(16.,40.,p.y));
+          float tucked = temple*(1.-smoothstep(21.,58.,abs(p.z)));
+          vec3 shield = vec3(.039,.029,.023)*(1.+.51*clump+.17*fine);
+          outgoingLight = mix(outgoingLight,min(outgoingLight,shield),.87*tucked);
         }
         // 分け目では毛の間に入る光が減る。曲げた頭頂の縫い目に強い反射を出さない。
         float part = smoothstep(85.,108.,p.y) * (1.-smoothstep(13.,38.,abs(p.x)));

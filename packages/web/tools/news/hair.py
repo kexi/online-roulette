@@ -621,7 +621,13 @@ def main_crown(points):
     lift = high * (crest + 1.5 * np.sin(x / 8 + z / 13))
     roll = np.exp(-(((y - 73) / 37) ** 2)) * ease((np.abs(x) - 8) / 54)
     wide = x + np.sign(x) * roll * (10 - 2 * np.sign(x)) * (0.35 + 0.65 * front)
-    return np.column_stack([wide, y + lift, z + high * front * 4])
+    # 肩に向かう長い平行な筋を避けるため、後頭部は毛先の流れに沿ってうねらせる。
+    arc = np.arctan2(x, 7 - z)
+    wave = np.sin(9 * arc - 0.065 * y) + 0.48 * np.sin(19 * arc + 0.081 * y)
+    layer = ease((y + 9) / 39) * ease((23 - z) / 54) * ease(np.hypot(x, 7 - z) / 55)
+    wide += 2.4 * np.sin(arc) * wave * layer
+    depth = z - 2.7 * np.cos(arc) * wave * layer
+    return np.column_stack([wide, y + lift, depth + high * front * 4])
 
 
 def main_wave(t, right, layer):
@@ -721,24 +727,24 @@ def main_guides(guides, rng):
 
 
 def sideburn_guides(guides, rng):
-    # Taper the short growth in front of each ear. The backing stops
-    # above the tips, which are formed only by individual fine hairs.
+    # 浅い弧の先を頬に沿わせる。毛先を一点に集めると正面から
+    # 鋭い三角に見え、離しすぎると耳の軟骨を横切ってしまう。
     t = np.linspace(0, 1, 12)
     for side in (-1, 1):
-        for _ in range(72):
-            z = rng.uniform(14, 51)
-            end = rng.uniform(-32, -15) + 0.021 * (z - 30) ** 2
-            depth = (
-                z
-                + rng.uniform(1, 5) * np.sin(3 * t)
-                + (30 - z) * 0.36 * t
-                + rng.uniform(-6, 6) * t
-                - 1.7 * t * t
-            )
+        for i in range(72):
+            z = 15.5 + (i + rng.random()) * 28 / 72
+            depth = z + rng.uniform(-2.4, 2.4)
+            end = -4 - 23.5 * rng.random() ** 2.16 + 0.008 * (depth - 28) ** 2
+            wave = rng.uniform(-2.8, 2.8) * np.sin(t * np.pi)
+            start = rng.uniform(1, 18)
             path = np.column_stack(
-                (side * (71 + 3 * np.sin(t * np.pi)), rng.uniform(9, 30) * (1 - t) + end * t, depth)
+                (
+                    side * (71 + 3 * np.sin(t * np.pi)),
+                    start + t * (end - start),
+                    depth + (1 - t) * (3.6 - 0.16 * (z - 26)) + wave - 1.4 * np.sin(6 * t + 0.37 * z),
+                )
             )
-            guides.append((path, rng.uniform(0.23, 0.64), rng.random()))
+            guides.append((path, rng.uniform(0.68, 1.39), rng.random()))
 
 
 def crew_crown(points):
@@ -849,49 +855,161 @@ def crew_guides(guides, rng):
 
 
 def seat_headband(points):
-    # Match HairContact.headset in the rest pose. A hard clamp applied
-    # only at runtime makes the tips jump as soon as the simulation starts.
+    # バンドの内周から遠ざかるにつれて、押された毛束が徐々に厚みを取り戻す。
+    # 幅のある毛束の中心だけを拘束すると端の毛が機材を突き抜ける。
     x, y, z = points.T
-    band = ease((26 - abs(z - 8)) / 12) * ease((y - 3) / 9)
-    radius = np.hypot(x / 85.8, (y - 8) / 115.8)
-    scale = 1 - band * np.maximum(0, 1 - 1 / np.maximum(radius, 0.001))
-    return np.column_stack([x * scale, 8 + (y - 8) * scale, z])
+    radius = np.hypot(x / 86, (y - 8) / 116)
+    limit = 0.989 + 0.00068 * np.maximum(0, abs(z - 8) - 11.5) ** 2
+    dent = 0.048 * np.logaddexp(0, (radius - limit) / 0.048)
+    scale = 1 - ease((y - 1) / 7) * dent / np.maximum(radius, 0.001)
+    x = x * scale
+    y = 8 + (y - 8) * scale
+
+    # headset.py の片耳式の機材は左右で形が異なる。側頭部の薄い
+    # パッドは前方に傾き、イヤーカップは耳の上の髪だけを押さえる。
+    dy, dz = y - 28, z - 15
+    pad = np.hypot((dy - 0.06 * dz) / 13.8, (dz + 0.12 * dy) / 19.5)
+    lower = -81.3 - 0.06 * dz - 4.85 * np.maximum(0, pad - 0.82) ** 2
+    x += 1.8 * np.logaddexp(0, (lower - x) / 1.8)
+    dy, dz = y + 20.5, z - 1.5
+    cup = np.hypot((dy - 0.074 * dz) / 36.2, (dz + 0.122 * dy) / 27)
+    rim = 80.4 + 0.075 * dy - 0.26 * dz + 16 * np.maximum(0, cup - 0.84) ** 2
+    slider = 84.5 + 0.002 * (z - 8) ** 2 + 0.011 * (y - 24) ** 2
+    x -= ease((y + 19) / 10) * 1.8 * np.logaddexp(0, (x - np.minimum(rim, slider)) / 1.8)
+    return np.column_stack([x, y, z])
 
 
-def fit_sideburns(head, offset, *layers):
-    # A single elliptical ear cut leaves up to 18 mm between the skin
-    # and the sideburns. Fit both sides to the actor's own temple surface.
+def fit_nape(points, name, attributes, free, neck, surface):
+    # 襟の衝突だけで押し出すと全ての毛先が同じ半径に揃う。
+    # 首の中心からの方位と高さで実際の後頭部を引き、髪の層を残す。
+    x, y, z = points.T
+    # 後頭部は、下地がわずかに頭蓋の内側へ入るだけでも斜め後ろから地肌が透ける。
+    backing = name == "HairM"
+    region = free & (y < (72 if backing else -30)) & (z < -20)
+    if not region.any():
+        return False
+    along, depth = y[region], neck - z[region]
+    angle = np.arctan2(x[region], depth)
+    radius = np.hypot(x[region], depth)
+    blend = ease((-along - 30) / 18) * ease((-z[region] - 20) / 9)
+    if name == "Fibers":
+        seed = attributes["TEXCOORD_1"][region, 0]
+        angle += (0.14 * (seed - 0.5) + 0.043 * np.sin(11 * angle)) * blend
+    padding = {"HairM": 0.17, "HairLocks": 0.79, "Fibers": 1.26}[name]
+    if backing:
+        blend = np.maximum(blend, ease((72 - along) / 22) * ease((-z[region] - 21) / 16))
+        padding += 1.45 * ease((along + 41) / 21)
+    delta = surface(along, 60 * angle) + padding - radius
+    radius += np.nan_to_num(np.logaddexp(0, delta)) * blend
+    x[region] = np.sin(angle) * radius
+    z[region] = neck - np.cos(angle) * radius
+    return True
+
+
+def ear_curve(y, z, ear):
+    # 角度ごとに耳輪の最外点を拾い、細かな軟骨の起伏で毛先が跳ねるのを避ける。
+    depth = z[ear] + 5
+    height = y[ear] + 23
+    angle = np.arctan2(depth, height)
+    radius = np.hypot(depth, height)
+    samples = np.linspace(-2.9, 2.9, 141)
+    hull = np.max(radius - 77 * (samples[:, None] - angle) ** 2, axis=1)
+    return samples, gaussian_filter1d(hull, 1.4)
+
+
+def fit_sideburn(points, name, attributes, free, side, surface, contour):
+    # 耳の手前を一律に切ると耳の上が空洞になり、耳の後ろでは頭皮に埋まる。
+    x, y, z = points.T
+    region = free & (side * x > 50) & (y < 34) & (z > -58) & (z < 73)
+    if not region.any():
+        return False
+    along, front = y[region], z[region]
+    around = ease((front + 42) / 16) * ease((21 - front) / 8) * ease((along + 39) / 14)
+    theta = np.arctan2(front + 5, along + 23)
+    hem = np.interp(theta, *contour)
+    room = {"HairM": 1.96, "HairLocks": 2.8, "Fibers": 2.85}[name]
+    delta = np.logaddexp(0, hem + room - np.hypot(front + 5, along + 23)) * around
+    along += delta * np.cos(theta)
+    front += delta * np.sin(theta)
+    tuck = ease((front + 58) / 22) * ease((22 - front) / 9) * ease((along + 32) / 21)
+    blend = np.maximum(
+        ease((31 - along) / 25) * np.maximum(tuck, around), ease((34 - along) / 32) * ease((front - 7) / 9)
+    )
+    blend *= ease((73 - front) / 18) * ease((side * x[region] - 50) / 10)
+    radius = surface(along, front)
+    padding = {"HairM": 0.41, "HairLocks": 0.79, "Fibers": 0.98}[name]
+    outer = padding + 0.25 * np.sin(0.37 * front + 0.06 * along) + 0.63 * ease((along + 18) / 23)
+    length = attributes["TEXCOORD_0"][:, 1]
+    if name == "HairM":
+        outer *= 1 - 0.09 * around * ease((length[region] - 0.72) / 0.25)
+    if name == "Fibers":
+        # 同じ隙間で揃えると正面では数百本が1 mm未満に重なり黒い針になる。
+        # 頬では毛先を寝かせ、耳の縁には短く細い毛だけを残す。
+        seed = attributes["TEXCOORD_1"][region, 0]
+        short = -18 < z[-1] < 49 and y[-1] < 6 and side * x[-1] > 54
+        if short:
+            length[:] = 1 - (1 - length) ** (2.11 + 1.47 * seed[0])
+        curl = np.sin(np.pi * seed + 0.24 * front + 0.083 * along)
+        lift = 0.41 + 1.33 * curl**2 * (1 - 0.35 * ease((-along - 8) / 15))
+        outer += (lift - outer) * ease((6 - along) / 15) * ease((54 - front) / 12) * ease((front - 11) / 7)
+        attributes["TEXCOORD_1"][region, 1] *= 1 - (0.46 + 0.3 * np.maximum(tuck, around)) * blend
+    x[region] += side * np.nan_to_num(radius + outer - side * x[region]) * blend
+    y[region] = along
+    z[region] = front
+    return True
+
+
+def fit_short_hair(head, offset, crew, *layers):
     face = head.parts["Face"][0][0]
     x, y, z = ((face["POSITION"] - offset) * 1000).T
-    skin = (face["TEXCOORD_1"][:, 0] > -0.01) & (z > 2) & (z < 85) & (y > -53) & (y < 52)
+    neck = -4 if crew else -8
+    ear = face["TEXCOORD_1"][:, 0] < -0.01
+    back = ~ear & (z < neck + 5) & (y < 82) & (y > -116)
+    samples = np.column_stack((y[back], 60 * np.arctan2(x[back], neck - z[back])))
+    nape = LinearNDInterpolator(samples, np.hypot(x[back], neck - z[back]))
+    temples = []
     for side in (-1, 1):
-        temple = skin & (side * x > 41)
-        surface = LinearNDInterpolator(np.column_stack((y[temple], z[temple])), side * x[temple])
-        for layer in layers:
-            for name, parts in layer.parts.items():
-                for attributes, faces in parts:
-                    points = attributes["POSITION"]
-                    px, py, pz = ((points - offset) * 1000).T
-                    length = attributes["TEXCOORD_0"][:, 1]
-                    region = (side * px > 50) & (py < 34) & (pz > 7) & (pz < 73) & (length > 0)
-                    if not region.any():
-                        continue
-                    along = py[region]
-                    front = pz[region]
-                    blend = ease((34 - along) / 32) * ease((front - 7) / 9) * ease((73 - front) / 18)
-                    blend *= ease((side * px[region] - 50) / 10)
-                    radius = surface(along, front)
-                    padding = {"HairM": 0.41, "HairLocks": 0.79, "Fibers": 0.98}[name]
-                    outer = (
-                        padding + 0.25 * np.sin(0.37 * front + 0.06 * along) + 0.63 * ease((along + 18) / 23)
-                    )
-                    shift = np.nan_to_num(radius + outer - side * px[region])
-                    points[region, 0] += side * shift * 0.001 * blend
+        region = ~ear & (z > -58) & (z < 85) & (y > -63) & (y < 52) & (side * x > 41)
+        surface = LinearNDInterpolator(np.column_stack((y[region], z[region])), side * x[region])
+        temples.append((side, surface, ear_curve(y, z, ear & (side * x > 68))))
+
+    # 下地から毛束、毛束からガイドを作る途中で何度も押すと、
+    # 実際のバンドより深い溝になる。毛根を除く完成形に一度だけ当てる。
+    for layer in layers:
+        for name, parts in layer.parts.items():
+            for attributes, faces in parts:
+                vertices = attributes["POSITION"]
+                points = (vertices - offset) * 1000
+                free = attributes["TEXCOORD_0"][:, 1] > 0
+                if crew:
+                    points[free] = seat_headband(points[free])
                     if name == "Fibers":
-                        attributes["NORMAL"] = np.repeat(unit(np.gradient(points[::2], axis=0)), 2, axis=0)
-                        attributes["TEXCOORD_1"][region, 1] *= 1 - 0.72 * blend
-                    else:
-                        attributes["NORMAL"] = comb_normals(points, faces, offset[1])
+                        # パッドの少し外から風で滑り込む束もあるため、太い束だけ幅を抑える。
+                        width = attributes["TEXCOORD_1"][:, 1]
+                        ax, ay, az = points.T
+                        contact = ease((np.abs(ax) - 54) / 16) * ease((ay + 17) / 22)
+                        contact *= ease((51 - np.abs(az - 7)) / 15)
+                        width -= contact * np.maximum(0, width - 0.0014)
+                changed = fit_nape(points, name, attributes, free, neck, nape)
+                for temple in temples:
+                    changed |= fit_sideburn(points, name, attributes, free, *temple)
+                if not crew and not changed:
+                    continue
+                vertices[free] = points[free] * 0.001 + offset
+                if name == "Fibers":
+                    attributes["NORMAL"] = np.repeat(unit(np.gradient(vertices[::2], axis=0)), 2, axis=0)
+                else:
+                    attributes["NORMAL"] = comb_normals(vertices, faces, offset[1])
+
+
+def crop_sweep(angle, t, phase):
+    # 側頭部は耳の上から後ろに、後頭部は左右から緩く重ねる。
+    # 全ての層を頭頂から放射状に垂らすと、後ろ姿に縦筋が通ってしまう。
+    side = np.sin(angle)
+    side_flow = side * (0.99 * t - 0.75)
+    wave = (0.15 * np.sin(6.5 * t + phase) + 0.085 * np.sin(4 * t + angle * 9)) * np.sin(np.pi * t)
+    near_ear = ease((abs(angle) - 1.46) / 0.46)
+    return near_ear * (side_flow + wave) * ease((1.06 - t) / 0.36)
 
 
 def add_locks(mesh, role, surface, guides, eye_offset, scalp):
@@ -917,6 +1035,8 @@ def add_locks(mesh, role, surface, guides, eye_offset, scalp):
         theta = u + sway * sweep * np.sin(np.pi * t) + 0.002 * np.sin(6 * t + phase)
         # Keep guide roots and tips on the actual shaped hairline. Sampling
         # the original ellipsoid would lose the asymmetric part in profile.
+        if not bob:
+            theta += crop_sweep(angle, t, phase) / math.tau
         col = (theta % 1) * columns
         row = (start + t * (reach - start)) * rows
         line = sample_surface(dome, col, row)
@@ -943,8 +1063,6 @@ def add_locks(mesh, role, surface, guides, eye_offset, scalp):
         if long_lock:
             line[:, 0] *= 1 - rng.uniform(0.04, 0.14) * t**6
             line[:, 2] += rng.uniform(-0.002, 0.008) * t**6
-        if role == "AD":
-            line = seat_headband((line - [0, eye_offset, 0]) * 1000) * 0.001 + [0, eye_offset, 0]
         tangent = unit(np.gradient(line, axis=0))
         lateral = unit(np.cross(tangent, outward))
         crown = unit(np.cross(lateral, tangent))
@@ -1025,8 +1143,8 @@ def build_hair(role, joint, eye_y, head):
         else:
             bottom = np.interp(
                 degrees,
-                [0, 20, 36, 51, 59, 65, 73, 84, 97, 106, 118, 145, 180],
-                [72, 70, 60, 36, 8, -13, -8, 0, -3, -30, -65, -79, -81],
+                [0, 20, 36, 51, 59, 65, 73, 78, 85, 96, 106, 118, 145, 180],
+                [72, 70, 60, 36, 10, 0, -6, -4, 3, 3, -23, -59, -72, -76],
             )
             if crew:
                 bottom -= 24 * math.exp(-(((degrees - 36) / 21) ** 2))
@@ -1059,11 +1177,6 @@ def build_hair(role, joint, eye_y, head):
             theta -= math.copysign(0.125 * swept * curl, a)
             depth = math.cos(theta)
             rz += 7 * curl * swept
-        if crew:
-            # The headset compresses the hair under its band and ear pad.
-            contact = math.exp(-((depth * 105 / 13) ** 2))
-            rx -= 6.2 * contact
-            y -= 4.8 * contact * upper
         return np.array(
             (
                 (rx * crown + wave - roll) * math.sin(theta) - 9 * upper**3,
@@ -1120,12 +1233,22 @@ def build_hair(role, joint, eye_y, head):
         loose = i % 3 != 0
         start = rng.uniform(0.03, 0.50)
         end = rng.uniform(0.78, 1.025)
+        layered = not female and 1.2 < angle < math.tau - 1.2 and i % 5 in (1, 2, 3)
+        if layered:
+            start = 0.13 + 0.88 * start
+            end = min(0.94, start + 0.22 + 0.68 * (end - 0.78))
         path = []
         for t in np.linspace(0, 1, 16):
             s = min(0.97, start + t * (end - start))
-            p = cap(angle + (0.07 if female else 0.14) * math.sin(4 * t + angle), s)
+            turn = (0.07 if female else 0.14) * math.sin(4 * t + angle)
+            if not female:
+                turn += crop_sweep((angle + math.pi) % math.tau - math.pi, t, i * 2.4)
+            p = cap(angle + turn, s)
             n = unit(np.array((p[0], max(0, p[1] - 10), p[2] - 7)))
-            p += n * ((4.0 if loose else 2.2) * math.sin(t * math.pi) - 1.0)
+            lift = 4.0 if loose else 2.2
+            if layered:
+                lift += 3.2 + 2.6 * math.sin(i * 1.13)
+            p += n * (lift * math.sin(t * math.pi) - (0.25 if layered else 1.0))
             p[1] -= max(0, end - 1) * t**5 * 110
             path.append(p)
         lock(path, rng.uniform(0.08, 0.31) if loose else rng.uniform(3, 7))
@@ -1375,7 +1498,7 @@ def build_hair(role, joint, eye_y, head):
         guides = [(main_crown(path), width, seed) for path, width, seed in guides]
         main_guides(guides, groom_rng)
     if crew:
-        vertices = seat_headband(crew_crown((vertices - offset) * 1000)) * 0.001 + offset
+        vertices = crew_crown((vertices - offset) * 1000) * 0.001 + offset
         guides = [(crew_crown(path), width, seed) for path, width, seed in guides]
         crew_guides(guides, groom_rng)
         sideburn_guides(guides, groom_rng)
@@ -1400,14 +1523,17 @@ def build_hair(role, joint, eye_y, head):
         if female:
             guide[:, 1] -= 0.8 + 0.6 * bow
             guide[:, 2] -= 4 * t
+        else:
+            # 分け目の直上で止まる短い毛に、反対側に倒れる細い束を混ぜる。
+            curl = np.sin(np.pi * t) * np.sin(5 * t + i * 2.38)
+            guide[:, 1] += 3.8 * curl
+            guide[:, 2] += 4.7 * curl
         guides.append((guide, groom_rng.uniform(0.45, 0.84), groom_rng.random()))
     if female:
         jaw_wisps(guides, groom_rng)
         baby_hairs(guides, undercoat, offset, groom_rng)
         temple_wisps(guides, groom_rng)
         cheek_wisps(guides, np.random.default_rng(71))
-    if crew:
-        guides = [(seat_headband(path), width, seed) for path, width, seed in guides]
     strands = Mesh(f"{role}_Strands", location=joint)
     rooted = attach_guides(guides, scalp, offset)
     if female:
@@ -1421,6 +1547,19 @@ def build_hair(role, joint, eye_y, head):
             # Avoid sharp corners where the pinned roots meet the lifted
             # locks. Preserve the exact follicle and free end coordinates.
             path[1:-1] = gaussian_filter1d(path, 0.81, axis=0)[1:-1]
+        if not female:
+            # 正面から耳の後ろを見たとき、外周の長い線分が直線のまま空中を横切る。
+            # 側頭部で曲がる区間だけ当たり判定前のサンプルを補う。
+            x, y, z = ((path[:-1] + path[1:]) / 2).T
+            near = (abs(x) > 58) & (y > -24) & (y < 33) & (abs(z + 17) < 45)
+            length = np.linalg.norm(np.diff(path, axis=0), axis=1)
+            refine = np.flatnonzero(near & (length > 7.5))
+            if refine.size:
+                t = np.arange(len(path))
+                samples = [
+                    np.arange(1, count) / count + i for i, count in zip(refine, np.ceil(length[refine] / 7.5))
+                ]
+                path = CubicSpline(t, path)(np.sort(np.concatenate([t, *samples])))
         rows = len(path)
         direction = np.repeat(unit(np.gradient(path, axis=0)), 2, axis=0)
         points = np.repeat(path, 2, axis=0) * 0.001 + offset
@@ -1429,6 +1568,6 @@ def build_hair(role, joint, eye_y, head):
         params = np.tile([seed, spread], (rows * 2, 1))
         strands.add(points, faces_for_grid(rows, 2), "Fibers", uv, params, normal=direction)
     if not female:
-        fit_sideburns(head, offset, cap_mesh, strands)
+        fit_short_hair(head, offset, crew, cap_mesh, strands)
     trim_fibers(strands)
     return cap_mesh, strands
