@@ -868,6 +868,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
   const kind = crew ? 0 : silk ? 3 : cotton ? 2 : 1;
   const suit = kind === 1;
   const merino = role === "AnchorM" && suit;
+  const fittedJacket = name === "SleeveM" || name === "SuitM";
   const shirt = name === "Shirt";
   const polo = name === "StaffShirt";
   const tint = merino ? new THREE.Color("#424454") : cotton && !female ? new THREE.Color("#fbf9ff") : color;
@@ -903,7 +904,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
     },
     declarations: suit
       ? "varying vec4 vCut; uniform sampler2D uWool,uNap,uWeave,uJacquard;" +
-        (skirt ? "varying float vHandPressure;" : "")
+        (skirt ? "varying float vHandPressure;" : fittedJacket ? "varying float vSleeveFold;" : "")
       : "uniform vec3 uPattern;" + (shirt || silk || polo ? "varying vec4 vCut;" : ""),
     // 主照明の影に加えて、掌と生地の間にはスタジオからの間接光が入らない。
     lighting: skirt ? "outgoingLight *= 1.-vec3(.235,.28,.31)*vHandPressure;" : undefined,
@@ -920,13 +921,17 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
     material.onBeforeCompile = (shader, renderer) => {
       applyDetail.call(material, shader, renderer);
       shader.vertexShader =
-        (skirt ? "attribute float handPressure; varying float vHandPressure;\n" : "") +
+        (skirt
+          ? "attribute float handPressure; varying float vHandPressure;\n"
+          : fittedJacket
+            ? "attribute float sleeveFold; varying float vSleeveFold;\n"
+            : "") +
         "attribute vec4 _cloth; varying vec4 vCut;\n" +
         shader.vertexShader.replace(
           "#include <uv_vertex>",
           /* glsl */ `#include <uv_vertex>
           vCut = _cloth;
-          ${skirt ? "vHandPressure = handPressure;" : ""}
+          ${skirt ? "vHandPressure = handPressure;" : fittedJacket ? "vSleeveFold=sleeveFold;" : ""}
           #ifdef USE_ANISOTROPY
             // シルクの反射は縞と同じ地の目に沿わせる。
             vec2 axis = normalize(vec2(1., -mix(1.37,-.52,_cloth.z)));
@@ -967,8 +972,9 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
           `#ifdef RE_IndirectDiffuse
             float cap = sleeve * (1.-smoothstep(.130,.248,vCut.y));
             float side = panel * smoothstep(.085,.145,abs(p.x))*smoothstep(.8,.935,p.y);
-            float floorFacing = smoothstep(-.03,.69,-dot(geometryNormal,viewMatrix[1].xyz));
-            irradiance *= 1.+2.31*(cap+side)*floorFacing;
+            float floorFacing = smoothstep(.025,.84,-dot(geometryNormal,viewMatrix[1].xyz));
+            irradiance *= 1.+2.82*(cap+side)*floorFacing;
+            ${fittedJacket ? "irradiance *= 1.+.46*vSleeveFold; reflectedLight.directDiffuse *= 1.+.26*min(0.,vSleeveFold);" : ""}
           #endif
           #include <lights_fragment_end>`
         );

@@ -538,6 +538,88 @@ it("杉浦の袖を横や上に開いても脇身頃は胸に沿い、下のシ�
   actor.dispose();
 });
 
+it("杉浦の袖下から肩甲骨へ伸びる引きじわは腕を下ろすと消え、袖口の陰影に影響しない", async () => {
+  const actor = await buildActor("main");
+  const { sleeveFold, uv } = mesh(actor.group, "SleeveM").geometry.attributes;
+  const { sleeveFold: back, restPosition } = mesh(actor.group, "SuitM").geometry.attributes;
+  const shade = (action: "raise" | "program") => {
+    actor.update(1 / 30, sampleAction(action, 1.3));
+    let ridge = 0,
+      valley = 0,
+      shoulder = 0,
+      cuff = 0;
+    for (let i = 0; i < sleeveFold.count; i++) {
+      const depth = sleeveFold.getX(i);
+      ridge = Math.max(ridge, depth);
+      valley = Math.min(valley, depth);
+      const forearm = uv.getY(i) > 0.38;
+      if (forearm) cuff = Math.max(cuff, Math.abs(depth));
+    }
+    for (let i = 0; i < back.count; i++) {
+      const scapula = restPosition.getZ(i) < -0.06 && Math.abs(restPosition.getX(i)) < 0.11;
+      if (scapula) shoulder = Math.max(shoulder, Math.abs(back.getX(i)));
+    }
+    return { ridge, valley, shoulder, cuff };
+  };
+  const up = shade("raise");
+  expect(up.valley).toBeLessThan(-0.2);
+  expect(up.ridge).toBeGreaterThan(0.2);
+  expect(up.shoulder).toBeGreaterThan(0.2);
+  expect(up.cuff).toBe(0);
+  expect(shade("program")).toEqual({ ridge: 0, valley: 0, shoulder: 0, cuff: 0 });
+  actor.dispose();
+});
+
+it("杉浦が腕を横や上に開くと、脇の隣り合う袖と身頃で照明を受ける向きが連続する", async () => {
+  const actor = await buildActor("main");
+  const torso = actor.group.getObjectByName("Torso")!;
+  const patch = (name: string) => {
+    const garment = mesh(actor.group, name) as THREE.SkinnedMesh;
+    const { position, normal, skinIndex, skinWeight } = garment.geometry.attributes;
+    const { bones, boneInverses } = garment.skeleton;
+    const inverse = torso.matrixWorld.clone().invert();
+    const local = inverse.clone().multiply(garment.matrixWorld);
+    const rotation = bones.map((b, i) =>
+      new THREE.Matrix3().setFromMatrix4(inverse.clone().multiply(b.matrixWorld).multiply(boneInverses[i]))
+    );
+    const pts = [];
+    const p = new THREE.Vector3();
+    for (let i = 0; i < position.count; i++) {
+      garment.getVertexPosition(i, p).applyMatrix4(local);
+      const seam = p.x > 0.155 && p.x < 0.231 && p.y > -0.094 && p.y < 0.011 && Math.abs(p.z) < 0.044;
+      if (!seam) continue;
+      const n = new THREE.Vector3().fromBufferAttribute(normal, i);
+      const direction = n
+        .clone()
+        .applyMatrix3(rotation[skinIndex.getX(i)])
+        .multiplyScalar(skinWeight.getX(i))
+        .addScaledVector(n.applyMatrix3(rotation[skinIndex.getY(i)]), skinWeight.getY(i))
+        .normalize();
+      pts.push({ p: p.clone(), direction });
+    }
+    return pts;
+  };
+  for (const action of ["raise", "tpose"] as const) {
+    actor.update(1 / 30, sampleAction(action, 1.3));
+    actor.group.updateMatrixWorld(true);
+    const coat = patch("SuitM"),
+      arm = patch("SleeveM");
+    let near = 0,
+      aligned = 0;
+    for (const a of arm)
+      for (const b of coat) {
+        const neighbours = a.p.distanceToSquared(b.p) < 0.007 ** 2;
+        if (!neighbours) continue;
+        ++near;
+        const smooth = Math.abs(a.direction.dot(b.direction)) > Math.cos(Math.PI / 12);
+        if (smooth) ++aligned;
+      }
+    expect(near, action).toBeGreaterThan(12);
+    expect(aligned / near, action).toBeGreaterThan(0.8);
+  }
+  actor.dispose();
+});
+
 it("杉浦のラペルは挙手中も胸に沿い、刻みの両側が膨らまない", async () => {
   const actor = await buildActor("main");
   const torso = actor.group.getObjectByName("Torso")!;

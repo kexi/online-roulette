@@ -1,5 +1,5 @@
 import { complete, type Schedule } from "./newsAssembly";
-import { Bone, Group, MathUtils, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
+import { Bone, BufferAttribute, Group, MathUtils, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
 import type { TissueState } from "./newsTissue";
 
 interface Arm {
@@ -377,7 +377,7 @@ type SleeveSample = {
   tuck: ReturnType<typeof sleeveTuck>;
 };
 
-function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
+function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: BufferAttribute) {
   const { restPosition: rest, uv, position, _contact: contact, _cloth: cut } = mesh.geometry.attributes;
   const { arm } = lift;
   const sign = Math.sign(arm.start.x);
@@ -505,6 +505,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
     rotate.setFromUnitVectors(source.axis, dest.axis);
     dest.seam.copy(source.seam).applyQuaternion(rotate);
   };
+  let wasTaut = false;
   const shape = () => {
     if (gathered) {
       // 袖だけ別ボーンでスキニングすると袖ぐりで法線が割れる。腕で解いた
@@ -533,6 +534,9 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
     const taut = suit
       ? smoothstep(upper.dot(shoulderUp), -0.55, 0.02) * smoothstep(Math.abs(upper.dot(shoulderOut)), 0.3, 0.68)
       : 0;
+    // 引きじわが消えたフレームで値を戻し、着席中は毎フレームのGPU転送を避ける。
+    const shading = occlusion && (taut > 0 || wasTaut);
+    wasTaut = taut > 0;
     const slope = gathered ? 0.007 - 0.004 * lift.raised : 0.018 - 0.013 * lift.raised;
     b.set((gathered ? 0.005 : 0.013 - 0.012 * setIn) * sign, slope - 0.0032 * setIn, -0.002)
       .applyQuaternion(inverse)
@@ -616,6 +620,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
       const trim = setIn * smoothstep(i, 1, 8) * (1 - smoothstep(i, 20, 33));
       const pad = setIn * Math.exp(-(((i - 8.1) / 4.0) ** 2)) * smoothstep(i, 0, 3);
       const flatten = setIn * Math.exp(-(((i - 5.1) / 3.8) ** 2));
+      const tensionFan = support && taut ? taut * smoothstep(i, 2.8, 5.9) * (1 - smoothstep(i, 10.8, 15)) : 0;
       const hinge = overhead * (1 - smoothstep(i, 4, 13.7));
       const pullHeight = overhead ? overhead * smoothstep(i, 8, 12) * (1 - smoothstep(i, 21, 27)) : 0;
       // 脇側だけの生地が伸びる。袖下まで同じ折り山を足すと上腕中央が膨れる。
@@ -778,7 +783,27 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
             // 上腕と等しく持ち上げると、ラペルを横切る筒になってしまう。
             p.addScaledVector(shoulderUp, -0.0095 * hinge * (1 + 0.85 * underside));
             p.addScaledVector(shoulderFront, -0.018 * hinge * Math.max(0, front));
-            p.addScaledVector(shoulderOut, 0.007 * hinge * underside);
+            p.addScaledVector(shoulderOut, 0.0053 * hinge * underside);
+            p.addScaledVector(shoulderUp, 0.0024 * tensionFan * underside);
+            // 袖下の縫い目を支点に引かれた布は、脇底から前後へ扇状に開く。
+            // 袖を一周する山は肩を球状に見せるため、上側へ向けて浅くする。
+            let strain = 0;
+            if (tensionFan) {
+              const rise = radial.dot(shoulderUp);
+              const arc = smoothstep(-rise, -0.14, 0.52);
+              // 袖を張っても袖山のゆとりは消えない。高い側の肩だけ、
+              // 袖付けから肘に向かう浅いひだに逃がす。
+              const tuck = pleat((i - 8.6 + 2.2 * front + 0.64 * rise) / 1.85);
+              const slack = smoothstep(rise, -0.09, 0.88) * (0.0024 * tuck + 0.00075);
+              const trim = smoothstep(-front, 0.27, 0.92) * (1 - smoothstep(rise, 0.15, 0.91));
+              p.addScaledVector(radial, tensionFan * (slack - 0.0033 * trim));
+              const angle = front + 0.09 * (1 + rise) + 0.043 * overhead;
+              const rear = pleat(-(angle + 0.315 + (0.057 + 0.012 * overhead) * (i - 5)) / 0.205);
+              const chest = pleat((angle - 0.192 - 0.045 * (i - 5)) / 0.193);
+              strain = tensionFan * arc * (0.00305 * rear + 0.0027 * chest);
+              p.addScaledVector(radial, strain);
+            }
+            if (shading) occlusion.setX(id, MathUtils.clamp(strain / 0.0031, -1, 1));
             const arch = smoothstep(radial.dot(shoulderUp) + 0.87 * out - 0.47 * front, -0.07, 0.94);
             p.addScaledVector(shoulderUp, (0.029 - 0.0072 * forward) * arch * pad - 0.0038 * flatten * up);
             p.addScaledVector(shoulderFront, -0.023 * forward * arch * pad - 0.006 * flatten * front);
@@ -869,6 +894,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
         position.setXYZ(tip, fold.x, fold.y, fold.z);
       }
     }
+    if (shading) occlusion.needsUpdate = true;
     capFit?.shape(extended);
   };
   return { shape, finish: capFit?.finish };
@@ -1015,7 +1041,7 @@ export class SleeveFit {
       const tailoredBody = ["SuitM", "StaffShirt", "Shirt"].includes(mesh.name);
       const formal = mesh.name === "SuitM";
       const lined = formal || mesh.name === "Shirt";
-      type Pad = { chest: number; wedge: number; x: number; y: number; z: number };
+      type Pad = { chest: number; wedge: number; crease: number; shade: number; x: number; y: number; z: number };
       const vertices: { i: number; lift: Lift; dx: number; dy: number; dz: number; pad?: Pad }[] = [];
       const cuffs: { i: number; lift: Lift; radial: Vector3; depth: number; fitted: boolean; inner: boolean }[] = [];
       const gussets: {
@@ -1113,7 +1139,14 @@ export class SleeveFit {
           const wedge = formal
             ? 0.0048 * Math.exp(-(((Math.abs(x) - 0.113) / 0.033) ** 2)) * smoothstep(dy, -0.056, 0.024)
             : 0;
-          const outsideArmhole = weight === 0 && chest < 0.0001 && yoke === 0 && wedge < 0.0001;
+          const back = formal
+            ? smoothstep(-dz, 0.031, 0.062) *
+              smoothstep(Math.abs(x), 0.009, 0.072) *
+              (1 - smoothstep(Math.abs(x), 0.121, 0.17)) *
+              smoothstep(dy, -0.233, -0.151) *
+              (1 - smoothstep(dy, -0.017, 0.043))
+            : 0;
+          const outsideArmhole = weight === 0 && chest < 0.0001 && yoke === 0 && wedge < 0.0001 && back === 0;
           if (outsideArmhole) continue;
           const fold = Math.cos(97 * dy - 54 * Math.abs(x) + 26 * dz);
           const dart = (dy + 0.11 - 0.68 * (Math.abs(x) - 0.141)) / 0.018;
@@ -1126,7 +1159,8 @@ export class SleeveFit {
           const depth = lined ? 0.0018 + 0.001 * fold + 0.91 * pull : 0.013 + 0.003 * fold + pull;
           // 高く伸ばした腕の袖ぐりに布が集まる。前身頃と肩甲骨側で
           // 傾きを変えて、背中から胸まで平行な溝が続かないようにする。
-          let crease = 0;
+          let crease = 0,
+            blade = 0;
           if (formal) {
             const across = Math.abs(x) - 0.148;
             const face = Math.tanh(dz * 37);
@@ -1136,10 +1170,24 @@ export class SleeveFit {
               smoothstep(dy, -0.209, -0.159) *
               (1 - smoothstep(dy, 0.001, 0.038));
             const draw = dy + 0.082 - (0.54 + 0.15 * face) * across;
-            const upper = pleat((draw - 0.043 - 0.006 * side) / 0.019);
-            const lower = pleat((draw + 0.011 - 0.26 * across) / 0.016);
+            const upper = pleat((draw - 0.037 - 0.006 * side) / 0.017);
+            const lower = pleat((draw + 0.009 - 0.17 * across) / 0.017);
             crease =
-              face * fan * (0.36 + 0.64 * smoothstep(dz, -0.04, 0.04)) * (0.0007 + 0.0045 * upper + 0.0042 * lower);
+              face *
+              fan *
+              (0.00065 +
+                0.0031 * upper +
+                0.0032 * lower +
+                0.00225 * pleat((draw - 0.008 + 0.37 * across - 0.005 * face) / 0.012));
+            // 腕が外へ開くと肩甲骨と背の中心を結ぶ斜めの張力が生まれる。
+            // 背縫いの左右を同じ深さで通すと山形の折れ線になる。
+            const sweep = dy + 0.064 - 0.61 * across + 0.009 * side;
+            blade = 0.0048 * back * Math.exp(-(((dy + 0.052) / 0.067) ** 2) - ((across + 0.055) / 0.055) ** 2);
+            crease -=
+              back *
+              (0.0036 * pleat(sweep / 0.015) +
+                0.00255 * pleat((sweep + 0.043 - 0.18 * across) / 0.015) +
+                0.00215 * pleat((sweep - 0.021 + 0.34 * across) / 0.012));
           }
           vertices.push({
             i,
@@ -1152,7 +1200,9 @@ export class SleeveFit {
                   wedge,
                   x: -0.0028 * side * yoke,
                   y: 0.009 * yoke + 1.75 * wedge,
-                  z: (0.003 + 0.0025 * smoothstep(dz, -0.036, 0.041)) * yoke + crease,
+                  z: (0.003 + 0.0025 * smoothstep(dz, -0.036, 0.041)) * yoke - blade,
+                  crease,
+                  shade: MathUtils.clamp((crease * Math.sign(dz)) / 0.0045, -1, 1),
                 }
               : undefined,
             dx: side * weight * width,
@@ -1176,8 +1226,12 @@ export class SleeveFit {
         });
       }
       const samples = vertices;
-      const heads = sleeve || joined ? this.arms.map(lift => drapeSleeve(mesh, lift, crew)) : [];
+      const occlusion =
+        formal || mesh.name === "SleeveM" ? new BufferAttribute(new Int8Array(position.count), 1, true) : undefined;
+      if (occlusion) mesh.geometry.setAttribute("sleeveFold", occlusion);
+      const heads = sleeve || joined ? this.arms.map(lift => drapeSleeve(mesh, lift, crew, occlusion)) : [];
       const settle = joined ? relaxArmholes(mesh, this.arms) : undefined;
+      let wasPulled = false;
       this.fit.push(() => {
         if (sleeve) position.copyArray(mesh.geometry.attributes.simulatedPosition.array);
         for (const { i, lift, radial, depth, fitted, inner } of cuffs) {
@@ -1194,6 +1248,10 @@ export class SleeveFit {
             .addScaledVector(radial, radius);
           position.setXYZ(i, point.x, point.y, point.z);
         }
+        // 着席中の小さな腕振りは符号付き8ビットでゼロに丸まる。
+        // 明るさが変わらないのに毎フレーム転送しない。
+        const pulled = formal && this.arms.some(arm => arm.raised > 1 / 127);
+        const redraw = formal && (pulled || wasPulled) && occlusion;
         for (const { i, lift, dx, dy, dz, pad } of samples) {
           const { raised, reach, tucked } = lift;
           let x = position.getX(i) + raised * dx;
@@ -1202,11 +1260,15 @@ export class SleeveFit {
           if (pad) {
             x += pad.x * reach;
             y += pad.y * reach + pad.wedge * tucked;
-            z += pad.z * reach + pad.chest * tucked;
+            const strain = 0.52 * reach + 0.48 * raised;
+            z += pad.z * reach + pad.chest * tucked + pad.crease * strain;
+            if (redraw) redraw.setX(i, pad.shade * strain);
           }
           position.setXYZ(i, x, y, z);
         }
         position.needsUpdate = true;
+        if (redraw) redraw.needsUpdate = true;
+        wasPulled = pulled;
         if (joined) for (const arm of this.arms) arm.followClavicle();
         for (const { i, lift, dx, dy, inset, gusset, spread, rear, dart, yoke, clavicle, blade, front } of gussets) {
           // 背中側まで脇を畳み切ると、肩甲骨から袖の間に谷が残る。
