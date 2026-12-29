@@ -747,7 +747,22 @@ const silkTie = /* glsl */ `
     detail.a += .18*thread-.1*edge;
 `;
 
-const fabricLight = (shirt: boolean, silk: boolean) => /* glsl */ `
+// 襟ゴムの畝は襟の織り方向を向く。胴の杢糸で代用すると口端まで平らな輪に見える。
+const ribBinding = /* glsl */ `
+    if(vCut.w>.9){
+      float warp=atan(vCut.x,vCut.y)*27.37324;
+      float span=vCut.z;
+      float resolved=1.-smoothstep(.34,.83,27.37324*length(fwidth(vCut.xy)));
+      float knit=cos(6.283185*(warp+.064*sin(112.*span)))*resolved;
+      float thread=cos(3.141593*warp)*resolved;
+      float join=exp(-pow(abs(span-.055)*31.,2.));
+      float seam=exp(-pow(abs(span-.118)*46.,2.))*(.55+.45*thread);
+      diffuseColor.rgb *= (.99+.14*knit-.36*join+.23*seam)*(1.-.185*smoothstep(.82,1.,span));
+      detail.a+=.18*knit-.24*join+.19*seam;
+    }
+`;
+
+const fabricLight = (shirt: boolean, silk: boolean, polo: boolean) => /* glsl */ `
   vec3 p = vDetailPos * 0.037;
   float y = uPattern.y - p.y;
   float x = abs(p.x);
@@ -760,6 +775,7 @@ const fabricLight = (shirt: boolean, silk: boolean) => /* glsl */ `
     diffuseColor.rgb *= 1.39*(1.+marl);
     diffuseColor.rgb += vec3(.006,.0065,.0066)*(1.+.26*roll);
     detail.a += .33*(jersey.g-.5);
+    ${polo ? ribBinding : ""}
   } else if (uPattern.x < 2.5) {
     ${
       shirt
@@ -811,6 +827,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
   const suit = kind === 1;
   const merino = role === "AnchorM" && suit;
   const shirt = name === "Shirt";
+  const polo = name === "StaffShirt";
   const tint = merino ? new THREE.Color("#424454") : cotton && !female ? new THREE.Color("#fbf9ff") : color;
   const material = new THREE.MeshPhysicalMaterial({
     color: tint,
@@ -845,10 +862,10 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
     declarations: suit
       ? "varying vec4 vCut; uniform sampler2D uWool,uNap,uWeave,uJacquard;" +
         (skirt ? "varying float vHandPressure;" : "")
-      : "uniform vec3 uPattern;" + (shirt || silk ? "varying vec4 vCut;" : ""),
+      : "uniform vec3 uPattern;" + (shirt || silk || polo ? "varying vec4 vCut;" : ""),
     // 主照明の影に加えて、掌と生地の間にはスタジオからの間接光が入らない。
     lighting: skirt ? "outgoingLight *= 1.-vec3(.235,.28,.31)*vHandPressure;" : undefined,
-    color: suit ? suiting(merino) : fabricLight(shirt, silk),
+    color: suit ? suiting(merino) : fabricLight(shirt, silk, polo),
     roughness: suit
       ? `roughnessFactor=vCut.z<-.5 ? ${merino ? "localRoughness" : ".33"} : clamp(.78+1.28*(localRoughness-.86)+.12*(detail.g-.5),.41,.99);`
       : crew
@@ -856,7 +873,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
         : "roughnessFactor = clamp(roughnessFactor + .24*(detail.g-.5),.3,.98);",
     bump: 0.0002,
   });
-  if (suit || shirt || silk) {
+  if (suit || shirt || silk || polo) {
     const applyDetail = material.onBeforeCompile;
     material.onBeforeCompile = (shader, renderer) => {
       applyDetail.call(material, shader, renderer);

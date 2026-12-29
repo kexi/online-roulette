@@ -317,13 +317,47 @@ def tailored_front(body, coat, mat):
             coat.surface(np.stack(np.broadcast_arrays(px, py, pz), axis=2), mat, flip=True)
 
 
+def crew_collar(body, mesh, edge, phi):
+    # The throat sits behind the circular GNM seam and drops towards the
+    # sternum. A dress-shirt stand leaves a rigid shelf under the chin.
+    c, s = np.cos(phi), np.sin(phi)
+    front = np.maximum(0, c) ** 2
+    back = np.maximum(0, -c) ** 2
+    seat = 0.0556 - 0.0061 * front - 0.0011 * back
+    turn = body.shoulder + 0.0275 - 0.0096 * front + 0.00185 * back
+    roll = 0.00076
+    opening = np.stack((s * seat, turn, body.center + c * seat), axis=1)
+    # Sew the first row to the polo and roll the double knit under at the
+    # opening. A flat return catches the entire key light in a single line.
+    t = np.array([0, 0.055, 0.13, 0.24, 0.39, 0.56, 0.73, 0.87, 0.96, 1.0])[:, None]
+    # As the strap passes over the trapezius, its weight presses the
+    # binding into the shoulder. The throat remains rounder and softer.
+    inset = t + (1 - front) * 0.91 * t * (1 - t)
+    strip = edge[None] + inset[:, :, None] * (opening - edge)
+    strip[:, :, 1] = edge[:, 1] + t * (turn - edge[:, 1])
+    bevel = 0.00049 * np.exp(-(((t - 0.13) / 0.078) ** 2))
+    strip[:, :, 1] += np.sin(t * np.pi) * (0.00033 + 0.0011 * front + 0.00019 * np.cos(8 * phi))
+    strip[:, :, 1] += bevel * np.minimum(1, t / 0.09)
+    normal = np.stack((s, np.zeros_like(s), c), axis=1)
+    dip = np.array([0.18, 0.71, 1.27, 3.14])[:, None, None]
+    inset = np.array([0.52, 0.96, 0.98, -0.26])[:, None, None]
+    fold = opening - roll * (inset * normal + dip * [0, 1, 0])
+    ring = np.concatenate([strip, fold])
+    weave = np.zeros((*ring.shape[:2], 4))
+    weave[:, :, 0] = s
+    weave[:, :, 1] = c
+    weave[:, :, 2] = np.vstack([t, np.ones((4, 1))])
+    weave[:, :, 3] = 1
+    mesh.surface(ring, "StaffShirt", True, cloth=weave)
+
+
 def collar(body, mesh, mat, edge, outer=False):
     # Sew the stand directly to the neckline, carrying each lower vertex with
     # its panel. An independently placed cylinder leaves a gap at the shoulder.
     t = np.linspace(0, 1, 13)[:, None]
     a = np.arctan2(edge[:, 0], edge[:, 2] - body.center)
     front = np.maximum(0, np.cos(a))
-    rise = 0.026 if outer else 0.029 if body.female or body.crew else 0.034
+    rise = 0.026 if outer else 0.029 if body.female else 0.034
     top = body.shoulder + rise - front**2 * (0.038 if outer else 0.021)
     if body.female and not outer:
         top -= 0.014 * front**2
@@ -541,8 +575,10 @@ def outfit(body):
         shell[:, :, 2] += (
             0.003 * np.cos(phi) * np.sin(61 * y + 1.6 * np.sin(4 * phi)) * np.exp(-(((y - 1.04) / 0.21) ** 2))
         )
+        neckline = np.clip((y - body.shoulder + 0.044) / 0.059, 0, 1)
+        shell[:, :, 1] -= 0.0056 * np.maximum(0, np.cos(phi)) ** 2 * neckline**2
         polo = bodice(body, jacket, "StaffShirt", shell, y, phi, KNIT)
-        collar(body, jacket, "StaffShirt", polo[-1])
+        crew_collar(body, jacket, polo[-1], phi)
     else:
         mat = "JacketF" if body.female else "SuitM"
         inner = body.layer("Blouse" if body.female else "Shirt")

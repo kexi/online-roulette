@@ -2285,6 +2285,59 @@ it.each(["main", "AD"] as const)(
   }
 );
 
+it("ADのリブ襟は立位・俯き・ダンスで首を包み、輪の内側が開かない", async () => {
+  const actor = await buildActor("AD");
+  const face = mesh(actor.group, "Face") as THREE.SkinnedMesh;
+  const shirt = mesh(actor.group, "StaffShirt");
+  const torso = face.skeleton.getBoneByName("Torso")!;
+  const { _cloth: cut } = shirt.geometry.attributes;
+  const rim: number[] = [];
+  for (let i = 0; i < cut.count; i++) {
+    const x = Math.abs(cut.getX(i)),
+      z = Math.abs(cut.getY(i));
+    const meridian = Math.min(x, z, Math.abs(x - z)) < 0.001;
+    const folded = cut.getW(i) > 0.99 && cut.getZ(i) === 1;
+    if (meridian && folded) rim.push(i);
+  }
+  expect(rim.length).toBeGreaterThanOrEqual(8);
+  const shell = new THREE.BufferGeometry();
+  const sample = new THREE.Vector3(),
+    ray = new THREE.Raycaster();
+  const positions = new THREE.Float32BufferAttribute(new Float32Array(face.geometry.attributes.position.count * 3), 3);
+  shell.setAttribute("position", positions);
+  shell.setIndex(face.geometry.index);
+  const surface = new THREE.Mesh(shell, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  for (const pose of [
+    sampleAction("stand", 1.3, true),
+    sampleAction("bow", 1.3, true),
+    sampleFrame(dance, 525).actors[2],
+    sampleFrame(dance, 568).actors[2],
+  ]) {
+    actor.update(1 / 30, pose);
+    actor.group.updateMatrixWorld(true);
+    const relative = torso.matrixWorld.clone().invert();
+    const head = relative.clone().multiply(face.matrixWorld);
+    const top = relative.clone().multiply(shirt.matrixWorld);
+    for (let i = 0; i < positions.count; i++) {
+      face.getVertexPosition(i, sample).applyMatrix4(head);
+      positions.setXYZ(i, sample.x, sample.y, sample.z);
+    }
+    shell.computeBoundingSphere();
+    for (const i of rim) {
+      shirt.getVertexPosition(i, sample).applyMatrix4(top);
+      ray.ray.origin.set(0, sample.y, -0.002);
+      ray.ray.direction.subVectors(sample, ray.ray.origin).normalize();
+      const neck = ray.intersectObject(surface, false)[0]?.distance ?? NaN;
+      const clearance = sample.distanceTo(ray.ray.origin) - neck;
+      expect(clearance).toBeGreaterThan(0.0004);
+      expect(clearance).toBeLessThan(0.0058);
+    }
+  }
+  surface.material.dispose();
+  shell.dispose();
+  actor.dispose();
+});
+
 it("ADの顎は立位で襟から約3cm離れ、首振りと深い俯きでも喉の面が裏返らない", async () => {
   const actor = await buildActor("AD");
   const face = mesh(actor.group, "Face") as THREE.SkinnedMesh;

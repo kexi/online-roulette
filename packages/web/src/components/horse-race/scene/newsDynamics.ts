@@ -258,7 +258,8 @@ class Lattice {
     shoulder: number,
     center: number,
     right?: Lattice,
-    hair?: { obstacle: HairContact; eyeY: number; cap: boolean; sideburns: boolean; fibers?: THREE.ShaderMaterial }
+    hair?: { obstacle: HairContact; eyeY: number; cap: boolean; sideburns: boolean; fibers?: THREE.ShaderMaterial },
+    pinCollar = false
   ) {
     const tucked = this.sleeves.length === 2;
     const particles = right ? this.points.concat(right.points) : this.points.concat(...this.sleeves.map(s => s.points));
@@ -320,7 +321,7 @@ class Lattice {
         : 0;
       // カフス・手元と着座部は動かさない。毛束は生え際で頭皮から離さない。
       const sleeveWeight = tucked ? cut.getX(i) : 0;
-      const gain = tucked
+      let gain = tucked
         ? (1 - sleeveWeight) * smoothstep(y, 0.752, 0.812) * (1 - smoothstep(y, 0.97, 1.046))
         : this.kind === "skirt"
           ? smoothstep(t, 0.015, 0.65)
@@ -329,6 +330,8 @@ class Lattice {
             : this.kind === "hair"
               ? smoothstep(t, 0, 0.68) * (1 - hairline) * (1 - 0.96 * crown) * (1 - 0.976 * sideburn)
               : (1 - 0.72 * smoothstep(t, 0.78, 1)) * (1 - smoothstep(z, 0.19, 0.32));
+      // ADの襟と首紐は同じ格子に留める。首紐だけに慣性を残すと、旋回で生地に潜る。
+      if (pinCollar) gain *= 1 - smoothstep(y, shoulder - 0.085, shoulder + 0.006);
       indices.set([a, b, a + this.columns, b + this.columns], index);
       weights.set([gain * (1 - s) * (1 - f), gain * s * (1 - f), gain * (1 - s) * f, gain * s * f], index);
       const onSleeve = sleeveWeight > 0;
@@ -778,7 +781,7 @@ export class NewsDynamics {
         continue;
       }
       const followsChest = garments.has(mesh.name) || mesh.userData.garment === "Pass";
-      if (followsChest) cloth.bind(mesh.geometry, shoulder, center);
+      if (followsChest) cloth.bind(mesh.geometry, shoulder, center, undefined, undefined, crew);
       const jacket = mesh.name === "SuitM" || mesh.name === "JacketF";
       if (jacket) {
         const button = female ? 0.795 : 0.83;

@@ -33,7 +33,7 @@ it("uses a separate cutting pattern for the dress collar and silk knot, without 
   for (const [role, name] of [
     ["AnchorM", "ShirtSleeve"],
     ["AnchorF", "Blouse"],
-    ["AD", "StaffShirt"],
+    ["AD", "StaffSleeve"],
   ] as const) {
     const { vertexShader, fragmentShader } = compile(role, name);
     expect(vertexShader, name).not.toContain("_cloth");
@@ -44,6 +44,9 @@ it("uses a separate cutting pattern for the dress collar and silk knot, without 
 it("matches the sheen across the black tee's sleeves without borrowing the skirt's weave", () => {
   const torso = compile("AD", "StaffShirt");
   const arm = compile("AD", "StaffSleeve");
+  expect(torso.vertexShader).toContain("vCut = _cloth");
+  expect(torso.fragmentShader).toContain("atan(vCut.x,vCut.y)");
+  expect(arm.fragmentShader).not.toContain("vCut");
   const skirt = compile("AnchorF", "Skirt");
   const body = torso.material as THREE.MeshPhysicalMaterial;
   const sleeve = arm.material as THREE.MeshPhysicalMaterial;

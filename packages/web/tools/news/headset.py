@@ -156,9 +156,7 @@ def earpiece(mesh, head, cap):
 def microphone(mesh):
     # A metal pivot, flexible gooseneck and foam windshield, all in the
     # head frame so a lip or cheek expression cannot drag the boom.
-    mesh.tube(
-        local(mesh, [[101, 95, 19], [109, 95, 19], [111, 95, 19]]), [0.008, 0.008, 0.0067], "Headset", 18
-    )
+    mesh.tube(local(mesh, [[101, 95, 19], [109, 95, 19], [111, 95, 19]]), [0.008, 0.008, 0.0067], "Headset", 18)
     mesh.tube(local(mesh, [[110, 95, 19], [112, 95, 19]]), 0.0047, "Clip", 18)
     mesh.tube(local(mesh, [[111.3, 95, 19], [112.8, 95, 19]]), 0.0034, "Headset", 18)
     path = curve(
@@ -246,11 +244,29 @@ def strap(badge, polo, surface_depth):
     turn = np.exp(-(((y - 1.379) / 0.019) ** 4)) * (z > 0.145)
     z += turn * (gaussian_filter1d(z, 2) - z + 0.0016)
     line = curve(line, 216)
+    # Seat the webbing into the jersey where it turns over the clavicle.
+    # Moving the whole loop also moves the transmitter clip at the nape.
+    y, z = line[:, 1], line[:, 2]
+    clavicle = np.exp(-(((y - 1.395) / 0.015) ** 2) - ((z - 0.159) / 0.031) ** 2)
+    crest = np.exp(-(((z - 0.116) / 0.023) ** 2)) * np.clip((y - 1.374) / 0.021, 0, 1)
+    rear = np.exp(-(((z - 0.037) / 0.008) ** 2)) * np.clip((z - 0.029) / 0.006, 0, 1)
+    roll = np.exp(-(((z - 0.082) / 0.018) ** 2))
+    # Leave space for the neck when the head inclines towards the shoulder.
+    turn = np.exp(-(((z - 0.077) / 0.018) ** 2)) * np.clip((z - 0.034) / 0.010, 0, 1)
+    line[:, 0] += 0.0018 * np.sign(line[:, 0]) * turn
+    line[:, 1] -= 0.00055 * roll + 0.00064 * turn + 0.00247 * clavicle + 0.00154 * crest + 0.00043 * rear
+    line[:, 2] -= 0.00235 * clavicle + 0.00038 * crest
     tangent = unit(np.gradient(line, axis=0))
     x, y, z = line.T
     shoulder = np.maximum(0, y - 1.38) / 0.04
     normal = np.column_stack((x / 0.24, shoulder, (z - 0.09) / 0.09))
     across = unit(np.cross(tangent, normal))
+    normal = unit(np.cross(across, tangent))
+    # The outer edge rests on the shoulder but the inner one passes over
+    # the binding. Turn the ribbon progressively rather than stretching it.
+    chest = np.exp(-(((y - 1.387) / 0.012) ** 2) - ((z - 0.166) / 0.019) ** 2)
+    twist = 0.259 * chest - 0.125 * roll + 0.078 * turn
+    across = unit(across + twist[:, None] * normal)
     normal = unit(np.cross(across, tangent))
     section = np.array(
         [
