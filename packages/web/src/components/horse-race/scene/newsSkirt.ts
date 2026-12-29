@@ -1,13 +1,14 @@
 import { Bone, MathUtils, SkinnedMesh, Vector3 } from "three";
 
 type Leg = { first: Bone; hinge: Bone; tip: Bone; start: Vector3 };
+type HemRow = { top: number; edge: number; fold: number; inside: number };
 const { smoothstep, lerp, clamp } = MathUtils;
 
 // 立位で下へ返した裾をそのまま座位に移すと、内側の布が表へ反転する。
 // 変形後の面に沿って折り返す。後ろ中心は独立した持ち出しがあるので結ばない。
 function turnedHem(mesh: SkinnedMesh) {
   const { position, uv, _cloth: cut } = mesh.geometry.attributes;
-  const rows = new Map<number, { top: number; edge: number; fold: number; inside: number }>();
+  const rows = new Map<number, HemRow>();
   for (let i = 0; i < uv.count; i++) {
     const u = uv.getX(i) - Math.round(uv.getX(i));
     const depth = cut.getW(i);
@@ -24,7 +25,7 @@ function turnedHem(mesh: SkinnedMesh) {
     rows.set(u, row);
   }
   const loop = [...rows.entries()].sort(([a], [b]) => a - b);
-  const samples = [];
+  const samples: (HemRow & { before: number; after: number; taper: number })[] = [];
   for (let i = 1; i < loop.length - 1; i++) {
     const [u, row] = loop[i];
     const before = loop[i - 1][1].edge;
