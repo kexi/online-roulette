@@ -27,6 +27,19 @@ it("同じ発話時刻でもアは顎を下げ、イは口角を引き、ウは�
   expect(speechTrack("ア、ア", 1)(0.5).jaw).toBe(0);
 });
 
+it("頬は横に開くイで上がり、すぼめるウで緩み、唇より後から戻る", () => {
+  const atPeak = (beat: string) => speechTrack(beat, 1)(0.467);
+  expect(atPeak("イ").cheek).toBeGreaterThan(atPeak("ア").cheek);
+  expect(atPeak("ウ").cheek).toBeLessThan(0);
+  const spoken = speechTrack("イマ", 1);
+  const stop = spoken(0.49);
+  expect(stop.jaw).toBe(0);
+  expect(Math.abs(stop.lips)).toBe(0);
+  expect(stop.cheek).toBeGreaterThan(0);
+  expect(spoken(0.53).cheek).toBeLessThan(stop.cheek);
+  expect(spoken(1).cheek).toBe(0);
+});
+
 it("歯茎音の手前で舌先を上げ、母音と無音で戻す", () => {
   const onset = speechTrack("アタ", 1);
   const vowel = speechTrack("アア", 1);

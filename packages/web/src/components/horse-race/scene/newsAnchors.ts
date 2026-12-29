@@ -206,21 +206,24 @@ export class NewsAnchor {
     const warmth = (this.role === "main" ? 0.36 : 0.49) * attention;
     const relaxed = pose.tpose ? 0 : (1 - reading) * (warmth + 0.34 * pose.raise + (direction?.smile ?? 0));
     const emphasis = talking ? 0.13 + 0.18 * Math.sin(t * 3.06 + idle) : 0;
-    const smile = cornerLift ?? relaxed * (1 - 0.43 * this.open);
+    const stretch = delivery?.cheek ?? 0;
+    const smile = cornerLift ?? relaxed * (1 - (delivery ? 0.51 : 0.43) * this.open) + 0.163 * stretch;
     const lowered = (direction?.soften ?? 0) * 0.46;
     // GNM の Cheek は頬骨の上で終わり、まぶたの自由縁には作用しない。
     // 下瞼を持ち上げる成分は発音の強さと微笑みの両方に合わせる。
     const expressive = delivery && this.role === "sub";
     const phrase = direction?.stress ?? 0;
     const pause = direction?.pause ?? 0;
-    const lowerLid = expressive ? 0.28 * relaxed + 0.21 * this.open + 0.25 * phrase + 0.68 * pause : undefined;
+    const lowerLid = expressive
+      ? 0.28 * relaxed + 0.13 * this.open + 0.24 * stretch + 0.25 * phrase + 0.68 * pause
+      : undefined;
     const eyebrow = emphasis + 0.23 * relaxed - 0.44 * reading + 0.345 * phrase - 0.12 * pause;
     this.head.setExpression(speech ?? this.open, Math.max(blink, closure ?? 0, lowered, 0.068 * pause), smile, {
       lips: delivery?.lips ?? (pose.dance ? 0 : vowels * Math.min(1, this.open * 1.55)),
       reveal: delivery?.teeth,
       tongue: delivery?.tongue,
       tighten: lowerLid,
-      cheek: 0.8 * (cornerLift ?? relaxed) + (delivery ? 0.23 * this.open : 0),
+      cheek: 0.8 * (cornerLift ?? relaxed) + stretch,
       brows: pose.dance ? 0.27 * smile + 0.19 * (speech ?? 0) : eyebrow,
     });
   }

@@ -112,7 +112,7 @@ export function speechTrack(caption: string, seconds: number) {
   const count = notes.length;
   const points: number[] = [0];
   for (const note of notes) points.push(points[points.length - 1] + note.length);
-  return (time: number): Viseme => {
+  const sample = (time: number): Viseme => {
     const beat = ((time - start) * units) / span;
     const silent = !count || beat < 0 || beat >= units;
     if (silent) return rest;
@@ -141,5 +141,23 @@ export function speechTrack(caption: string, seconds: number) {
     const weight = smoothstep(jaw, 0, 0.18);
     const teeth = lerp(lerp((prev.teeth + note.teeth) * 0.5, note.teeth, rise), (note.teeth + next.teeth) * 0.5, fall);
     return { jaw, lips: lips * weight, teeth: teeth * weight, tongue };
+  };
+
+  // 頬は唇より遅れて張り、次の母音へ移ってもしばらく残る。再生速度や
+  // シークで表情が変わらないよう、直前の描画フレームには依存しない。
+  const stretch = (v: Viseme) => 0.58 * Math.max(0, -v.lips) - 0.19 * Math.max(0, v.lips) + 0.15 * v.jaw;
+  return (time: number) => {
+    const v = sample(time);
+    const past = sample(time - 0.041);
+    const cheek =
+      0.12 * stretch(v) +
+      0.22 * stretch(sample(time - 0.02)) +
+      0.28 * stretch(past) +
+      0.23 * stretch(sample(time - 0.062)) +
+      0.15 * stretch(sample(time - 0.085));
+    // 唇を閉じる子音では隙間を作らず、開口中だけ顎の急な切り返しを抑える。
+    const supported = 0.62 * v.jaw + 0.2 * past.jaw + 0.18 * sample(time + 0.031).jaw;
+    const jaw = lerp(v.jaw, supported, smoothstep(v.jaw, 0, 0.12));
+    return { ...v, jaw, cheek };
   };
 }
