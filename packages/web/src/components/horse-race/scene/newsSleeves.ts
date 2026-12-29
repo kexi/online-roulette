@@ -295,6 +295,19 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
 
 // 肘を曲げた型紙の頂点に肩と肘の回転を線形に混ぜると、伸ばすときに
 // 袖が節状に膨らむ。肩座標で芯線を曲げ、断面の向きを縫い目に沿って運ぶ。
+type SleeveSample = {
+  id: number;
+  phi: number;
+  c: number;
+  s: number;
+  ease: number;
+  turn: number;
+  creases: number;
+  gathers: number;
+  elbow: number;
+  wrinkle: number;
+};
+
 function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
   const { restPosition: rest, uv, position, _contact: contact, _cloth: cut } = mesh.geometry.attributes;
   const { arm } = lift;
@@ -304,28 +317,56 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
   const body = gathered ? mesh.parent?.getObjectByName("BaseLayer") : undefined;
   const lining = mesh.userData.underJacket;
   const end = crew ? 21 : 56;
-  const rings = Array.from({ length: end + 1 }, () => ({
+  const suit = mesh.name === "SleeveM" || mesh.name === "ShirtSleeve";
+  const rings = Array.from({ length: end + 1 }, (_, i) => ({
+    gather: Math.exp(-(((i - 45.5) / 7.7) ** 2)),
+    crown: Math.exp(-(((i - 7.25) / 1.69) ** 2)),
     center: new Vector3(),
     axis: new Vector3(),
     seam: new Vector3(),
     cross: new Vector3(),
     liningRadius: 0,
-    samples: [] as { id: number; phi: number; c: number; s: number; ease: number; turn: number }[],
+    samples: [] as SleeveSample[],
   }));
+  // ひだの位相は裁断した時点で決まる。風で動く折り目の深さと、
+  // 肘の角度に応じた縮みだけを描画中に掛け合わせる。
+  function cutSample(id: number, i: number, turn: number): SleeveSample {
+    const phi = uv.getX(id) * Math.PI * 2;
+    const c = Math.cos(phi),
+      s = Math.sin(phi);
+    const sample = { id, phi, c, s, turn, ease: 0, creases: 0, gathers: 0, elbow: 0, wrinkle: 0 };
+    const upperSleeve = suit && i < 34;
+    if (upperSleeve) {
+      const bias = i + 2.8 * s + 1.1 * c + 0.8 * sign;
+      sample.creases = 0.0048 * pleat((bias - 24) / 2.2) + 0.0034 * pleat((bias - 18.4) / 2.3);
+    }
+    if (!gathered) return sample;
+    const { gather, crown } = rings[i];
+    const phase = sign * (10 * phi + 0.72 * s) + 0.22 * i + 0.68 * Math.cos(3 * phi) - 1.8;
+    sample.gathers =
+      (0.0062 * gather + 0.0028 * crown) * (Math.sin(phase) + 0.21 * Math.cos(2 * phase)) +
+      0.0017 * Math.sin(5 * phi + 0.062 * i + sign);
+    sample.wrinkle = Math.sin(0.71 * i + 4.1 * s + 2.2 * c + sign);
+    const slant = i + 3.9 * c + sign * (3.3 * s - 0.41);
+    sample.elbow =
+      0.0037 * pleat((slant - 18 - 1.3 * Math.cos(2 * phi)) / 2.2) +
+      0.0041 * pleat((slant - 25 - 1.8 * Math.sin(2 * phi)) / 2.1) +
+      0.0044 * pleat((slant - 30) / 1.9);
+    return sample;
+  }
   const p = new Vector3(),
     radial = new Vector3(),
     fold = new Vector3();
   for (let id = 0; id < rest.count; id++) {
     const sameSide = (gathered ? cut.getY(id) : rest.getX(id)) * sign > 0;
     if (!sameSide) continue;
-    const ring = rings[Math.round(uv.getY(id) * end)];
-    const phi = uv.getX(id) * Math.PI * 2;
+    const i = Math.round(uv.getY(id) * end);
+    const ring = rings[i];
     const turn = mesh.name === "SleeveM" && cut.getW(id) < 0 ? 0.0016 : 0;
-    ring.samples.push({ id, phi, c: Math.cos(phi), s: Math.sin(phi), ease: 0, turn });
+    ring.samples.push(cutSample(id, i, turn));
     ring.center.add(p.fromBufferAttribute(rest, id));
   }
   const capFit = gathered ? sleeveCap(mesh, rings, lift) : undefined;
-  const suit = mesh.name === "SleeveM" || mesh.name === "ShirtSleeve";
   const tailored = suit || mesh.name === "StaffSleeve";
   const shoulderUp = new Vector3(),
     shoulderFront = new Vector3(),
@@ -498,8 +539,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
       const radius = MathUtils.lerp(shoulder, forearm, smoothstep(i, 11, 33)) - (lining ? 0.0035 : 0) - 0.005 * trim;
       const folds = (0.18 + 0.72 * smoothstep(i, 10, 28)) * (1 - 0.53 * (1 - bend) * Math.exp(-(((i - 32) / 12) ** 2)));
       const band = smoothstep(i, 46, 49);
-      const gather = Math.exp(-(((i - 45.5) / 7.7) ** 2));
-      const crown = Math.exp(-(((i - 7.25) / 1.69) ** 2));
+      const { gather, crown } = ring;
       const tuck = gathered ? shoulderPleat[i - 4] : undefined;
       const envelope = smoothstep(i, 0, 8) * (1 - band);
       const taper = smoothstep(i, 31, 49);
@@ -554,8 +594,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
         const { id, c, s, ease, phi } = sample;
         radial.copy(ring.seam).multiplyScalar(c).addScaledVector(ring.cross, s);
         const movement = wind.fromBufferAttribute(position, id).sub(a.fromBufferAttribute(rest, id));
-        const normal = a.fromBufferAttribute(contact, id);
-        const shift = gathered ? 0 : movement.dot(normal);
+        const shift = gathered ? 0 : movement.dot(a.fromBufferAttribute(contact, id));
         const outside = MathUtils.clamp(shift + ease * folds, -0.0035, 0.0065);
         const contactRadius = lift.radius + (lining ? 0.001 : gathered ? 0.0022 : 0.004);
         const coverage = crew ? 0 : smoothstep(i, 44, 51);
@@ -563,9 +602,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
         const upperSleeve = suit && i < 34;
         if (upperSleeve) {
           // 上腕を一周するしわにすると、肘を前に出すたびに節のように見える。
-          const bias = i + 2.8 * s + 1.1 * c + 0.8 * sign;
-          const creases = 0.0048 * pleat((bias - 24) / 2.2) + 0.0034 * pleat((bias - 18.4) / 2.3);
-          size += (0.24 + 0.76 * bend) * (0.62 + 0.38 * radial.dot(shoulderFront)) * creases;
+          size += (0.24 + 0.76 * bend) * (0.62 + 0.38 * radial.dot(shoulderFront)) * sample.creases;
         }
         if (gathered) {
           // 脇から斜めに走る二本の折り目は、袖下に近づくほど浅くなる。
@@ -586,33 +623,24 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
           const crestSupport =
             (1 - 0.43 * stretched * smoothstep(-gravity, 0.42, 0.97)) * (1 - 0.46 * lift.reach * crownHeight);
           const bias =
-            diagonal *
-            crestSupport *
-            strain *
-            smoothstep(i, 12.5, 17) *
-            (1 - smoothstep(drop, 0.59, 0.97)) *
-            (0.0147 * pleat((i - 18.8 + 5.5 * drop - 0.6 * sign) / (1.99 * span)) +
-              0.0113 * pleat((i - 27 + 6.7 * drop + 0.8 * sign) / (2.16 * span)) +
-              0.0056 * pleat((i - 38.1 + 6.9 * drop) / 1.71));
+            !diagonal || i <= 12 || drop >= 0.97
+              ? 0
+              : diagonal *
+                crestSupport *
+                strain *
+                smoothstep(i, 12.5, 17) *
+                (1 - smoothstep(drop, 0.59, 0.97)) *
+                (0.0147 * pleat((i - 18.8 + 5.5 * drop - 0.6 * sign) / (1.99 * span)) +
+                  0.0113 * pleat((i - 27 + 6.7 * drop + 0.8 * sign) / (2.16 * span)) +
+                  0.0056 * pleat((i - 38.1 + 6.9 * drop) / 1.71));
           const seamAngle = sign * phi + 0.018 * (i - 14) + 1.35 * wind.dot(radial);
-          const fluting =
-            loose * strain * (0.0025 * Math.sin(4 * seamAngle + c) + 0.0012 * Math.cos(6 * seamAngle - 0.1 * i));
-          // カフスのギャザーは手首に固定し、たるむ側だけ短辺を深く畳む。
-          const phase = sign * (10 * phi + 0.72 * s) + 0.22 * i + 0.68 * Math.cos(3 * phi) - 1.8;
-          const gathers =
-            (0.0062 * gather + 0.0028 * crown) * (Math.sin(phase) + 0.21 * Math.cos(2 * phase)) +
-            0.0017 * Math.sin(5 * phi + 0.062 * i + sign);
-          const crease = 0.0032 * compression * Math.sin(0.71 * i + 4.1 * s + 2.2 * c + sign);
-          // 腕を下ろすと縫い代の余りが肘側へ落ちる。肘の内面へ向かう
-          // 斜めのひだは腕を伸ばすほど浅くする。
-          const slant = i + 3.9 * c + sign * (3.3 * s - 0.41);
-          const elbowGathers = !hangingPleat
+          const fluting = !loose
             ? 0
-            : hangingPleat *
-              strain *
-              (0.0037 * pleat((slant - 18 - 1.3 * Math.cos(2 * phi)) / 2.2) +
-                0.0041 * pleat((slant - 25 - 1.8 * Math.sin(2 * phi)) / 2.1) +
-                0.0044 * pleat((slant - 30) / 1.9));
+            : loose * strain * (0.0025 * Math.sin(4 * seamAngle + c) + 0.0012 * Math.cos(6 * seamAngle - 0.1 * i));
+          // カフスのギャザーは手首に固定し、たるむ側だけ短辺を深く畳む。
+          const gathers = sample.gathers;
+          const crease = 0.0032 * compression * sample.wrinkle;
+          const elbowGathers = hangingPleat * strain * sample.elbow;
           const seam = i === 49 || i === 55 ? 0.0011 : 0;
           const free =
             fullness +
@@ -786,40 +814,58 @@ function relaxArmholes(mesh: SkinnedMesh, arms: Lift[]) {
     }
     weights.set(next);
   }
-  const stitches = Array.from(neighbors, ([i, adjacent]) => ({
-    i: 3 * i,
-    neighbors: adjacent.map(j => 3 * j),
-    seam: weights[i],
-    ease: Math.sqrt(weights[i]),
-    span: span[i],
-    under:
-      cut.getY(i) === 0
-        ? smoothstep(-rest.getY(i), -0.965, -0.91)
-        : smoothstep(cut.getW(i), -0.2, 0.58) * (1 - smoothstep(uv.getY(i) * 56, 13, 22)),
-    relax: 0,
-    arm: arms[rest.getX(i) < 0 ? 0 : 1],
-  }));
+  // 接続順は服を着せたときに決まり、腕の角度では変わらない。
+  // 緩和の各反復で同じ隣接リストをたどれるように一列に詰める。
+  const edges = new Uint32Array(faces.length);
+  let end = 0;
+  const stitches = Array.from(neighbors, ([i, adjacent]) => {
+    const start = end;
+    for (const j of adjacent) edges[end++] = 3 * j;
+    return {
+      i: 3 * i,
+      start,
+      end,
+      scale: 0,
+      seam: weights[i],
+      ease: Math.sqrt(weights[i]),
+      span: span[i],
+      under:
+        cut.getY(i) === 0
+          ? smoothstep(-rest.getY(i), -0.965, -0.91)
+          : smoothstep(cut.getW(i), -0.2, 0.58) * (1 - smoothstep(uv.getY(i) * 56, 13, 22)),
+      relax: 0,
+      arm: arms[rest.getX(i) < 0 ? 0 : 1],
+    };
+  });
+  const active = new Array<(typeof stitches)[number]>(stitches.length);
   const buffer = new Float32Array(position.array.length);
   const gussets = stitches.filter(stitch => stitch.under > 0);
   const relaxCloth = (region: typeof stitches) => {
+    let count = 0;
+    for (const stitch of region) {
+      const fixed = stitch.relax === 0;
+      if (fixed) continue;
+      stitch.scale = stitch.relax / (stitch.end - stitch.start);
+      active[count++] = stitch;
+    }
+    if (!count) return;
     // 書き込んだ座標を同じ反復の隣の頂点で使うと、圧縮時の並び順に結果が依存する。
     buffer.set(position.array);
     for (let pass = 0; pass < 12; pass++) {
       const writeBack = pass % 2 === 1;
       const source = writeBack ? buffer : position.array;
       const next = writeBack ? position.array : buffer;
-      for (const { i, neighbors, relax } of region) {
-        const fixed = relax === 0;
-        if (fixed) continue;
+      for (let n = 0; n < count; n++) {
+        const { i, start, end, scale, relax } = active[n];
         let x = 0,
           y = 0,
           z = 0;
-        for (const j of neighbors) {
+        for (let k = start; k < end; ++k) {
+          const j = edges[k];
           x += source[j];
           y += source[j + 1];
           z += source[j + 2];
         }
-        const scale = relax / neighbors.length;
         next[i] = x * scale + (1 - relax) * source[i];
         next[i + 1] = y * scale + (1 - relax) * source[i + 1];
         next[i + 2] = z * scale + (1 - relax) * source[i + 2];
