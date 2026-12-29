@@ -188,7 +188,9 @@ const faceColor = /* glsl */ `
   float opening = smoothstep(lower-1.,lower+1.,film.y)*(1.-smoothstep(upper+.3,upper+3.,film.y));
   float sealed = smoothstep(.36,.83,vLid.y)*smoothstep(.04,.73,vLid.x)
     *(1.-smoothstep(.81,1.09,abs(dxLid)))*smoothstep(74.,89.,p.z);
-  float transition = smoothstep(.046,.25,vLid.y)*smoothstep(.015,.71,vLid.x)
+  // vLid.x は顎が開くと頬でも正になる。下瞼より下にまぶた用の肌を
+  // 重ねると、発話と瞬きが重なった瞬間だけ頬に縦の筋が入る。
+  float transition = smoothstep(-17.,-10.,p.y)*smoothstep(.046,.25,vLid.y)*smoothstep(.015,.71,vLid.x)
     *(1.-smoothstep(.73,1.13,abs(dxLid)))*smoothstep(74.,89.,p.z);
   float stretch = sub*max(eyelid,max(opening*sealed,transition*(1.-smoothstep(upper+2.,upper+5.,film.y))))+eyelid*mainAnchor*(1.-smoothstep(.05,.36,photo.r))
     +ad*eyelid*mix(.56,.91,1.-smoothstep(.19,.43,photo.r));
