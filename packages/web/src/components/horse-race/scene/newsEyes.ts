@@ -150,7 +150,7 @@ export function cornea(role: Person, portrait: Portrait) {
         float ridge=(lidDistance-.062-.009*sin(5.*x+side))/.054;
         float meniscus=exp(-ridge*ridge)*(1.-smoothstep(1.42,2.09,abs(x)));
         float glisten=.35+.21*sin(5.1*x+side)+.25*cos(10.*x+1.87*side)+.15*sin(34.*x+side);
-        float water=meniscus*(.061+.54*pow(max(0.,glisten+.14*cos(x*11.+.44)),2.));
+        float water=meniscus*(.056+.61*pow(max(0.,glisten+.14*cos(x*11.+.44)),2.));
         float fold=smoothstep(1.565,2.14,-x)*(1.-smoothstep(.14,.69,lidDistance));
         float ductGleam=exp(-pow(abs(lidDistance-.143+.033*sin(9.*x))/.051,2.))*fold;
         vec2 specAt=vIris-.27*gaze;
@@ -205,7 +205,9 @@ export function cornea(role: Person, portrait: Portrait) {
         float pupil = 1.-smoothstep(.32,.391,radius);
         float ring = (1.-smoothstep(.72,.92,radius))*smoothstep(.61,.78,radius);
         float twist = sin(angle*19.+4.5*radius)+.32*sin(angle*31.-2.2*radius);
+        float branchVein = sin(13.*angle-26.*radius+twist);
         float filaments = sin(angle*67.+radius*6.+twist)*sin(angle*39.-radius*2.4+.7*twist);
+        filaments *= .72+.38*branchVein+.34*sin(5.*angle+2.1*twist+1.1*side);
         float fiberMask = (1.-smoothstep(.025,.095,fwidth(iris.x)))*edge*(1.-pupil);
         vec3 tint = vec3(.063,.029,.015)*(1.+.5*filaments+.13*twist);
         #ifdef PRESENTER_EYE
@@ -256,14 +258,17 @@ export function cornea(role: Person, portrait: Portrait) {
         float branch=exp(-pow(abs(vIris.y+.26+.16*sin(3.6*x+side)+.012*sin(21.*x))/.027,2.));
         float limbal=smoothstep(.986,1.62,length(iris))*smoothstep(.87,1.83,abs(x));
         diffuseColor.rgb*=vec3(1.)-.42*closeEye*limbal*(cap+.65*branch)*vec3(.09,.29,.34);
-        float waterline=(1.-smoothstep(-.032,.136,lidDistance))*fineEye;
+        float waterline=(1.-smoothstep(-.052,.196,lidDistance))*fineEye;
         float vessel=exp(-pow(abs(vIris.y-.089-.08*cos(4.7*x+side)+.02*sin(24.*x))/.021,2.));
         diffuseColor.rgb*=1.-closeEye*smoothstep(1.,1.92,-x)*vessel*vec3(.025,.17,.136);
         float ductEdge=smoothstep(1.41,2.105,-x);
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.394,.131,.089),.35*waterline+.63*ductEdge);
         float dome=smoothstep(.86,2.,abs(x));
         diffuseColor.rgb*=vec3(1.)-dome*vec3(.069,.13,.152);
-        diffuseColor.rgb *= vec3(1.)-covered*vec3(.385,.420,.43);
+        // まつ毛の根元から上瞼の隙間を通る光だけを絞る。
+        float tuft = .51+.22*sin(13.*x+side)+.17*sin(27.*x+1.1*side);
+        float rootShade = (1.-smoothstep(.02,.27,clearance))*closeEye;
+        diffuseColor.rgb *= vec3(1.)-covered*vec3(.385,.420,.43)-tuft*.24*rootShade;
         diffuseColor.rgb *= 1.-.21*smoothstep(.10,.79,vIris.y);
       `
         );

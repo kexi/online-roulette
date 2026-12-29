@@ -41,8 +41,20 @@ export function lashes(person: Person, face: THREE.BufferGeometry, rows: number[
     const inner = side * rest.getX(row[0]);
     const span = side * rest.getX(row.at(-1)!) - inner;
     let j = 1;
+    let first = 0;
+    let cluster = 0;
+    let slant = 0;
     for (let n = 0; n < count; n++) {
-      const u = (n + 0.3 + 0.4 * random()) / count;
+      // 等間隔の根を扇状に開くと櫛に見える。隣り合う数本の間隔と傾きを揃え、
+      // 束の中心へ少しずつ向ける。毛根の順序は逆転させない。
+      const newCluster = n === first + cluster;
+      if (newCluster) {
+        first = n;
+        cluster = Math.min(count - n, 1 + Math.floor(random() * (upper ? 4 : 3)));
+        slant = 0.21 * (random() - 0.5);
+      }
+      const offset = n - first - (cluster - 1) * 0.5;
+      const u = (n + 0.5 - 0.31 * offset + 0.49 * (random() - 0.5)) / count;
       const x = inner + span * (0.122 + 0.842 * u);
       while (j < row.length - 1 && side * rest.getX(row[j]) < x) j++;
       const a = row[j - 1],
@@ -67,14 +79,15 @@ export function lashes(person: Person, face: THREE.BufferGeometry, rows: number[
         deltas[blink].y += Math.max(0, contact.y - closed.y - 0.00024);
         deltas[blink].z += Math.max(0, contact.z - closed.z + 0.00027);
       }
-      const full = length * (0.48 + 0.62 * Math.sin(Math.PI * (0.78 * u + 0.013))) * (0.8 + 0.25 * random());
-      const fan = side * (0.81 * (u - 0.41) + 0.129 * (random() - 0.5) + 0.103 * Math.sin(n * 1.57));
+      const full = length * (0.48 + 0.62 * Math.sin(Math.PI * (0.78 * u + 0.013))) * (0.65 + 0.46 * random());
+      const fan = side * (0.81 * (u - 0.41) + slant + 0.105 * (random() - 0.5) - (upper ? 0.034 : 0.13) * offset);
       const curl = (upper ? (female ? 0.81 : 0.56) : 0.39) * (0.79 + 0.39 * random());
-      const spread = 0.22 * (random() - 0.5);
+      const spread = 0.28 * (random() - 0.5);
+      const thickness = width * ((upper ? 0.75 : 0.53) + 0.54 * random());
       const base = position.length / 3;
       for (let ring = 0; ring < rings; ring++) {
         const t = ring / (rings - 1);
-        const diameter = width * (1 - 0.94 * t ** 1.58);
+        const diameter = thickness * (1 - 0.94 * t ** 1.58);
         const dy = upper ? 0.012 + spread + curl * (2 * t - 0.53) : -0.54 + spread - 0.29 * t;
         const rise = upper ? t * (0.012 + spread + curl * (t - 0.53)) : t * (-0.54 + spread - 0.145 * t);
         const center = new THREE.Vector3(

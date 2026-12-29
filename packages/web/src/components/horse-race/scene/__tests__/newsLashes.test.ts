@@ -38,10 +38,19 @@ it("圧縮後の3人のまつ毛は左右のまぶたに沿い、視線とまば
     const shape = face.geometry.morphAttributes.position![face.morphTargetDictionary!.Blink];
     const base = face.geometry.getAttribute("position");
     const strands = source.getAttribute("strand");
+    // 毛先まで単調に細くなり、次の根元で幅が戻る。左右の毛根を太さに依らず拾う。
     const roots = Array.from({ length: pos.count }, (_, i) => i).filter(
-      i => strands.getZ(i) > 0 && strands.getY(i) === strands.getY(0) && strands.getX(i) < 0
+      i => strands.getZ(i) > 0 && strands.getX(i) < 0 && (i === 0 || strands.getY(i) > strands.getY(i - 2))
     );
-    expect(roots.length).toBeGreaterThan(110);
+    expect(roots.length).toBe(role === "AnchorF" ? 164 : 130);
+    const widths = roots.map(i => strands.getY(i));
+    expect(Math.max(...widths) / Math.min(...widths)).toBeGreaterThan(1.4);
+    for (const sign of [-1, 1]) {
+      const xs = roots.map(i => sign * pos.getX(i)).filter(x => x > 0);
+      const separation = xs.slice(1).map((x, i) => x - xs[i]);
+      expect(Math.min(...separation)).toBeGreaterThan(0);
+      expect(Math.max(...separation) / Math.min(...separation)).toBeGreaterThan(3);
+    }
     const lower = [rows[1], rows[3]].map(row =>
       row.map(i => ({
         x: Math.abs(base.getX(i) + shape.getX(i)),
