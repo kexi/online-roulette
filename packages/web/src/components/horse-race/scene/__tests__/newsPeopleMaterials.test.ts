@@ -41,11 +41,20 @@ it("uses a separate cutting pattern for the dress collar and silk knot, without 
   }
 });
 
+it.each([
+  ["AD", "StaffShirt"],
+  ["AnchorM", "Shirt"],
+] as const)("%sの%sで身頃の型紙座標 (0, 0) が襟やカフスの法線を壊さない", (role, part) => {
+  const { fragmentShader } = compile(role, part);
+  expect(fragmentShader).toContain("atan(vCut.x,abs(vCut.y)<1.e-7 ? 1.e-7 : vCut.y)");
+  expect(fragmentShader).not.toMatch(/atan\(vCut\.x,\s*vCut\.y\)/);
+});
+
 it("matches the sheen across the black tee's sleeves without borrowing the skirt's weave", () => {
   const torso = compile("AD", "StaffShirt");
   const arm = compile("AD", "StaffSleeve");
   expect(torso.vertexShader).toContain("vCut = _cloth");
-  expect(torso.fragmentShader).toContain("atan(vCut.x,vCut.y)");
+  expect(torso.fragmentShader).toContain("atan(vCut.x,");
   expect(arm.fragmentShader).not.toContain("vCut");
   const skirt = compile("AnchorF", "Skirt");
   const body = torso.material as THREE.MeshPhysicalMaterial;

@@ -714,6 +714,10 @@ const suiting = (merino: boolean) => /* glsl */ `
 
 // シャツに正面写真を投影すると、実際に結んだシルクの左右にもう一本の影や襟が残る。
 // 衿羽の三方と大剣の両端は折り返しからの距離で縫製と艶を付ける。
+// カフスと襟を含むメッシュは、身頃側の型紙座標が (0, 0) になる。
+// 境界の隣接画素で不定な勾配を作ると、法線から被写界深度まで非数が伝わる。
+const cutAngle = /* glsl */ "atan(vCut.x,abs(vCut.y)<1.e-7 ? 1.e-7 : vCut.y)";
+
 const dressShirt = /* glsl */ `
     float cuff = step(3.5,vCut.z);
     float leaf = step(1.5,vCut.z)-cuff;
@@ -735,7 +739,7 @@ const dressShirt = /* glsl */ `
     diffuseColor.rgb *= 1.-.78*front*quarter;
     detail.a += .074*stitch-.12*hem;
     if(cuff>.5){
-      float angle = atan(vCut.x,vCut.y);
+      float angle = ${cutAngle};
       float back = 1.-smoothstep(-.00065,0.,vCut.w);
       float edge = exp(-abs(vCut.w)*810.);
       float seam = exp(-abs(vCut.w-.0028)*1800.)*(.55+.45*cos(53.*angle));
@@ -770,10 +774,11 @@ const silkTie = /* glsl */ `
 
 // 襟ゴムの畝は襟の織り方向を向く。胴の杢糸で代用すると口端まで平らな輪に見える。
 const ribBinding = /* glsl */ `
+    float ribPixel=length(fwidth(vCut.xy));
     if(vCut.w>.9){
-      float warp=atan(vCut.x,vCut.y)*27.37324;
+      float warp=${cutAngle}*27.37324;
       float span=vCut.z;
-      float resolved=1.-smoothstep(.34,.83,27.37324*length(fwidth(vCut.xy)));
+      float resolved=1.-smoothstep(.34,.83,27.37324*ribPixel);
       float knit=cos(6.283185*(warp+.064*sin(112.*span)))*resolved;
       float thread=cos(3.141593*warp)*resolved;
       float join=exp(-pow(abs(span-.055)*31.,2.));
