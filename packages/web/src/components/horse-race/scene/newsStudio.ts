@@ -364,6 +364,10 @@ export class NewsStudio {
     return this.shaders.isIdle;
   }
 
+  get preparingCrew() {
+    return !!this.assembleCrew || !!this.standby;
+  }
+
   /** 画面外のADにも先にシェーダーを用意し、コンパイル中は出演者に含めない。 */
   prepareStep() {
     if (this.shaders.step()) return true;

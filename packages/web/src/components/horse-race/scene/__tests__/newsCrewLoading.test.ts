@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { afterEach, expect, it, vi } from "vitest";
+import { RaceScene } from "../RaceScene";
+import { StepQueue } from "../stepQueue";
 import { loadNewsModels, NewsStudio } from "../newsStudio";
 vi.mock("../volumeStore", () => ({ NEWS_VOLUMES: [], orderVolumes: vi.fn() }));
 
@@ -117,4 +119,52 @@ it("シェーダー準備中や結果を表示中のADを画面に出さず、�
   expect(studio.crew).toBe(candidate);
   expect(candidate.group.visible).toBe(true);
   expect(assembleCrew).toHaveBeenCalledOnce();
+});
+
+it("VTR後に届いたADを結果画面で一歩ずつ用意し、結果の代替表示中は差し替えない", () => {
+  const actor = { group: new THREE.Group() };
+  const shaders = { step: vi.fn(() => false), isIdle: true, add: vi.fn() };
+  const studio = Object.assign(Object.create(NewsStudio.prototype), {
+    shaders,
+    onAir: true,
+    segment: { shot: "wall" },
+    crew: null,
+  });
+  const newsroom = new StepQueue();
+  const news = { index: 3, startedAt: null };
+  const scene = Object.assign(Object.create(RaceScene.prototype), { studio, news, newsroom });
+  const unpack = vi.fn(() => {
+    studio.assembleCrew = (function* () {
+      yield;
+      return actor;
+    })();
+  });
+  newsroom.add("news-ad.glb", unpack);
+
+  // VTR中の展開は競馬場の描画後に別途行う。
+  scene.replay = {};
+  scene.markNewsFrame();
+  expect(unpack).not.toHaveBeenCalled();
+  scene.replay = null;
+  scene.markNewsFrame();
+  expect(unpack).toHaveBeenCalledOnce();
+  scene.markNewsFrame();
+  expect(shaders.add).not.toHaveBeenCalled();
+  scene.markNewsFrame();
+  expect(shaders.add).toHaveBeenCalledExactlyOnceWith(actor.group);
+  expect(studio.crew).toBeNull();
+  shaders.isIdle = false;
+  scene.markNewsFrame();
+  expect(studio.crew).toBeNull();
+
+  studio.segment = { shot: "blooper" };
+  shaders.isIdle = true;
+  scene.markNewsFrame();
+  expect(studio.crew).toBeNull();
+  studio.segment = { shot: "twoShot" };
+  scene.markNewsFrame();
+  expect(studio.crew).toBe(actor);
+  const steps = shaders.step.mock.calls.length;
+  scene.markNewsFrame();
+  expect(shaders.step).toHaveBeenCalledTimes(steps);
 });

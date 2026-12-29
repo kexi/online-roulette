@@ -2249,7 +2249,13 @@ export class RaceScene {
 
   /** Start the shot clock after its first rendered frame, including first-use shader compilation. */
   private markNewsFrame() {
-    if (this.news && this.news.index >= 0 && this.news.startedAt === null) this.news.startedAt = performance.now();
+    const news = this.news;
+    if (!news || news.index < 0) return;
+    if (news.startedAt === null) news.startedAt = performance.now();
+    // スタジオのコマでは競馬場の prepareNext() を通らない。VTR後に届いたADも
+    // カンペや締めに間に合うよう、待ちがある間だけ描画後に一歩進める。
+    const pending = !this.replay && (!this.newsroom.isEmpty || this.studio?.preparingCrew);
+    if (pending) this.prepareNewsStep();
   }
 
   /** ニュースのカットを時間で進める。最後のカットが終わったら競馬場に戻る */
