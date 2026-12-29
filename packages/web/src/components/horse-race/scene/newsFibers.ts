@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { Person } from "./newsHead";
+import { studioCocScale } from "./newsLens";
 
 export interface HairLights {
   key: THREE.Vector3;
@@ -23,12 +24,12 @@ export function fibers(role: Person, lamps?: HairLights) {
     side: THREE.DoubleSide,
     transparent: true,
     depthWrite: false,
-    // 毛先の深度は奥のモニターのままになる。RGBは通常の透過合成を行い、
-    // 不透明なセットのαに光の透過率を掛けて、レンズへ毛先の被覆率を渡す。
+    // 細い毛は奥の面の深度を隠せない。手前で合焦する毛の被覆だけを
+    // αに残す。背景の毛まで保護すると、ぼけた顔に髪だけが浮いてしまう。
     blending: THREE.CustomBlending,
     blendSrc: THREE.SrcAlphaFactor,
     blendDst: THREE.OneMinusSrcAlphaFactor,
-    blendSrcAlpha: THREE.ZeroFactor,
+    blendSrcAlpha: THREE.ConstantAlphaFactor,
     blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     forceSinglePass: true,
     defines: { USE_UV1: "", BOB: role === "AnchorF" ? 1 : 0, MAIN_ANCHOR: role === "AnchorM" ? 1 : 0 },
@@ -377,6 +378,16 @@ export function fibers(role: Person, lamps?: HairLights) {
     }
     // 反射や全景で 1 本が 1 画素を大きく下回るときは、束の描画本数を落とす。
     eye.setFromMatrixPosition(object.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+    const perspective = camera instanceof THREE.PerspectiveCamera;
+    if (perspective) {
+      const depth = Math.max(0.01, -eye.z);
+      const focus = camera.focus;
+      const aperture = studioCocScale(focus, (2 * focus) / camera.projectionMatrix.elements[5]);
+      const far = depth >= focus;
+      const gap = Math.max(0, Math.abs(depth - focus) - (far ? 0.15 : 0.32));
+      const radius = (height * aperture * gap * (far ? 1 : 0.48)) / depth;
+      material.blendAlpha = THREE.MathUtils.smoothstep(radius, 0.45, 1.45);
+    } else material.blendAlpha = 0;
     if (lamps) {
       const { keyDirection, rimDirection } = material.uniforms;
       keyDirection.value.copy(lamps.key).applyMatrix4(camera.matrixWorldInverse).sub(eye).normalize();

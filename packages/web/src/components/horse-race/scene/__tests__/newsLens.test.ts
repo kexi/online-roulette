@@ -1,11 +1,16 @@
 import { expect, it } from "vitest";
 import {
+  ConstantAlphaFactor,
   CustomBlending,
   DepthTexture,
   OneMinusSrcAlphaFactor,
   PerspectiveCamera,
   WebGLRenderTarget,
-  ZeroFactor,
+  BufferGeometry,
+  Mesh,
+  Scene,
+  type WebGLRenderer,
+  Group,
 } from "three";
 import { fibers } from "../newsFibers";
 import { NewsLens, studioCocScale } from "../newsLens";
@@ -27,6 +32,7 @@ it("シーンと同じ深度で合焦させ、造形の検査ではピントの�
   camera.updateMatrixWorld();
   lens.setCamera(camera, source, 4.5, false);
   expect(lens.uniforms.sceneDepth.value).toBe(source.depthTexture);
+  expect(camera.focus).toBe(4.5);
   expect(lens.uniforms.aperture.value).toBeGreaterThan(0);
   lens.setCamera(camera, source, 4.5, true);
   expect(lens.uniforms.aperture.value).toBe(0);
@@ -34,11 +40,32 @@ it("シーンと同じ深度で合焦させ、造形の検査ではピントの�
   lens.dispose();
 });
 
-it("重なった細い毛は背景の深度を上書きせず、透過率だけを掛け合わせる", () => {
+it("手前の毛は合焦させ、奥の毛は顔と一緒にぼかす。鏡や別カットを挟んでも焦点に追従する", () => {
   const fiber = fibers("AnchorF");
   expect(fiber.depthWrite).toBe(false);
   expect(fiber.blending).toBe(CustomBlending);
-  expect(fiber.blendSrcAlpha).toBe(ZeroFactor);
+  expect(fiber.blendSrcAlpha).toBe(ConstantAlphaFactor);
   expect(fiber.blendDstAlpha).toBe(OneMinusSrcAlphaFactor);
+  const geometry = new BufferGeometry();
+  const hair = new Mesh(geometry, fiber);
+  const camera = new PerspectiveCamera(10, 16 / 9, 0.05, 60);
+  const renderer = { getCurrentViewport: () => ({ w: 1080 }) } as unknown as WebGLRenderer;
+  const scene = new Scene();
+  const group = new Group();
+  const render = (focus: number, depth: number) => {
+    camera.focus = focus;
+    hair.position.z = -depth;
+    hair.updateMatrixWorld();
+    fiber.onBeforeRender(renderer, scene, camera, geometry, hair, group);
+    return fiber.blendAlpha;
+  };
+  expect(render(4.5, 4.5)).toBe(0);
+  expect(render(4.5, 4.61)).toBe(0);
+  expect(render(4.5, 5)).toBeGreaterThan(0);
+  expect(render(4.5, 5)).toBeLessThan(1);
+  expect(render(4.5, 8)).toBe(1);
+  expect(render(8, 4.5)).toBe(1);
+  expect(render(8, 8)).toBe(0);
+  geometry.dispose();
   fiber.dispose();
 });

@@ -122,6 +122,7 @@ export class NewsLens extends ShaderPass {
     u.clip.value.set(camera.near, camera.far);
     const h = 2 / camera.projectionMatrix.elements[5];
     u.plane.value.set(h * camera.aspect, h);
+    camera.focus = focus;
     u.focus.value = focus;
     // 形状の検査時には後頭部やつま先も解像したままにする。
     u.aperture.value = preview ? 0 : studioCocScale(focus, focus * h);
