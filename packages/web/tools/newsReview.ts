@@ -4,6 +4,9 @@ import { sampleExpression } from "./newsExpressions";
 import { turntableAngle, turntableHead, turntableTime } from "./newsTurntable";
 import { tissueInspector } from "./newsTissueView";
 import { stride, cycleSeconds, type NewsAction } from "../src/components/horse-race/scene/newsActions";
+import { sampleFrame } from "../src/components/horse-race/scene/newsDance";
+import { loadChoreography } from "../src/components/horse-race/scene/newsEnding";
+import { showPerformer } from "../src/components/horse-race/scene/newsInShot";
 // Vite 開発時専用。モデル、照明、トーンマッピング、カンペは本編と共通。
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
@@ -19,7 +22,13 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.02;
-const models = await loadNewsModels({ fittingRoom: true });
+const [models, dance] = await Promise.all([
+  loadNewsModels({ fittingRoom: true }),
+  loadChoreography().catch(error => {
+    console.warn("ダンスの動作データを読み込めませんでした", error);
+    document.querySelector('#action option[value="dance"]')?.remove();
+  }),
+]);
 const room = new RoomEnvironment();
 const pmrem = new THREE.PMREMGenerator(renderer);
 const light = pmrem.fromScene(room, 0.04);
@@ -313,18 +322,48 @@ let previous = 0,
   frame = 0,
   elapsed = 0;
 let lastCut = "";
-let actionTime = Number(params.get("time")) || 0;
-let orbitTime = Math.max(0, actionTime);
+const startTime = Number(params.get("time"));
+let actionTime = Number.isFinite(startTime) ? Math.max(0, startTime) : 0;
+const danceFrame = field("danceFrame");
+if (dance) {
+  danceFrame.max = String(dance.tracks.length - 1);
+  const seek = () => {
+    field("motion").checked = false;
+    actionTime = danceFrame.valueAsNumber / dance.fps;
+  };
+  const startFrame = Number(params.get("frame"));
+  const cueFrame = selected === "dance" && params.has("frame") && Number.isFinite(startFrame);
+  if (cueFrame) {
+    danceFrame.valueAsNumber = startFrame;
+    actionTime = danceFrame.valueAsNumber / dance.fps;
+  }
+  danceFrame.addEventListener("input", seek);
+  for (const [button, step] of [
+    ["prevFrame", -1],
+    ["nextFrame", 1],
+  ] as const) {
+    field(button).onclick = () => {
+      danceFrame.stepUp(step);
+      seek();
+      redraw();
+    };
+  }
+}
+let orbitTime = actionTime;
 let lastOrbitAngle = params.has("azimuth") ? undefined : 0;
 let lastAction = "";
+const followsArm = (crop: string) => crop === "armL" || crop === "armR";
 function onAction() {
   field("motion").checked = true;
   const action = field("action").value;
+  const crop = field("crop").value;
   const fullBody =
-    field("crop").value !== "shoulder" && ["tpose", "stand", "walk", "sit", "sequence", "raise"].includes(action);
+    !followsArm(crop) &&
+    crop !== "shoulder" &&
+    ["tpose", "stand", "walk", "sit", "sequence", "raise", "dance"].includes(action);
   if (fullBody) field("crop").value = "full";
   if (action === "cue") {
-    field("crop").value = "bust";
+    if (!followsArm(crop)) field("crop").value = "bust";
     field("equipment").checked = true;
     field("clothes").checked = true;
   }
@@ -353,7 +392,7 @@ function draw(now: number) {
   const head = studio.scene.getObjectByName(`${subject}_Head`) as NewsHead | undefined;
   const crop = field("crop").value;
   const crew = subject === "AD";
-  const action = head ? (field("action").value as NewsAction) : "program";
+  const action = head ? (field("action").value as NewsAction | "dance") : "program";
   const tpose = action === "tpose";
   const preview = action !== "program";
   if (lastAction && lastAction !== action) actionTime = 0;
@@ -489,7 +528,21 @@ function draw(now: number) {
   const headPose = track
     ? turntableHead(referenceOrbit ? orbitTime : turntableTime(Number(azimuthControl.value)))
     : undefined;
-  studio.update(moving ? elapsed - phase * 2 : head ? 0 : 1.8, action, actionTime, wind, headPose);
+  document.getElementById("danceControl")!.hidden = action !== "dance";
+  if (action === "dance" && dance) {
+    const at = (actionTime * dance.fps) % dance.tracks.length;
+    danceFrame.value = String(Math.floor(at + 1e-7));
+    field("danceNumber").value = danceFrame.value;
+    const { actors } = sampleFrame(dance, at);
+    // 本番のカメラでは登場前や見切れた腕を確認できない。元の立ち位置で選んだ人だけを動かす。
+    for (const [i, person] of studio.performers.entries()) {
+      const visible = person && showPerformer(person, person.group === subjectRoot);
+      if (visible) person.update(moving ? dt : 0, actors[i], wind);
+    }
+  } else {
+    const pose = action === "dance" ? "stand" : action;
+    studio.update(moving ? elapsed - phase * 2 : head ? 0 : 1.8, pose, actionTime, wind, headPose);
+  }
   tissue.display(subject);
   // 動作側がカンペの表示を毎フレーム決め直すため、確認画面の指定を最後に重ねる。
   for (const card of cueCards) card.visible &&= showEquipment;
@@ -542,7 +595,8 @@ function draw(now: number) {
     const hands = crop === "hands";
     const collar = crop === "collar";
     const shoulder = crop === "shoulder";
-    const jointDetail = lap || pants || shoes || hands || collar || shoulder;
+    const arm = followsArm(crop);
+    const jointDetail = lap || pants || shoes || hands || collar || shoulder || arm;
     if (jointDetail) {
       const position = (name: string) => subjectRoot!.getObjectByName(name)!.getWorldPosition(new THREE.Vector3());
       if (lap) {
@@ -559,6 +613,11 @@ function draw(now: number) {
         target.z += crew ? -0.052 : 0.052;
       }
       if (hands) target.copy(position("Middle1L"));
+      if (arm) {
+        const side = crop === "armL" ? "L" : "R";
+        target.copy(position("Shoulder" + side)).lerp(position("Wrist" + side), 0.63);
+        target.lerp(position("Elbow" + side), 0.26);
+      }
       if (shoulder) {
         // 挙手は演者の左腕。肘を追うと、腕を伸ばした瞬間に脇が画面から外れる。
         target.copy(position("ShoulderL"));
@@ -607,7 +666,9 @@ function draw(now: number) {
                       ? 0.43
                       : shoulder
                         ? 0.41
-                        : 0;
+                        : arm
+                          ? 0.985
+                          : 0;
     const viewHeight =
       tpose && whole
         ? Math.max(

@@ -218,6 +218,16 @@
         flex: 1;
         min-width: 135px;
       }
+      #danceControl:not([hidden]) {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 220px;
+        flex: 1;
+      }
+      #danceControl label {
+        flex: 1;
+      }
       input[type="range"] {
         flex: 1;
         min-width: 0;
@@ -284,6 +294,8 @@
         <option value="eyes">目元・眉</option>
         <option value="lips">唇・肌</option>
         <option value="shoulder">左肩・袖ぐり</option>
+        <option value="armL">左腕・肩から指先</option>
+        <option value="armR">右腕・肩から指先</option>
         <option value="cuff">カフス・手首</option>
         <option value="jacquard">スカートの織り目</option>
         <option value="full">全身</option>
@@ -297,6 +309,7 @@
         <option value="program">通常放送</option>
         <option value="sequence">連続動作</option>
         <option value="raise">手を上げる</option>
+        <option value="dance">ダンス・個人</option>
         <option value="tpose">Tポーズ・360°</option>
         <option value="stand">立ち姿</option>
         <option value="walk">歩く</option>
@@ -308,6 +321,16 @@
         <option value="cue">カンペを持つ</option>
         <option value="shift">重心移動</option>
       </select>
+      <div id="danceControl" hidden>
+        <button type="button" id="prevFrame" aria-label="前のコマ">−1</button>
+        <label
+          >コマ <input id="danceFrame" type="range" min="0" step="1" value="0" /><output
+            id="danceNumber"
+            for="danceFrame"
+          ></output
+        ></label>
+        <button type="button" id="nextFrame" aria-label="次のコマ">+1</button>
+      </div>
       <label id="holderControl" hidden
         >カンペ
         <select id="holder">
