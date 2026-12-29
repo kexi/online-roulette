@@ -205,9 +205,16 @@ export function fibers(role: Person, lamps?: HairLights) {
           // 細かい乱れだけでは引きの画で均され、反射が帯状につながる。
           // 同じ毛流れの束で反射角と広がりを共有し、首を振っても追従させる。
           float lock=sin(14.*ripple+.72*drift-.019*mm.y);
-          float tilt=(.061*lock+.031*sin(37.*ripple+2.*lock))*(1.-fringe);
+          // 一束の傾きが変わると、鏡面反射も、その周りに広がる散乱光も移る。
+          // 片方だけを動かすと横から見たときに白い線が残る。
+          float upperLocks=smoothstep(7.,53.,mm.y)*(1.-fringe)*(.40+.89*rear);
+          float curve=(.47*drift-.64*lock+.65*variation)*upperLocks;
+          float highlightY=mm.y+14.*curve;
+          float tilt=(.061*lock+.031*sin(37.*ripple+2.*lock))*(1.-fringe)+.092*curve;
           float mu=dot(along,key)+tilt+.071*(seed-.5)+.094*bundle+.10*variation;
-          float shine=.98*exp(-mu*mu*(52.+15.*bundle+13.*lock+9.*variation))+.24*exp(-mu*mu*9.);
+          float resolved=1.-smoothstep(.00048,.00088,projected);
+          float shine=(1.036+.042*resolved)*exp(-mu*mu*(48.+16.*resolved+12.*bundle+10.*lock+9.*variation))
+                     +(.27-.038*resolved)*exp(-mu*mu*(8.65+1.85*resolved));
           // 前髪は斜めに寝るため、上からの反射に加えて正面からの拡散光も受ける。
           // 透明な毛は深度を書かない。反対側の束を手前と同じ濃さで重ねると、
           // 頭皮が奥の毛を隠し始める位置で、分け目に沿って光沢が途切れる。
@@ -276,11 +283,11 @@ export function fibers(role: Person, lamps?: HairLights) {
           shine+=.31*jaw*smoothstep(.08,.51,axis.z);
           // 突風で接線が急に曲がると、下側にも頭頂と同じ強さの反射が出る。
           // 毛先ほど反射の強い部分だけを圧縮する。
-          float lower=1.-smoothstep(21.,62.,mm.y);
+          float lower=1.-smoothstep(21.,62.,highlightY);
           shine/=1.+lower*shine*(.89+.64*curl+1.8*temple*smoothstep(.086,.127,strandPosition.y));
           // 動画では内巻きの折り返しと頭頂の細い束だけが白く光る。
           // 毛先全体の明るさを上げると襟足まで水平な光の帯が回る。
-          float crest=smoothstep(46.,96.,mm.y)*exp(-mu*mu*74.);
+          float crest=smoothstep(46.,96.,highlightY)*exp(-mu*mu*74.);
           float glint=curl*temple*around*max(0.,facing)*bounce*bounce;
           // 左側の髪は内向きに折れて上からの光を受けにくい。
           // 毛流れの傾斜に沿って、正面の補助光が映る場所をずらす。
@@ -291,6 +298,9 @@ export function fibers(role: Person, lamps?: HairLights) {
           shine+=(.30*crest+.37*glint+.74*kicker+.19*sweepLight)*(.83+.54*bundle);
           float nape=(1.-smoothstep(-61.,-34.,mm.z))*(1.-smoothstep(-97.,-53.,mm.y));
           coverage*=1.+closeHair*nape*smoothstep(.7,.93,t)*(.51+.39*variation);
+          // 襟足の内側まで透かすと肌に隙間が出る。輪郭で束から離れた末端だけを細くする。
+          float looseTip=smoothstep(.00044,.00114,spread)*smoothstep(.52,.89,t+.13*variation);
+          coverage*=1.-curl*grazing*looseTip*(.43+.24*variation);
           hair*=(1.-(.60-.34*nape)*max(ear,inner))*(1.-.26*shade)*(1.+.22*bundle);
           hair+=vec3(.009,.005,.004)*nape*(1.+.54*bodyWave)*smoothstep(-122.,-83.,mm.y);
           hair+=vec3(.052,.032,.022)*part;
@@ -303,15 +313,18 @@ export function fibers(role: Person, lamps?: HairLights) {
           // 首に沿う暗い内側から、頬を離れた毛先にだけ補助光が回る。
           float ends=(1.-smoothstep(-105.,-62.,mm.y-7.*bundle))*smoothstep(10.,65.,mm.z);
           float sky=smoothstep(.26,.78,abs(sideView));
-          float glossHeight=(mm.y-71.-14.*sideLock+23.*rear+6.*bundle+3.*variation)/(13.+5.*rear+1.2*lock);
-          float strip=exp(-glossHeight*glossHeight)*smoothstep(.2,.64,facing);
-          shine*=1.-.51*rear*(1.-smoothstep(10.,61.,mm.y));
+          float glossHeight=(highlightY-71.-14.*sideLock+23.*rear+6.*bundle+3.*variation)
+                          /(14.9+5.8*rear-1.8*lock+1.4*variation-4.25*resolved);
+          float luster=1.+upperLocks*clamp(-.039-.083*bundle-.066*drift+.375*variation,-.33,.22);
+          float strip=exp(-glossHeight*glossHeight)*smoothstep(.2,.64,facing)*luster;
+          shine*=luster;
+          shine*=1.-.51*rear*(1.-smoothstep(10.,61.,highlightY));
           shine*=1.-(.09+.17*sideLock+.17*rear)*smoothstep(44.,83.,mm.y);
           float litSide=smoothstep(13.,76.,mm.x)*(1.-rear);
           shine+=(.10+.11*rear+.23*litSide+.47*sideLock)*strip*max(.1,1.+1.04*bundle+.26*lock+.49*variation);
           shine*=1.-.27*rear*smoothstep(61.,101.,mm.y);
           // 横から見た光沢の頂点は抑え、頭頂と襟側の反射の差を保つ。
-          float wingLight=exp(-pow(abs(mm.y-68.)/19.,2.))*sky*(1.-rear);
+          float wingLight=exp(-pow(abs(highlightY-68.)/19.,2.))*sky*(1.-rear);
           shine*=1.-.23*wingLight;
           shine+=.095*smoothstep(77.,102.,mm.y)*(.8+.56*bundle);
           shine+=.21*ends*sky*smoothstep(-.19,.66,facing)*(.81+.53*lock+.39*bundle);
@@ -320,8 +333,8 @@ export function fibers(role: Person, lamps?: HairLights) {
           shine*=1.-.18*fringe;
           vec3 diffuseHair=hair*(.43+seed*1.17)*chestnut*(1.+(.49-.31*rear)*bodyWave+.14*lock);
           diffuseHair*=1.+.39*ends+.25*rear*shadeMask;
-          tint=(diffuseHair+vec3(.284,.233,.203)*shine*(.39+seed))*(1.-occlusion);
-          tint+=vec3(.057,.035,.023)*lowerLight*(.86+.08*bodyWave+.23*lock+.21*variation);
+          tint=(diffuseHair+(vec3(.284,.233,.203)+vec3(.009,-.004,-.014)*resolved)*shine*(.39+seed))*(1.-occlusion);
+          tint+=vec3(.040,.026,.018)*lowerLight*(.86+.08*bodyWave+.23*lock+.21*variation);
           tint+=vec3(.022,.011,.006)*ends*(.81+.45*bodyWave+.54*sky);
           float templeFill=sky*temple*(1.-.95*rear)+.55*sideLock*(1.-.8*around);
           tint+=vec3(.034,.020,.013)*templeFill*(1.-smoothstep(-91.,-56.,mm.y));
@@ -332,11 +345,11 @@ export function fibers(role: Person, lamps?: HairLights) {
           // 直射光と同じ位相で強弱を付けると、耳の高さで黒い帯になる。
           float rearShade=rear*(1.-smoothstep(12.,51.,mm.y));
           float lowerBack=rearShade*smoothstep(-108.,-63.,mm.y);
-          tint*=1.-(.35-.24*fromRear)*lowerBack;
+          tint*=1.-(vec3(.324,.353,.411)-.24*fromRear)*lowerBack;
           tint+=vec3(.011,.005,.0025)*rearShade*(.94-.68*bodyWave);
           tint+=vec3(.118,.086,.063)*rear*strip*(.87+.36*bundle)*(1.-.58*fromRear);
           tint+=vec3(.070,.060,.055)*strip*sky*(.31+.86*max(0.,-sideView))*(1.-rear)*(.87+.35*lock);
-          float high=smoothstep(66.,105.,mm.y+7.*bundle+3.*variation);
+          float high=smoothstep(66.,105.,highlightY+7.*bundle+3.*variation);
           tint*=mix(vec3(1.),vec3(.95,.86,.79)*(1.-.42*fromRear),high);
           // 頭頂は光源の映り込みより毛の内部で散乱した暖色が支配的になる。
           float catchLight=grazing*smoothstep(.08,.72,dot(outward,keyDirection));
@@ -357,6 +370,11 @@ export function fibers(role: Person, lamps?: HairLights) {
           tint+=vec3(.031,.020,.013)*frontFill*shadeMask*(.88+.34*bodyWave);
           tint+=vec3(.011,.007,.005)*sideLock*sky*(1.-around)*shadeMask;
           tint+=vec3(.079,.060,.048)*kicker*(.95+.68*lock+.34*variation);
+          // 細い繊維の間に入る光は、髪が厚く重なる後頭部の中央ほど弱くなる。
+          float layered=smoothstep(-70.,-19.,mm.y)*(1.-smoothstep(23.,56.,highlightY));
+          tint*=1.-vec3(.131,.188,.228)*layered*(1.-smoothstep(-12.,71.,mm.z));
+          // 強い反射が隣の毛と重なると白く均される。寄りに限って毛筋の濃淡を残す。
+          tint*=1.+resolved*(1.-fringe)*(.046*bodyWave+.17*variation+.24*(seed-.62));
         #else
           vec3 halfVector=normalize(view+normalize(vec3(-.48,.85,.65)));
           float mu=dot(along,halfVector)+.11+.08*seed;

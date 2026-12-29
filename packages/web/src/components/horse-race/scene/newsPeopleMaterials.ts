@@ -582,10 +582,10 @@ const lockTips = /* glsl */ `
   float tipEnd = .901+.058*strandBreak+.019*sin(vUv.x*214.);
   tipEnd -= closeHair*curtain*(.063+.036*strandBreak);
   diffuseColor.a *= mix(1.-step(tipEnd,vUv.y),1.-smoothstep(tipEnd-.065,tipEnd+.01,vUv.y),bob);
-  // 襟足の裏へ巻き込む直前にリボンが重なると、先端に横線が残る。
-  // 重なる面を少し早く終え、輪郭は一本ずつ曲がる繊維に任せる。
-  float tucked = bob*(1.-smoothstep(-59.,-26.,p.z));
-  diffuseColor.a *= 1.-tucked*(1.-smoothstep(-103.,-46.,p.y+strand*2.));
+  // ボブの後頭部では、隣の毛束の面が細い繊維を隠し、重なりが黒い点になる。
+  // 頬から前髪にかけて下地に重ね、襟足には繊維の流れを残す。
+  float tucked = bob*(1.-smoothstep(48.,79.,p.z));
+  diffuseColor.a *= 1.-tucked;
   if(diffuseColor.a<.07) discard;
   diffuseColor.rgb *= (.96+.07*sin(vUv.x*3.42)) * (1.-.18*taper);
   diffuseColor.a *= 1.-.44*taper*(1.-bob*lowerFringe);
@@ -1649,6 +1649,23 @@ export function personMaterial(
         vec3 rootColor = min(diffuseColor.rgb, vec3(.18,.095,.062))*.76;
         vec3 partLight = mix(min(outgoingLight, rootColor*1.7), rootColor, .72);
         outgoingLight = mix(outgoingLight, partLight, part);
+        if (uClose.w<.05) {
+          // 頭頂の下地は UV が放射状に集まる。分け目では左右に寝た毛の
+          // 流れに沿って同じ繊維を読み、根元の減光後も細い筋を残す。
+          float comb = smoothstep(-10.,31.,p.z);
+          float roots = (1.-smoothstep(6.,22.+12.*comb,abs(p.x-6.)))*smoothstep(82.,99.,p.y);
+          float rootSweep = p.z+(.7*comb-.09)*p.x-.009*p.x*p.x+.31*clump;
+          vec3 rootUV = vec3(.164*rootSweep,.042*p.x,.037*p.y);
+          // 分岐内での暗黙微分は不定になるため、ミップマップの選択に使う勾配を先に求める。
+          vec3 rootDx = dFdx(rootUV);
+          vec3 rootDy = dFdy(rootUV);
+          if (roots > 0.) {
+            vec3 threads = textureGrad(uDetail,rootUV,rootDx,rootDy).rgb;
+            float rootTone = clamp(1.+2.91*(threads.r-.5)+1.12*(threads.g-.38)+.12*clump,.32,1.73);
+            vec3 undercoat = vec3(.445,.232,.156)*(1.-.416*part)*rootTone;
+            outgoingLight = mix(outgoingLight,undercoat,roots*(.88+.12*comb));
+          }
+        }
         outgoingLight = outgoingLight / (1. + (uClose.w<.05 ? 1.40 : 5.)*outgoingLight);
         #include <opaque_fragment>
       `
