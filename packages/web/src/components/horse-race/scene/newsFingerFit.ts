@@ -1,5 +1,6 @@
-import { Bone, BufferGeometry, MathUtils, Matrix3, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
+import { Bone, BufferGeometry, MathUtils, Matrix3, Matrix4, Quaternion, Vector3 } from "three";
 
+import { skinPatch } from "./newsSkinPatch";
 import type { gripCueCard } from "./newsCardGrip";
 
 interface Hand {
@@ -20,62 +21,6 @@ function mobility(x: number, y: number) {
   const knuckle =
     smoothstep(y, base - 29, base - 10) * (1 - smoothstep(y, base + 31, base + 45)) * (1 - smoothstep(x, 33, 49));
   return 0.64 * Math.max(thumb, knuckle);
-}
-
-// 変形する頂点を先頭に、法線を求めるために必要な隣の1列を末尾にまとめる。
-// GLB全体の走査は装着時だけ。三角形の順番は元のメッシュと同じに保つ。
-function patch(geometry: BufferGeometry, select: (i: number) => boolean) {
-  const indices = geometry.index!.array;
-  const sites: number[] = [];
-  const map = new Int32Array(geometry.attributes.position.count).fill(-1);
-  for (let i = 0; i < map.length; i++) {
-    const active = select(i);
-    if (active) map[i] = sites.push(i) - 1;
-  }
-  const count = sites.length;
-  const faces: number[] = [];
-  const connected = (i: number) => map[i] >= 0 && map[i] < count;
-  for (let k = 0; k < indices.length; k += 3) {
-    const active = connected(indices[k]) || connected(indices[k + 1]) || connected(indices[k + 2]);
-    if (!active) continue;
-    for (let j = k; j < k + 3; ++j) {
-      const i = indices[j];
-      const border = map[i] < 0;
-      if (border) map[i] = sites.push(i) - 1;
-      faces.push(map[i]);
-    }
-  }
-  // 各頂点を Vector3 に転記せず、指をならした倍精度座標のまま面法線を足す。
-  const outward = new Float64Array(3 * sites.length);
-  const triangles = new Uint32Array(faces);
-  function normals(points: Float64Array) {
-    outward.fill(0);
-    for (let k = 0; k < triangles.length; k += 3) {
-      const a = triangles[k] * 3,
-        b = triangles[k + 1] * 3,
-        c = triangles[k + 2] * 3;
-      const dx = points[b] - points[a],
-        dy = points[b + 1] - points[a + 1],
-        dz = points[b + 2] - points[a + 2];
-      const ux = points[c] - points[a],
-        uy = points[c + 1] - points[a + 1],
-        uz = points[c + 2] - points[a + 2];
-      const x = dy * uz - dz * uy,
-        y = dz * ux - dx * uz,
-        z = dx * uy - dy * ux;
-      outward[a] += x;
-      outward[a + 1] += y;
-      outward[a + 2] += z;
-      outward[b] += x;
-      outward[b + 1] += y;
-      outward[b + 2] += z;
-      outward[c] += x;
-      outward[c + 1] += y;
-      outward[c + 2] += z;
-    }
-    return outward;
-  }
-  return { sites, count, faces: triangles, normals };
 }
 
 interface Contact {
@@ -166,7 +111,7 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
   const movable: { base: number; fold: number; finger: number }[] = [];
   const bend = new Float32Array(5);
   const pads: Contact[] = [];
-  const { sites, count, faces, normals } = patch(geometry, i => {
+  const { sites, count, faces, normals } = skinPatch(geometry, i => {
     const sameHand = uv1.getX(i) * sign > 0;
     if (!sameHand) return false;
     const amount = mobility(palmMap.getX(i), palmMap.getY(i));
@@ -340,59 +285,5 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
       normal.setXYZ(i, n.x, n.y, n.z);
     }
     position.needsUpdate = normal.needsUpdate = true;
-  };
-}
-
-// 手首を捻ると、骨の回転を混ぜた法線が実際の面から外れる。
-// 袖口がないADでは前腕と掌にまたがる部分だけを実際の向きに直す。
-export function wristNormals(mesh: SkinnedMesh, hand: Hand) {
-  const { position, normal, skinWeight, skinIndex } = mesh.geometry.attributes;
-  const wrist = hand.arm.tip;
-  const joint = mesh.skeleton.bones.indexOf(wrist);
-  const { sites, count, normals } = patch(mesh.geometry, i => {
-    const t = skinWeight.getY(i);
-    return skinIndex.getY(i) === joint && t > 0 && t < 1;
-  });
-  const vertices = sites.map(i => {
-    const start = new Vector3().fromBufferAttribute(position, i).sub(hand.arm.end);
-    const t = skinIndex.getY(i) === joint ? skinWeight.getY(i) : skinIndex.getX(i) === joint ? 1 : 0;
-    const source = new Vector3().fromBufferAttribute(normal, i);
-    const influence = smoothstep(t, 0, 0.1) * smoothstep(1 - t, 0, 0.1);
-    return { i, t, start, source, influence };
-  });
-  const points = new Float64Array(sites.length * 3);
-  const v = new Vector3();
-  const previous = new Quaternion(0, 0, 0, 0),
-    p = new Vector3();
-  const rotation = new Matrix4(),
-    basis = new Matrix3(),
-    inverse = new Matrix3();
-  return () => {
-    const unchanged = Math.abs(wrist.quaternion.dot(previous)) > 0.9999995;
-    if (unchanged) return;
-    previous.copy(wrist.quaternion);
-    basis.setFromMatrix4(rotation.makeRotationFromQuaternion(previous));
-    for (let k = 0; k < vertices.length; k++) {
-      const { start, t } = vertices[k];
-      v.copy(start)
-        .lerp(p.copy(start).applyMatrix3(basis), t)
-        .toArray(points, 3 * k);
-    }
-    const outward = normals(points);
-    for (let k = 0; k < count; k++) {
-      const { i, t, source, influence } = vertices[k];
-      inverse.copy(basis).multiplyScalar(t);
-      const m = inverse.elements;
-      m[0] += 1 - t;
-      m[4] += 1 - t;
-      m[8] += 1 - t;
-      const n = v
-        .fromArray(outward, k * 3)
-        .applyMatrix3(inverse.invert())
-        .normalize();
-      p.copy(source).lerp(n, influence).normalize();
-      normal.setXYZ(i, p.x, p.y, p.z);
-    }
-    normal.needsUpdate = true;
   };
 }

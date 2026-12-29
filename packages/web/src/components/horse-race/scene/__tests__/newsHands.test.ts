@@ -371,14 +371,109 @@ function armSection(skin: SkinnedMesh) {
   };
 }
 
+function armPose(skin: SkinnedMesh, side: string) {
+  const joint = (name: string) => skin.skeleton.getBoneByName(name + side)!.getWorldPosition(new Vector3());
+  const shoulder = joint("Shoulder");
+  const elbow = joint("Elbow");
+  const wrist = joint("Wrist");
+  const upper = elbow.clone().sub(shoulder).normalize();
+  const lower = wrist.clone().sub(elbow).normalize();
+  const hand = joint("Middle1").sub(wrist).normalize();
+  return { shoulder, elbow, wrist, upper, lower, hand, joint };
+}
+
+it("ADが腕を伸ばしても肘の5cm上で上腕骨が皮膚の片側に寄らない", () => {
+  for (const action of ["stand", "walk", "tpose"] as const) {
+    const skin = skinAt(cast.actors[2], { ...sampleAction(action, 0, true), holdCard: false });
+    const section = armSection(skin);
+    for (const side of ["L", "R"]) {
+      const { elbow, upper, lower } = armPose(skin, side);
+      const forward = lower.clone().projectOnPlane(upper).normalize();
+      const front = section(elbow, upper, forward)(-50);
+      const back = section(elbow, upper, forward.negate())(-50);
+      expect(Math.abs(front - back) / 2, action + side).toBeLessThan(0.008);
+      expect(front + back, action + side).toBeGreaterThan(0.058);
+      expect(front + back, action + side).toBeLessThan(0.083);
+    }
+  }
+});
+
+it("ADの肘を深く曲げて掌を返しても、肘頭の厚みと手首の幅を保つ", () => {
+  for (const [frame, side] of [
+    [26, "R"],
+    [293, "R"],
+    [499, "L"],
+    [585, "L"],
+  ] as const) {
+    const skin = skinAt(cast.actors[2], sampleFrame(dance, frame).actors[2]);
+    const section = armSection(skin);
+    const { elbow, wrist, upper, lower, hand, joint } = armPose(skin, side);
+    const axis = upper.clone().add(lower).normalize();
+    const outside = upper.clone().sub(lower).normalize();
+    const across = upper.clone().cross(lower).normalize();
+    const width = section(elbow, axis, across)(0) + section(elbow, axis, across.negate())(0);
+    const tip = section(elbow, axis, outside)(0);
+    const handAxis = lower.clone().add(hand).normalize();
+    const ulnar = joint("Little1").sub(joint("Index1")).projectOnPlane(handAxis).normalize();
+    const span = section(wrist, handAxis, ulnar)(-24) + section(wrist, handAxis, ulnar.negate())(-24);
+    const label = frame + side;
+    expect(width, label).toBeGreaterThan(0.046);
+    expect(width, label).toBeLessThan(0.07);
+    expect(tip, label).toBeGreaterThan(0.02);
+    expect(tip, label).toBeLessThan(0.035);
+    expect(span, label).toBeGreaterThan(0.054);
+    expect(span, label).toBeLessThan(0.066);
+  }
+});
+
+it("ADが右肘を最も深く曲げても、肘の内側で上腕と前腕の表面が交差しない", () => {
+  const skin = skinAt(cast.actors[2], sampleFrame(dance, 26).actors[2]);
+  const section = armSection(skin);
+  const { elbow, upper, lower } = armPose(skin, "R");
+  const inside = lower.clone().sub(upper).normalize();
+  const across = upper.clone().add(lower).normalize();
+  for (const direction of [-1, 1]) {
+    const surface = section(elbow, inside, across.clone().multiplyScalar(direction));
+    for (const offset of [75, 90, 105, 120]) {
+      const clearance = surface(offset);
+      expect(clearance).toBeGreaterThan(0.0002);
+      expect(clearance).toBeLessThan(0.014);
+    }
+  }
+});
+
+it("ADは直立時に軽く肘を曲げ、歩行では前へ振る側だけ大きく曲げる", () => {
+  const actor = cast.actors[2];
+  const standing = skinAt(actor, { ...sampleAction("stand", 0, true), holdCard: false });
+  for (const side of ["L", "R"]) {
+    const { upper, lower, hand } = armPose(standing, side);
+    expect(upper.angleTo(lower)).toBeGreaterThan(0.15);
+    expect(upper.angleTo(lower)).toBeLessThan(0.4);
+    expect(lower.angleTo(hand)).toBeLessThan(0.2);
+  }
+  for (const time of [0, 0.58]) {
+    const walking = skinAt(actor, { ...sampleAction("walk", time, true), holdCard: false });
+    const arms = ["L", "R"].map(side => armPose(walking, side));
+    const [back, front] = arms.sort((a, b) => a.wrist.z - b.wrist.z);
+    expect(front.upper.angleTo(front.lower) - back.upper.angleTo(back.lower)).toBeGreaterThan(0.17);
+  }
+});
+
+it("ADがカンペを下げても両手首が反り返らない", () => {
+  const skin = skinAt(cast.actors[2], sampleAction("cue", 1.3, true));
+  for (const side of ["L", "R"]) {
+    const { lower, hand } = armPose(skin, side);
+    expect(lower.angleTo(hand), side).toBeLessThan(0.58);
+  }
+});
+
 it("ADの小指球から前腕へ続く輪郭に深いV字のくぼみがない", () => {
   const actor = cast.actors[2];
   const skin = skinAt(actor, sampleAction("program", 1.32, true));
   const section = armSection(skin);
   for (const side of ["L", "R"]) {
-    const joint = (name: string) => skin.skeleton.getBoneByName(name + side)!.getWorldPosition(new Vector3());
-    const wrist = joint("Wrist");
-    const forearm = joint("Elbow").sub(wrist).normalize();
+    const { joint, wrist, lower } = armPose(skin, side);
+    const forearm = lower.negate();
     const outward = joint("Little1").sub(wrist).projectOnPlane(forearm).normalize();
     const [start, middle, end] = [5, 20, 35].map(section(wrist, forearm, outward));
     expect(Math.max(start, middle, end), side).toBeLessThan(0.045);
@@ -390,12 +485,9 @@ it("ADがカンペを支える両肘の内側は体積を保ち、深い折り�
   const skin = skinAt(cast.actors[2], sampleAction("program", 1.32, true));
   const section = armSection(skin);
   for (const side of ["L", "R"]) {
-    const joint = (name: string) => skin.skeleton.getBoneByName(name + side)!.getWorldPosition(new Vector3());
-    const elbow = joint("Elbow");
-    const towardShoulder = joint("Shoulder").sub(elbow).normalize();
-    const towardWrist = joint("Wrist").sub(elbow).normalize();
-    const inside = towardShoulder.clone().add(towardWrist).normalize();
-    const along = towardWrist.sub(towardShoulder).normalize();
+    const { elbow, lower, upper } = armPose(skin, side);
+    const inside = lower.clone().sub(upper).normalize();
+    const along = lower.add(upper).normalize();
     const [start, middle, end] = [-15, 0, 15].map(section(elbow, along, inside));
     expect(middle, side).toBeGreaterThan(0.05);
     expect(middle, side).toBeLessThan(0.075);

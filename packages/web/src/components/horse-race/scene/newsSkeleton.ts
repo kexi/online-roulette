@@ -4,7 +4,8 @@ import type { ClothDetail } from "./newsMotionBudget";
 import { layerContact } from "./newsContact";
 import { deskContact } from "./newsDeskContact";
 import { bindPalms } from "./newsPalm";
-import { fingerFit, wristNormals } from "./newsFingerFit";
+import { fingerFit } from "./newsFingerFit";
+import { crewArm } from "./newsCrewArm";
 import { gripCueCard } from "./newsCardGrip";
 import { deskPose } from "./newsHandPose";
 import { SleeveFit } from "./newsSleeves";
@@ -94,6 +95,10 @@ class Limb {
     this.a = this.hinge.position.length();
     this.b = this.tip.position.length();
     this.total = this.a + this.b;
+  }
+
+  reachSquared(bend: number) {
+    return this.total ** 2 - 2 * this.a * this.b * (1 - Math.cos(bend));
   }
 
   solve(origin: THREE.Vector3, rotation: THREE.Quaternion, elbowFloor?: number) {
@@ -458,6 +463,7 @@ class Side {
     arm.first.position.z -= 0.018 * arm.deskRest;
     this.cardGrip.pressure = card && !pose.tpose ? 1 - smoothstep(release, 0, 0.055) : 0;
     const standing = pose.stand >= 0;
+    const crew = this.cardGrip.crew;
     let gripFingers: THREE.Quaternion[] | undefined;
     if (pose.tpose) {
       arm.first.position.y += this.skirted ? -0.009 : 0.004;
@@ -475,6 +481,7 @@ class Side {
         this.grip.premultiply(this.rest.setFromAxisAngle(up, side * 0.126));
       }
     } else if (card) {
+      if (crew) arm.first.position.z += 0.012 * (1 - raise);
       gripFingers = this.cardGrip.hold(card, arm.goal, this.grip);
     } else if (standing) {
       // 立位では腕を体側へ下ろし、歩行時は反対脚に合わせて振る。
@@ -487,8 +494,15 @@ class Side {
       // 手まで常に外へ開くと、肘ごと張った歩き方になる。
       const walking = pose.walkOn?.strideWeight ?? (pose.walking ? 1 : 0);
       const clearance = 0.069 + 0.012 * walking * (1 - smoothstep(Math.abs(swing), 0.04, 0.11));
-      this.target.x += side * (this.skirted ? clearance : 0.061);
-      this.target.y -= Math.sqrt(Math.max(0.02, arm.total ** 2 - swing ** 2)) - 0.026;
+      const offset = this.skirted ? clearance : 0.061;
+      this.target.x += side * offset;
+      if (crew) {
+        // 台紙を離した腕は軽く曲げ、前に振り出す側だけ肘をたたむ。
+        // 手首を一定量だけ上げると、腕を後ろに引くほど肘が曲がる。
+        const bend = 0.265 + 0.145 * walking + 1.06 * swing;
+        const reachSq = arm.reachSquared(bend);
+        this.target.y -= Math.sqrt(reachSq - offset ** 2 - (swing + 0.029) ** 2);
+      } else this.target.y -= Math.sqrt(Math.max(0.02, arm.total ** 2 - swing ** 2)) - 0.026;
       this.target.z += swing + 0.029;
       arm.goal.z = 0.221;
       // 太ももの傾きが二人で違うため、手首の高さも脚に合わせる。
@@ -510,7 +524,8 @@ class Side {
       arm.goal.z += (pose.walkOn ? -0.08 : 0.106) * arc;
       arm.goal.x += side * 0.049 * arc;
       this.turn.setFromAxisAngle(forward, Math.PI).multiply(this.palm);
-      this.grip.setFromAxisAngle(up, -1.33 * side).multiply(this.turn);
+      this.grip.setFromAxisAngle(up, -(crew ? 1.21 : 1.33) * side).multiply(this.turn);
+      if (crew) this.grip.premultiply(this.rest.setFromAxisAngle(lateral, -0.092 - swing * 1.23));
       const incline = (left ? 0.008 : 0.058) + (this.skirted ? 0 : 0.089);
       this.turn.setFromAxisAngle(lateral, Math.PI * 0.5 + slope + incline).multiply(this.palm);
       this.turn.premultiply(this.rest.setFromAxisAngle(forward, -side * 0.405));
@@ -563,7 +578,7 @@ class Side {
     arm.pole.z -= raise * 0.17;
     if (standing && !card) {
       const swivel = pose.walkOn ? smoothstep(pose.stand, 0, 0.7) : 1;
-      arm.pole.lerp(this.target.set(0.048 * side, -0.14, -0.16), swivel);
+      arm.pole.lerp(this.target.set((crew ? -0.031 : 0.048) * side, -0.14, -0.16), swivel);
     }
     if (pose.tpose) arm.pole.set(0, -0.45, -1);
     this.socket(chest, rotation);
@@ -579,7 +594,8 @@ class Side {
       const digit = Math.floor(i / 3);
       const delay = (4 - digit) * 0.023 + (i % 3) * 0.013;
       const extend = smoothstep(raise, 0.09 + delay, 0.8 + delay);
-      const relax = standing && !card ? lerp(0.28 - 0.038 * digit, pose.walkOn ? 0 : hand[digit], seated) : 0;
+      const loose = crew ? 0.77 - 0.066 * digit : 0.28 - 0.038 * digit;
+      const relax = standing && !card ? lerp(loose, pose.walkOn ? 0 : hand[digit], seated) : 0;
       const motion = gripFingers ? 0 : (0.004 + 0.001 * digit) * breath;
       const amount = pose.tpose ? 0.98 : extend + gesture * (0.61 - 0.085 * digit) + relax + motion;
       if (gripFingers) joint.quaternion.identity().slerp(gripFingers[i], pose.walkOn ? seated : 1);
@@ -634,6 +650,7 @@ export class NewsSkeleton {
   private sleeves!: SleeveFit;
   private separate!: ReturnType<typeof layerContact>;
   private readonly palms: (() => void)[] = [];
+  private readonly forearms: (() => void)[] = [];
   private deskContact?: () => void;
   private atDesk = false;
   private readonly studioBlouse?: THREE.Object3D;
@@ -706,7 +723,16 @@ export class NewsSkeleton {
       }
       this.attach(object, role);
       const uncovered = hands && role === "AD";
-      if (uncovered) for (const side of this.sides) this.palms.push(wristNormals(object, side));
+      if (uncovered) {
+        const { geometry } = object;
+        geometry.setAttribute("restPosition", geometry.attributes.position.clone());
+        geometry.setAttribute(
+          "armMap",
+          new THREE.Int16BufferAttribute(geometry.attributes.position.count * 3, 3, true)
+        );
+        for (const side of this.sides) this.forearms.push(crewArm(object, side.arm));
+        geometry.deleteAttribute("_straight");
+      }
       yield;
     }
     // バインド前に頭だけ移すと襟に埋まり、首の下端まで一緒に動く。
@@ -968,6 +994,12 @@ export class NewsSkeleton {
   }
 
   update(breath: number, pose: NewsPose, presenterCard?: THREE.Group) {
+    this.articulate(breath, pose, presenterCard);
+    // 布は間引けても、肩座標の腕と手首ボーンの掌が別フレームだと紙をめくる瞬間に離れる。
+    for (const fit of this.forearms) fit();
+  }
+
+  private articulate(breath: number, pose: NewsPose, presenterCard?: THREE.Group) {
     this.atDesk = deskSupport(pose);
     if (pose.dance) return this.perform(pose.dance, pose);
     this.neck.quaternion.identity();

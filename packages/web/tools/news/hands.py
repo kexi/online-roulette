@@ -179,6 +179,15 @@ def restore_elbow(p, t, upper, lower, side):
     roll = np.clip((side * (p @ across) + 0.009) / 0.025, 0, 1)
     roll = roll * roll * (3 - 2 * roll)
     p += (0.0085 * radius * roll)[:, None] * bend
+    # Keep the olecranon at the joint as the triceps tendon tightens. Moving
+    # the whole section outwards also digs a second notch into the inner fold.
+    posterior = np.clip((0.019 - p @ bend) / 0.029, 0, 1)
+    prominence = np.exp(-(((p @ along - 0.002) / 0.026) ** 2) - ((p @ across + 0.005 * side) / 0.022) ** 2)
+    p -= (0.015 * posterior * prominence)[:, None] * bend
+    # Preserve the breadth of the two epicondyles at the end of the humerus.
+    # Scaling the entire ring would also deepen the fold on the flexor side.
+    condyles = np.exp(-(((p @ along + 0.006) / 0.035) ** 2) - ((p @ bend - 0.006) / 0.028) ** 2)
+    p += (0.136 * condyles * (p @ across))[:, None] * across
 
     # When the board is held high, the biceps press against the flexors.
     # Space the rings along the fold before restoring the inner volume,
@@ -201,7 +210,7 @@ def fit_forearms(body, points, binding, fingers, average):
     # flares the exposed skin at the shirt hem and disturbs the fingertip fit.
     station = [0.31, 0.38, 0.45, 0.53, 0.57, 0.635, 0.71, 0.79, 0.855, 0.91, 0.94, 0.973]
     profile = (
-        [0, 0.09, 0.19, 0.18, 0.145, 0.135, 0.124, 0.046, 0.068, 0.15, 0.135, 0]
+        [0, 0.09, 0.17, 0.18, 0.145, 0.135, 0.124, 0.142, 0.163, 0.16, 0.135, 0]
         if body.crew
         else [0, 0, 0, 0, 0, 0, 0, 0, 0.052, 0.105, 0.075, 0]
     )
@@ -286,13 +295,13 @@ def fit_forearms(body, points, binding, fingers, average):
         up = np.cross(lower, cross)
         align = np.exp(-(((axial + 0.023) / 0.019) ** 2))
         align *= np.clip((0.066 - np.linalg.norm(d, axis=1)) / 0.025, 0, 1)
-        p += align[:, None] * (0.004 * side * cross - 0.005 * up)
+        p += align[:, None] * (0.0025 * side * cross - 0.003 * up)
         # The palm fans out towards the little finger. Its heel meets the
         # forearm before the thumb, about one wrist radius behind the joint.
         ulna = unit(0.5 * side * cross - 0.86 * up)
         underside = np.clip(((p + elbow - wrist) @ ulna - 0.004) / 0.012, 0, 1)
-        support = np.exp(-(((axial + 0.028) / 0.0105) ** 2))
-        p += (0.0064 * support * underside)[:, None] * ulna
+        support = np.exp(-(((axial + 0.027) / 0.012) ** 2))
+        p += (0.0075 * support * underside)[:, None] * ulna
         points[region] = elbow + p
         # Preserve the fleshy hypothenar transition below the little finger.
         ids, _, _, _, pivots, *_ = body.hands[side]
@@ -314,7 +323,7 @@ def fit_forearms(body, points, binding, fingers, average):
         points -= (average @ points - points) * (0.44 * band)[:, None]
 
 
-def add_exposed_skin(body, points, faces, masks, joints, shading):
+def add_exposed_skin(body, points, faces, masks, joints, shading, extension=None):
     nail_map = np.zeros((len(points), 2))
     for side, hand in body.hands.items():
         nail_map[hand[0]] = nail_beds(side)[0]
@@ -347,3 +356,9 @@ def add_exposed_skin(body, points, faces, masks, joints, shading):
     n[unchanged] = shading[unchanged]
     body.mesh.add(vertices, surface, "Skin", detail, bones, normal=n)
     body.mesh.parts["Skin"][-1][0]["_NAIL"] = uv
+    if extension is not None:
+        # The added crease vertices must open with the same edge loops.
+        straight = np.vstack([extension, extension[edges].mean(1)])
+        arm = (bones[:, 0] == 0) & (bones[:, 1] > 0.32) & (bones[:, 1] < 0.86)
+        straight[~arm] = 0
+        body.mesh.parts["Skin"][-1][0]["_STRAIGHT"] = np.rint(straight * 65536) / 65536

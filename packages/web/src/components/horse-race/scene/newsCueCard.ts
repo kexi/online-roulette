@@ -71,6 +71,7 @@ export class NewsCueCard extends THREE.Group {
     emissiveIntensity: 0.32,
   });
   private readonly restTilt: number;
+  private readonly cueTilt: number;
   private readonly cover: THREE.Material;
   private pageKey = "";
   private flip = 0;
@@ -85,6 +86,8 @@ export class NewsCueCard extends THREE.Group {
     if (!book || !sheet) throw new Error("Missing cue card");
     this.restOrigin = book.origin;
     this.restTilt = crew ? 0 : -THREE.MathUtils.degToRad(10);
+    // AD は立ったまま肘を伸ばして紙を下げる。机で読む角度を保つと手首が反り返る。
+    this.cueTilt = crew ? 0.17 : -0.16;
     for (const node of [book, sheet]) {
       for (const part of node.parts) {
         const mesh = new THREE.Mesh(
@@ -134,7 +137,7 @@ export class NewsCueCard extends THREE.Group {
     this.flip = Math.max(0, this.flip - dt * 2.2);
     const shake = Math.sin(this.flip * 18) * this.flip;
     this.rotation.set(
-      this.restTilt - 0.16 * cue - 0.045 * this.flip + Math.sin(time * 1.3) * 0.012,
+      this.restTilt + this.cueTilt * cue - 0.045 * this.flip + Math.sin(time * 1.3) * 0.012,
       0,
       0.054 * raise + shake * 0.025 + Math.sin(time * 0.8) * 0.01
     );

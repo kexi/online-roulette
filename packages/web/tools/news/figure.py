@@ -78,6 +78,38 @@ def roll_forearm(placed, along, axis, hand):
     return placed + (np.cos(angle) - 1) * r + np.sin(angle) * np.cross(direction, r)
 
 
+def straight_arm(upper, lower, w1, w2, pivots, average):
+    """Fit the extended GNM arm in the humerus frame before closing the elbow."""
+    shoulder, elbow, wrist = pivots
+    axis = unit(elbow - shoulder)
+    forearm = unit(wrist - elbow)
+    hinge = unit(np.cross(forearm, axis))
+    open_joint = Rotation.from_rotvec(hinge * np.arccos(np.clip(forearm @ axis, -1, 1)))
+    # A hand already holding the board has a compressed elbow crease. Opening
+    # that crease with skin weights alone leaves a second bend in the biceps.
+    lower = open_joint.apply(lower - elbow)
+    local = ((upper - elbow) * w1[:, None] + lower * w2[:, None]) / np.maximum((w1 + w2)[:, None], 1e-8)
+    length = local @ axis
+    radial = local - length[:, None] * axis
+    joint = np.exp(-((length / 0.047) ** 2))
+    biceps = np.exp(-(((length + 0.099) / 0.069) ** 2))
+    local += (0.13 * joint + 0.09 * biceps)[:, None] * radial
+    # The back edge of the ulna runs from the olecranon to the wrist.
+    # Spreading the extensor belly around that edge gives a second elbow.
+    inside = np.cross(axis, hinge)
+    back = np.clip(-(radial @ inside) / 0.028, 0, 1)
+    tip = np.exp(-(((length + 0.006) / 0.028) ** 2))
+    belly = np.exp(-(((length - 0.038) / 0.036) ** 2))
+    local += (back * (0.0058 * belly - 0.0052 * tip))[:, None] * inside
+    # Keep the arm's cross section while relaxing the transition between
+    # the original upper and lower arm skinning weights.
+    ease = np.exp(-((length / 0.083) ** 2)) * (w1 + w2 > 0.95)
+    for _ in range(6):
+        local += 0.51 * ease[:, None] * (average @ local - local)
+    center = np.exp(-(((length + 0.043) / 0.119) ** 2))
+    return local + (0.006 * np.sign(shoulder[0]) * center)[:, None] * hinge
+
+
 def relax_seated_hips(body, base, rest, hips, average, faces, wool=False):
     """Relax the seated fold in an upright frame and return it to the bind pose."""
     # A second hip rotation at runtime compounds the volume loss of the seated
@@ -473,6 +505,7 @@ def fit_figure(body):
     binding = np.zeros((len(y), 2))
     skin = np.zeros(len(y), dtype=bool)
     fingers = np.zeros_like(binding)
+    extension = np.zeros_like(rest) if body.crew else None
     shading = np.zeros_like(binding)
     lower = np.zeros(len(y), dtype=bool)
     relax = np.zeros_like(y)
@@ -524,8 +557,10 @@ def fit_figure(body):
         binding[attached, 0] = side
         binding[attached, 1] = progress[attached]
         relax[attached] = 0.63 if body.crew else 0.32
-        if body.crew:
+        if extension is not None:
             skin |= attached & (progress > 0.28)
+            straight = straight_arm(upper, lower_arm, w1, w2, pivots, average)
+            extension[attached] = straight[attached]
         else:
             # The gathered cuff slides up to 63 mm from the wrist on a raised arm.
             # Cutting at the jacket cuff would expose the hidden sleeve lining.
@@ -598,7 +633,7 @@ def fit_figure(body):
         body, posed, rest, weights, names, average, binding, skin
     )
     body.mesh.add(base, inner, "BaseLayer", uv=blend, extra=binding, normal=layer_normals)
-    add_exposed_skin(body, posed, faces[exposed], shading, fingers, n)
+    add_exposed_skin(body, posed, faces[exposed], shading, fingers, n, extension)
 
     if body.female:
         return None
