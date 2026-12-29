@@ -745,7 +745,10 @@ export class NewsSkeleton {
       if (hipBlend) {
         const right = hips.getX(i);
         const left = hips.getY(i);
-        set(this.pelvis, this.sides[left > right ? 1 : 0].leg.first, Math.max(left, right));
+        // GNMの重みはFloat32で足した後に1を1ulp超えることがある。
+        // 補数を負にして骨盤を逆方向に引かない。
+        const thigh = Math.min(1, Math.max(left, right));
+        set(this.pelvis, this.sides[left > right ? 1 : 0].leg.first, thigh);
         continue;
       }
       const shoe = mesh.userData.garment === "Bottoms" && !uv1;

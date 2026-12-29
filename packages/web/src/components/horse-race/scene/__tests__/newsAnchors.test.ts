@@ -127,10 +127,19 @@ function checkRig(group: THREE.Group, role: (typeof cast)[number]) {
     if (!(node instanceof THREE.SkinnedMesh)) return;
     expect(node.skeleton).toBe(skeleton);
     const { skinIndex, skinWeight } = node.geometry.attributes;
+    // 衣装の接触計算は上位2骨を前提にする。
+    const influences = 2;
     let error = 0;
     for (let i = 0; i < skinWeight.count; i++) {
-      error = Math.max(error, Math.abs(1 - skinWeight.getX(i) - skinWeight.getY(i)));
-      if (skinIndex.getX(i) >= skeleton.bones.length || skinIndex.getY(i) >= skeleton.bones.length) error = Infinity;
+      let total = 0;
+      for (let slot = 0; slot < skinWeight.itemSize; slot++) {
+        const weight = skinWeight.getComponent(i, slot);
+        const joint = skinIndex.getComponent(i, slot);
+        const invalid = joint >= skeleton.bones.length || weight < 0 || (slot >= influences && weight !== 0);
+        if (invalid) error = Infinity;
+        total += weight;
+      }
+      error = Math.max(error, Math.abs(1 - total));
     }
     expect(error).toBeLessThan(1e-6);
   });
