@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   ConstantAlphaFactor,
+  ZeroFactor,
   CustomBlending,
   DepthTexture,
   OneMinusSrcAlphaFactor,
@@ -44,7 +45,7 @@ it("手前の毛は合焦させ、奥の毛は顔と一緒にぼかす。鏡や�
   const fiber = fibers("AnchorF");
   expect(fiber.depthWrite).toBe(false);
   expect(fiber.blending).toBe(CustomBlending);
-  expect(fiber.blendSrcAlpha).toBe(ConstantAlphaFactor);
+  expect(fiber.blendSrcAlpha).toBe(ZeroFactor);
   expect(fiber.blendDstAlpha).toBe(OneMinusSrcAlphaFactor);
   const geometry = new BufferGeometry();
   const hair = new Mesh(geometry, fiber);
@@ -63,9 +64,12 @@ it("手前の毛は合焦させ、奥の毛は顔と一緒にぼかす。鏡や�
   expect(render(4.5, 4.61)).toBe(0);
   expect(render(4.5, 5)).toBeGreaterThan(0);
   expect(render(4.5, 5)).toBeLessThan(1);
+  expect(fiber.blendSrcAlpha).toBe(ConstantAlphaFactor);
   expect(render(4.5, 8)).toBe(1);
   expect(render(8, 4.5)).toBe(1);
+  expect(fiber.blendSrcAlpha).toBe(ConstantAlphaFactor);
   expect(render(8, 8)).toBe(0);
+  expect(fiber.blendSrcAlpha).toBe(ZeroFactor);
   geometry.dispose();
   fiber.dispose();
 });

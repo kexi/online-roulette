@@ -29,7 +29,7 @@ export function fibers(role: Person, lamps?: HairLights) {
     blending: THREE.CustomBlending,
     blendSrc: THREE.SrcAlphaFactor,
     blendDst: THREE.OneMinusSrcAlphaFactor,
-    blendSrcAlpha: THREE.ConstantAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
     blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     forceSinglePass: true,
     defines: { USE_UV1: "", BOB: role === "AnchorF" ? 1 : 0, MAIN_ANCHOR: role === "AnchorM" ? 1 : 0 },
@@ -388,6 +388,9 @@ export function fibers(role: Person, lamps?: HairLights) {
       const radius = (height * aperture * gap * (far ? 1 : 0.48)) / depth;
       material.blendAlpha = THREE.MathUtils.smoothstep(radius, 0.45, 1.45);
     } else material.blendAlpha = 0;
+    // 奥の人物を描いた後に通常の合成を挟むと、定数αのキャッシュが
+    // 0でもGPU側には前の値が残り得る。合焦時は定数を参照しない。
+    material.blendSrcAlpha = material.blendAlpha === 0 ? THREE.ZeroFactor : THREE.ConstantAlphaFactor;
     if (lamps) {
       const { keyDirection, rimDirection } = material.uniforms;
       keyDirection.value.copy(lamps.key).applyMatrix4(camera.matrixWorldInverse).sub(eye).normalize();
