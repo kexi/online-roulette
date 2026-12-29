@@ -118,11 +118,15 @@ const enamel = /* glsl */ `
   vec3 ivory=vec3(.85,.773,.668)+vec3(.034,.052,.06)*dentin;
   ivory*=1.-vec3(.101,.183,.302)*base;
   ivory=mix(ivory, vec3(.636,.63,.606), thin*.70);
-  float gap=smoothstep(.81,.995,abs(vCrown.x)+.025*vein);
+  // 隣の歯に接する面は切縁の両隅を除いて奥に入る。画素幅より細い隙間の暗さを抑える。
+  float resolved=1.-smoothstep(.138,.45,fwidth(vCrown.x));
+  float gap=smoothstep(.764,.971,abs(vCrown.x)+.021*vein+.036*edge);
+  float contact=resolved*gap*(.74+.26*base);
   ivory*=1.-vec3(.077,.091,.104)*side-vec3(.121,.137,.149)*gap;
   ivory*=1.+.042*(detail.r-.5)+.012*bands+.014*vein;
   diffuseColor.rgb=ivory;
   float exposure=exp2(-.077*recess)*(.89-.80*far)*(1.-.26*lowerArch)*reveal;
+  exposure*=1.+resolved*(.026+.082*(dentin-.5)-.166*side)-.31*contact;
   detail.a=.43*detail.a+.31*edge+.11*side;
 `;
 
@@ -181,6 +185,7 @@ export function oralMaterial(role: Person, teeth: boolean, texture: THREE.Data3D
       vec3 lit=(.51*totalDiffuse+scatter)*cervical+saliva/(1.+2.7*saliva);
       vec3 transmitted=mix(lit,vec3(.108,.139,.163)+.25*totalDiffuse,thin*.84);
       float relief=(1.-.55*base)*(1.-.56*side);
+      flash*=1.+resolved*(.23-.49*side);
       outgoingLight=exposure*(transmitted+flash*relief)+.35*indirect*exp2(-.18*recess);
     #else
       float dew=glisten(normal,vViewPosition,.17)*tongue;
@@ -254,7 +259,9 @@ export const lipSurface = /* glsl */ `
   diffuseColor.rgb*=1.+sub*lipEdge*vec3(.126,.117,.074)*smoothstep(.21,.42,roll);
   diffuseColor.rgb*=1.+sub*front*margin*rimWidth*vec3(.119,.026,.002)*(1.-red);
   diffuseColor.rgb*=1.-seal*(1.-.58*sub)*vec3(.355,.40,.40);
-  diffuseColor.rgb*=1.-lipEdge*labialSide*vec3(.16,.19,.16);
+  // 笑って引かれた口角では、唇の端の細い接触影だけを弱める。
+  float grin=labialSide*smoothstep(.09,.75,vLipStretch)*smoothstep(.09,.59,vJaw);
+  diffuseColor.rgb*=1.-lipEdge*(labialSide-.52*grin)*vec3(.16,.19,.16);
   diffuseColor.rgb*=1.+vec3(.132,.144,.159)*lipLine+(.36*skinGrain.b-.18)*veil;
 `;
 

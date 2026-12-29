@@ -72,6 +72,29 @@ it("圧縮後の3人のまつ毛は左右のまぶたに沿い、視線とまば
     const open = margin[4].clone();
     expect(open.x - open.y).toBeGreaterThan(1);
     expect(open.z - open.w).toBeGreaterThan(1);
+    // 横に口を開く発音では目を細めず、笑顔で頬を上げたときだけ
+    // まつ毛と角膜の影に使う両目の下縁が一緒に上がる。
+    head.setExpression(0.4, 0, 0, { lips: -0.9, cheek: 0.4, tighten: 0 });
+    surface.userData.readLids();
+    expect(margin[4].y).toBeCloseTo(open.y, 2);
+    expect(margin[4].w).toBeCloseTo(open.w, 2);
+    const grin = { cheek: 0.81, tighten: 0.1 };
+    head.setExpression(0.4, 0, 0.87, grin);
+    surface.userData.readLids();
+    const smiling = margin[4].clone();
+    expect(smiling.y - open.y).toBeGreaterThan(0.18);
+    expect(smiling.w - open.w).toBeGreaterThan(0.18);
+    for (let i = 1; i <= 10; i++) {
+      head.setExpression(0.4, i / 10, 0.87, grin);
+      surface.userData.readLids();
+      const next = margin[4];
+      expect(next.x - next.y).toBeLessThan(smiling.x - smiling.y);
+      expect(next.z - next.w).toBeLessThan(smiling.z - smiling.w);
+      smiling.copy(next);
+    }
+    expect(smiling.x - smiling.y).toBeLessThan(0.03);
+    expect(smiling.z - smiling.w).toBeLessThan(0.03);
+    head.setExpression(0, 0);
     head.setGaze(0, 1.65);
     surface.userData.readLids();
     expect(margin[4].x).toBeLessThan(open.x - 0.25);

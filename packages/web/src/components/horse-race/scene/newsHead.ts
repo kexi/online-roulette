@@ -52,6 +52,7 @@ export class NewsHead extends THREE.Bone {
   private blink = 0;
   private down = 0;
   private alert = 0;
+  private squeeze = 0;
   private readonly expressions: { weights: number[]; targets: FaceRig }[] = [];
 
   constructor(
@@ -166,8 +167,11 @@ export class NewsHead extends THREE.Bone {
   // 前フレームの重みを足すと、同じ視線でも数秒で閉眼してしまう。
   private followGaze() {
     const lid = this.blink + 0.544 * Math.max(0, this.down) * (1 - this.blink);
+    // 下を向くときも上瞼が覆う面積に応じて下縁を緩め、二重に閉じない。
+    const squeeze = this.squeeze * (1 - lid) ** 2;
     for (const { weights, targets } of this.expressions) {
       weights[targets.Blink] = lid;
+      weights[targets.Tighten] = squeeze;
       weights[targets.Alert] = (1 - lid) * clamp(this.alert - 0.26 * this.down, 0, 1);
     }
   }
@@ -185,6 +189,10 @@ export class NewsHead extends THREE.Bone {
     const pucker = clamp(lips, 0, 1);
     const effort = 1 - 0.47 * concern - 0.17 * tighten;
     this.blink = clamp(closure, 0, 1);
+    // GNM の頬上げは下瞼の縁を動かさない。笑いでは頬と口角が一緒に
+    // 上がるため、母音だけを伸ばすときと分けて眼輪筋の収縮を重ねる。
+    const lift = smoothstep(Math.min(cheek, smile), 0.12, 1);
+    this.squeeze = tighten + (1 - tighten) * lift;
     this.alert = articulation?.alert ?? 0.34 * Math.max(0, brows);
     this.followGaze();
     // まばたきの間も口角と歯列はそのまま。瞼に重なる筋肉だけを緩める。
@@ -197,7 +205,6 @@ export class NewsHead extends THREE.Bone {
       weights[targets.Reveal] =
         Math.min(clamp(reveal, 0, 1), effort) * smoothstep(jaw, 0.015, 0.18) * (1 - 0.56 * pucker);
       weights[targets.Concern] = concern;
-      weights[targets.Tighten] = tighten * (1 - this.blink);
       weights[targets.Round] = pucker;
       weights[targets.Funnel] = jaw * pucker;
       weights[targets.Wide] = clamp(-lips, 0, 1);

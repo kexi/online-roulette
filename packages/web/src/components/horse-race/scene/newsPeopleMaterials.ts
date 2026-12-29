@@ -446,7 +446,7 @@ const faceColor = /* glsl */ `
     smoothstep(0.,.22,creaseT)*(1.-smoothstep(.67,1.,creaseT));
   float creaseEdge = exp(-pow(abs(cheekArc)/2.49,2.));
   float softBank = exp(-pow(abs(cheekArc-3.94)/3.51,2.));
-  float cheekFold = smileSpan*(creaseEdge-.33*softBank)*(.95+.22*warmth);
+  float cheekFold = smileSpan*(creaseEdge-.33*softBank)*(.95+.22*warmth-.24*creaseT);
   diffuseColor.rgb *= 1.-vec3(.084,.122,.15)*cheekFold;
   // 下唇がせり出すと顎先との間に影が落ちる。顎を引いて開くと溝は伸びる。
   vec2 lipChin = vec2(p.x/15.4,(p.y+76.+.004*p.x*p.x)/4.8);
@@ -487,6 +487,14 @@ const faceColor = /* glsl */ `
   float lowerLid = exp(-pow(abs(lidEdge+.78)/1.14,2.))*eyeSkin*(1.-smoothstep(-.35,.4,lidEdge));
   float tearFold = exp(-pow(abs(lidEdge+4.6-1.1*t*t)/1.85,2.))*eyeSkin;
   diffuseColor.rgb *= 1.-lowerLid*vec3(.21,.33,.31)-tearFold*vec3(.078,.132,.12);
+  // 口角と一緒に下瞼がせり上がると、頬との境だけが圧縮される。
+  // 固定の溝を加えると、無表情に戻っても目の下の影が残る。
+  float gathered = front*smoothstep(.14,1.56,-vLid.x)*(1.-smoothstep(.24,.75,footprint));
+  float shelf = lidEdge+3.46-1.1*t*t-.42*t+.36*sign(p.x)+2.*(detail.r-.5);
+  float crease = exp(-pow(abs(shelf)/1.22,2.))-.48*exp(-pow(abs(shelf-1.84)/1.52,2.));
+  float bank = gathered*eyelidSpan*crease*(.49+.14*sub+.21*warmth);
+  diffuseColor.rgb *= 1.-bank*vec3(.18,.25,.27);
+  localSheen -= .078*bank;
   float filmMoisture = exterior*(.73+.83*warmth)*(1.-lip)*(1.-neck);
   localSheen += filmMoisture*(.102*cheek+.086*chinPad);
   localSheen += .088*helix+.046*skinRoll-.058*folds;
