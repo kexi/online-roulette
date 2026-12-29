@@ -19,7 +19,12 @@ export const expandNormals = (gltf: GLTF): GLTF => {
     const normal = geometry.getAttribute("normal");
     if (!normal || normal.array instanceof Float32Array) return;
     const expanded = new Float32Array(normal.count * 3);
-    for (let i = 0; i < normal.count; i++) expanded.set([normal.getX(i), normal.getY(i), normal.getZ(i)], i * 3);
+    for (let i = 0; i < normal.count; i++) {
+      const offset = i * 3;
+      expanded[offset] = normal.getX(i);
+      expanded[offset + 1] = normal.getY(i);
+      expanded[offset + 2] = normal.getZ(i);
+    }
     geometry.setAttribute("normal", new THREE.BufferAttribute(expanded, 3));
   });
   return gltf;
