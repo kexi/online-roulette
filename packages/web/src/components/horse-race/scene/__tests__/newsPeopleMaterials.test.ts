@@ -50,6 +50,13 @@ it.each([
   expect(fragmentShader).not.toMatch(/atan\(vCut\.x,\s*vCut\.y\)/);
 });
 
+it("シャツの襟に落ちる影の距離はカフスの負の型紙座標でも非負に保つ", () => {
+  const { fragmentShader } = compile("AnchorM", "Shirt");
+  // カフスでは xy が sin, cos。exp(143) を経由するとマスクを掛けても NaN が残る。
+  expect(fragmentShader).toContain("vec2 edgeDistance = max(vec2(0.),vCut.xy)");
+  expect(fragmentShader).not.toMatch(/exp\(\s*-\s*vCut\.[xy]\s*\*/);
+});
+
 it("matches the sheen across the black tee's sleeves without borrowing the skirt's weave", () => {
   const torso = compile("AD", "StaffShirt");
   const arm = compile("AD", "StaffSleeve");

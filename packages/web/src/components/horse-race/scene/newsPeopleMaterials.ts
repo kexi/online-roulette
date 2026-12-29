@@ -736,20 +736,31 @@ const cutAngle = /* glsl */ "atan(vCut.x,abs(vCut.y)<1.e-7 ? 1.e-7 : vCut.y)";
 
 const dressShirt = /* glsl */ `
     float cuff = step(3.5,vCut.z);
-    float leaf = step(1.5,vCut.z)-cuff;
-    float stand = step(.5,vCut.z)-leaf-cuff;
+    float trimmed = step(1.5,vCut.z)-cuff;
+    float leaf = step(1.5,vCut.z)-step(2.5,vCut.z);
+    float stand = step(.5,vCut.z)-step(1.5,vCut.z);
     float freeEdge = max(0., min(vCut.x,vCut.w));
     float span = max(.00008,fwidth(freeEdge));
-    float stitch = (1.-smoothstep(.00012,.00028+span,abs(freeEdge-.0029))) * leaf;
+    float stitch = (1.-smoothstep(.00012,.00028+span,abs(freeEdge-.0029))) * trimmed;
     float along = vCut.x < vCut.w ? vCut.y : vCut.x;
     float thread = smoothstep(.18,.56,fract(along*352.));
     stitch *= mix(.34,thread,1.-smoothstep(.00022,.0016,fwidth(along)));
-    float hem = exp(-freeEdge*1240.)*leaf;
-    float front = (1.-leaf-stand+step(2.5,vCut.z))*smoothstep(.025,.057,p.z)*(1.-smoothstep(.135,.235,p.z));
+    float hem = exp(-freeEdge*1240.)*trimmed;
+    float front = (1.-leaf-stand-cuff)*smoothstep(.025,.057,p.z)*(1.-smoothstep(.135,.235,p.z));
     float fold = exp(-abs(y-.151-x*1.19)*114.) * smoothstep(.012,.025,x)*(1.-smoothstep(.037,.049,x));
     float shade = (1.-smoothstep(.038,.079,x))*smoothstep(.104,.17,y)*(1.-smoothstep(.345,.445,y));
-    diffuseColor.rgb *= (1.-.23*stand-.17*hem-.14*stitch) * (1.-front*(.43*fold+.14*shade));
-    diffuseColor.rgb *= vec3(1.45,1.5,1.66);
+    diffuseColor.rgb *= (1.-.27*stand-.25*hem-.38*stitch) * (1.-front*(.43*fold+.14*shade));
+    // 折り返しの付け根と結び目の脇では、首とネクタイに遮られた分だけ綿の反射が減る。
+    // カフスの座標は角度を含むため、襟の距離に使う値だけ非負にする。
+    vec2 edgeDistance = max(vec2(0.),vCut.xy);
+    float collarRoll = exp(-edgeDistance.y*88.);
+    float knot = exp(-edgeDistance.x*131.)*(1.-smoothstep(.031,.066,edgeDistance.y));
+    float pressed = exp(-abs(freeEdge-.0041)*466.);
+    diffuseColor.rgb *= mix(vec3(1.26,1.306,1.411),vec3(.972,.988,1.038),leaf+.64*stand+.41*cuff);
+    float shoulder = smoothstep(.034,.066,x)*smoothstep(.006,.038,edgeDistance.y);
+    float piping = .168*pressed+.076*exp(-freeEdge*184.);
+    float grain = .26*(detail.r-.5)+.34*(detail.g-.5);
+    diffuseColor.rgb *= max(.19,1.+leaf*(grain-.48*collarRoll-.285*knot-piping-.2*shoulder));
     // 袖と襟へは掛けず、前合わせの奥でだけシャツの反射を抑える。
     float quarter = (1.-smoothstep(.801,.872,p.y))*(.62+.38*smoothstep(.588,.734,p.y));
     diffuseColor.rgb *= 1.-.78*front*quarter;
@@ -785,6 +796,10 @@ const silkTie = /* glsl */ `
     diffuseColor.rgb *= mix(vec3(.655,.858,1.19),vec3(1.04,1.27,1.74),knot);
     diffuseColor.rgb *= 1.-.28*shade-.21*edge;
     diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.69,.548,.442),thread*.68);
+    // 結び目の上端は左右の襟に挟まれている。糸の明色にも同じ影が落ちる。
+    float overlap = 1.-smoothstep(.006,.035,vCut.y);
+    collarShadow = knot*overlap*exp(-abs(vCut.w)*237.);
+    diffuseColor.rgb *= 1.-.094*knot*overlap-.535*collarShadow;
     detail.a += .18*thread-.1*edge;
 `;
 
@@ -809,6 +824,7 @@ const fabricLight = (shirt: boolean, silk: boolean, polo: boolean) => /* glsl */
   float y = uPattern.y - p.y;
   float x = abs(p.x);
   float top = 1.-smoothstep(.34,.465,y);
+  ${silk ? "float collarShadow = 0.;" : ""}
   if (uPattern.x < 1.5) {
     // 袖が動いても杢糸の色の濃淡は縫製前の位置に残す。
     float roll = exp(-abs(y-.48)*11.) * cos(y*92.+sin(p.x*27.)*4.);
@@ -953,7 +969,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
           roughnessFactor = min(.94,roughnessFactor+.15*vCut.z);
           #include <lights_physical_fragment>
           float contact = 1.-smoothstep(-.003,.011,vCut.y-.34*abs(vCut.x));
-          float rolledSilk = 1.-(.32+.24*contact)*vCut.z;
+          float rolledSilk = 1.-(.32+.24*contact)*vCut.z-.31*collarShadow;
           material.specularColor *= rolledSilk;
           material.specularColorBlended *= rolledSilk;
           material.specularF90 *= rolledSilk;
