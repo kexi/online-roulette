@@ -61,6 +61,17 @@ it("matches the sheen across the black tee's sleeves without borrowing the skirt
   expect(arm.uniforms.uJacquard).toBeUndefined();
 });
 
+it("手と前腕は頬の平均色を引き継ぎ、毛穴はポーズに追従する立体テクスチャから取る", () => {
+  for (const role of ["AnchorF", "AnchorM", "AD"] as const) {
+    const { uniforms, vertexShader, fragmentShader } = compile(role, "Skin");
+    expect(uniforms.uDetail.value).toBe(detail.skin);
+    expect(vertexShader).toContain("vec3 detailSource = transformed;");
+    expect(fragmentShader).toContain("textureLod(uSkinMap,vec2(");
+    expect(fragmentShader).not.toContain("texture2D(uSkinMap,");
+    expect(fragmentShader).toContain("shadeNail(hand,detail,nail");
+  }
+});
+
 it("registers face, iris, hair and measured facial features to the same film crop", () => {
   for (const part of ["Face", "HairF", "HairLocks", "Skin"]) {
     const { uniforms } = compile("AnchorF", part);

@@ -1281,28 +1281,34 @@ export function personMaterial(
         float fold = saturate(-vUv.x)*(.64+.36*uClose.w)*(1.-.68*palm);
         float joint = vUv.y;
         vec3 p = vDetailPos*.021;
-        vec2 skinPatch = sin(vec2(p.x*36.+p.z*18.,p.y*46.-p.z*16.));
-        // 頬の内側だけを使う。耳や生え際を拾うと前腕に太い縞が出る。
-        vec2 uv = vec2(.655,.464)+skinPatch*vec2(.029,.025);
-        vec3 skin = texture2D(uSkinMap,uv).rgb;
-        vec3 pores = skin-texture2D(uSkinMap,uv,2.2).rgb;
-        vec3 hand = mix(diffuseColor.rgb,skin,.48) * vec3(.84,.77,.76) * (1. + .42*(detail.r-.5));
-        hand = max(vec3(.006),hand+pores*.51);
-        float crease = smoothstep(.28,.7,joint)*(1.-smoothstep(.12,.5,nail))*(1.-.68*palm);
-        float ridges = sin(690.*(p.x+.38*p.y+.61*p.z)+7.*detail.g);
-        hand *= 1.-.23*fold-.13*crease*(.6+.4*ridges)+.17*(detail.g-.5);
-        detail.a += .26*pores.g+.04*crease*ridges-.27*fold;
-        hand *= vec3(1.) - joint * vec3(.015,.14,.12);
+        // 頬の色だけを平均化して合わせる。写真を腕に投影すると細部が伸びて帯になる。
+        vec3 cheek = textureLod(uSkinMap,vec2(.655,.464),4.6).rgb;
+        vec3 hand = mix(diffuseColor.rgb,cheek,.48)*vec3(.84,.77,.76);
+        vec3 dermis = texture(uDetail, vDetailPos*.346+vec3(.23,.61,.08)).rgb;
+        float pixel = 1000.*max(length(dFdx(p)),length(dFdy(p)));
+        float fine = (1.-smoothstep(.23,.79,pixel))*(1.-nail);
+        // 粗い血色と同じ軸に毛穴を並べると手首の曲面に格子が見える。
+        const mat3 axes = mat3(.36,-.48,.8, .8,.6,0., -.48,.64,.6);
+        vec3 warp = vec3(detail.r,detail.b,dermis.b)-.5;
+        vec3 grain = texture(uDetail,axes*vDetailPos*8.13+9.7*warp).rgb;
+        float relief = fine*(grain.b-.5);
+        float pores = fine*(1.-smoothstep(.37,.50,grain.g))*(1.-palm);
+        float blood = dermis.r-.5+.51*(detail.b-.5);
+        hand *= 1.+blood*vec3(.37,1.28,1.6)+.75*(detail.r-.5)
+                +fine*1.22*(grain.r-.5)+.54*relief-.092*pores;
+        detail.a += .34*relief-.094*pores-.18*fold;
+        detail.b += 1.12*relief+.071*pores;
+        hand *= 1.-.14*fold-joint*vec3(.0,.109,.106);
         palmSkin(hand,detail,palm);
-        float shadow = 1. - (.54-.38*palm)*smoothstep(.23,1.06,joint);
+        float shadow = 1.-(.29-.19*palm)*smoothstep(.26,1.04,joint);
         // 机の上の静止座標だけで判定すると、挙手中も小指側に接触影が残る。
         float contact = (1.-step(110.,uEyeHeight))*(1.-smoothstep(.741,.778,p.y));
         contact *= 1.-smoothstep(.005,.048,abs(vHandHeight-p.y));
         shadow *= 1.-.61*contact;
         shadeNail(hand,detail,nail,vUv.x);
         diffuseColor.rgb = hand*shadow;`,
-        roughness: "roughnessFactor += 0.25 * (detail.b - 0.5) - .114*nail;",
-        bump: 0.0003,
+        roughness: "roughnessFactor += .37*(detail.b-.5) - .238*nail;",
+        bump: 0.00026,
       }),
       skinLight
     );
