@@ -1,7 +1,54 @@
+import { SkinnedMesh, Vector3 } from "three";
+
 // カメラの奥で指が重なると深度からは手首と机の距離が分からない。
 // 上腕は天板より奥にあるため、肘から中指の末節までを太さの異なる
 // カプセルで近似する。照明の投影影を残し、近くで遮られる拡散光を補う。
 export const armJoints = ["Elbow", "Wrist", "Middle1", "Middle3"] as const;
+
+// 指先の骨は爪の手前で終わる。掌を開いた座標で一度だけ指腹を選び、
+// あとはスキニング後の点を追う。重ねた手の上側や挙手の影も自然に離れる。
+export function scriptPads(skin: SkinnedMesh) {
+  const { uv1, palmMap } = skin.geometry.attributes;
+  const ids = new Uint32Array(10);
+  const scores = new Float32Array(10).fill(-Infinity);
+  for (let i = 0; i < uv1.count; i++) {
+    const digit = uv1.getX(i);
+    const phase = palmMap.getW(i);
+    const distal = digit !== 0 && phase > 2;
+    if (!distal) continue;
+    const finger = Math.ceil(Math.abs(digit) / 3) - 1;
+    const index = (digit > 0 ? 5 : 0) + finger;
+    const thumb = finger === 0;
+    const score = (thumb ? -Math.abs(phase - 2.82) : phase) + 0.7 * palmMap.getZ(i);
+    const closer = score > scores[index];
+    if (closer) {
+      ids[index] = i;
+      scores[index] = score;
+    }
+  }
+  return (points: Vector3[], start: number) => {
+    for (let i = 0; i < ids.length; ++i) {
+      skin.getVertexPosition(ids[i], points[start + i]).applyMatrix4(skin.matrixWorld);
+    }
+  };
+}
+
+export const scriptShadows = /* glsl */ `
+  uniform vec3 uPads[20];
+  float scriptShadow(vec3 p) {
+    int start = p.x < 0. ? 0 : 10;
+    float occlusion = 0.;
+    for (int i = 0; i < 10; ++i) {
+      vec3 d = uPads[start+i] - p;
+      float height = abs(d.y);
+      vec2 offset = d.xz + vec2(0.,.0012+.45*height);
+      float width2 = .000052+.62*height*height;
+      float shade = exp2(-dot(offset,offset)/width2-172.*height);
+      occlusion = max(occlusion,shade);
+    }
+    return 1.-.79*occlusion;
+  }
+`;
 
 export const deskShadows = /* glsl */ `
   uniform vec3 uHands[16];

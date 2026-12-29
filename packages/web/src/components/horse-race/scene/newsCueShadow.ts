@@ -155,9 +155,12 @@ export function bindCueShadow(card: Group, page: MeshStandardMaterial, crew: boo
             vec3 p = mix(a,b,t);
             vec2 d = vPage - p.xy + vec2(.35,${back ? "2.4" : "1.2"} + .16*p.z);
             float r2 = dot(d,d);
-            float contact = exp2(-r2/(width2 + .43*p.z*p.z) - .19*p.z);
+            float gap = p.z*p.z;
+            float contact = exp2(-r2/(width2 + .43*gap) - .19*p.z);
             float diffuse = exp2(-r2/(width2*3.2) - .08*p.z);
-            return .72*contact + .28*diffuse;
+            // 紙を押さえた指の腹から縁までだけ半影を狭くする。
+            float core = exp2(-max(0.,r2-width2*.58)/(width2*.64+.28*gap) - .35*p.z);
+            return .47*contact + .20*diffuse + .33*core;
           }`
         )
         .replace(
@@ -170,7 +173,7 @@ export function bindCueShadow(card: Group, page: MeshStandardMaterial, crew: boo
               shadow = max(shadow, max(castFinger(pad, uKnuckles[i]), castFinger(pad, uTips[i])));
               ${back ? "shadow = max(shadow, .88*castFinger(uKnuckles[i], uThenar[i]));" : ""}
             }
-            outgoingLight *= 1. - vec3(.59,.65,.68) * shadow;
+            outgoingLight *= 1. - vec3(.77,.82,.84) * shadow;
           }
           #include <opaque_fragment>`
         );

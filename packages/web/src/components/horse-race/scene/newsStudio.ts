@@ -15,7 +15,7 @@ import { NewsLens } from "./newsLens";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { armJoints, deskShadows } from "./newsDeskShading";
+import { armJoints, deskShadows, scriptPads, scriptShadows } from "./newsDeskShading";
 import { StudioBounce, shoeContacts } from "./newsLighting";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -806,16 +806,32 @@ export class NewsStudio {
       case "ChairMetal":
       case "Watch":
         return physical({ roughness: 0.15, metalness: 1 });
-      case "Paper":
-        return addDetail(physical({ roughness: 0.85, side: THREE.DoubleSide, map: this.track(studioRundown()) }), {
-          texture: detail.stone,
-          period: 0.023,
-          space: "world",
-          declarations: deskShadows,
-          uniforms: { uHands: { value: this.handPositions } },
-          color: `diffuseColor.rgb *= 1. + .95 * (detail.g - .5);`,
-          lighting: `outgoingLight*=sleeveShadow(vDetailPos*.023);`,
-        });
+      case "Paper": {
+        const pads = Array.from({ length: 20 }, () => new THREE.Vector3());
+        const paper = addDetail(
+          physical({ roughness: 0.85, side: THREE.DoubleSide, map: this.track(studioRundown()) }),
+          {
+            texture: detail.stone,
+            period: 0.023,
+            space: "world",
+            declarations: deskShadows + scriptShadows,
+            uniforms: { uHands: { value: this.handPositions }, uPads: { value: pads } },
+            color: `diffuseColor.rgb *= 1. + .95 * (detail.g - .5);`,
+            lighting: `vec3 page = vDetailPos*.023;
+                     outgoingLight*=sleeveShadow(page)*scriptShadow(page);`,
+          }
+        );
+        // 紙を組み立てる時点では出演者がいない。描画時にはボーンの行列も更新済み。
+        let press: ReturnType<typeof scriptPads>[] | undefined;
+        paper.onBeforeRender = () => {
+          press ??= [this.anchors.main, this.anchors.sub].map(actor =>
+            scriptPads(actor.group.getObjectByName("Skin") as THREE.SkinnedMesh)
+          );
+          press[0](pads, 0);
+          press[1](pads, 10);
+        };
+        return paper;
+      }
       default:
         return physical({ roughness: 0.6 });
     }

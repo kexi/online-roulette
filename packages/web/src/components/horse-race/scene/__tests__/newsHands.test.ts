@@ -14,6 +14,7 @@ import {
 import { Octree } from "three/examples/jsm/math/Octree.js";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { handCloth } from "../newsHandCloth";
+import { scriptPads } from "../newsDeskShading";
 import { sampleActors } from "../../../../../tools/newsSampleActors";
 import { neutral, sampleAction, type NewsPose } from "../newsActions";
 
@@ -69,6 +70,27 @@ it("読み上げとお辞儀で原稿に指腹が残り、どちらの前腕も�
       expect(Math.max(...bottom), action).toBeLessThan(0.839);
     }
   }
+});
+
+it("原稿の接触影は指ごとに指腹を追い、挙手して戻るまで机の上に残らない", () => {
+  const pads = Array.from({ length: 20 }, () => new Vector3());
+  const [main, sub] = cast.actors;
+  const rightAndLeft = scriptPads(skinAt(sub, neutral));
+  scriptPads(skinAt(main, neutral))(pads, 0);
+  const stacked = pads.slice(0, 10).map(p => p.y);
+  expect(Math.max(...stacked.slice(0, 5))).toBeLessThan(paperY + 0.005);
+  expect(Math.max(...stacked.slice(5))).toBeGreaterThan(paperY + 0.03);
+  const heights = (raise: number) => {
+    skinAt(sub, { ...neutral, raise });
+    rightAndLeft(pads, 10);
+    return pads.slice(10).map(p => p.y - paperY);
+  };
+  const rest = heights(0);
+  expect(Math.min(...rest)).toBeGreaterThanOrEqual(0);
+  expect(Math.max(...rest)).toBeLessThan(0.005);
+  expect(heights(1).filter(gap => gap > 0.25)).toHaveLength(5);
+  for (const [i, height] of heights(0).entries()) expect(height).toBeCloseTo(rest[i], 8);
+  expect(pads.slice(0, 10).map(p => p.y)).toEqual(stacked);
 });
 
 it("男性の左親指と人差し指が右手の甲に沿い、挙手の始めも交差しない", () => {
