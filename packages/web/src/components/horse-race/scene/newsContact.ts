@@ -416,10 +416,11 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
       palette[i].multiplyMatrices(root, bone.matrixWorld).multiply(skeleton.boneInverses[i])
     );
     resolveTorso(palette);
-    shoulder?.(palette);
+    shoulder?.curve(palette);
   });
   return (mode: ClothDetail = "full", fit: () => void = () => {}) => {
     solve(mode, fit);
     for (const update of finish) update();
+    shoulder?.normals();
   };
 }

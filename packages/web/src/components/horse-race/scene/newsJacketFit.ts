@@ -7,7 +7,7 @@ const columns = 23,
 const dx = 0.0085,
   dTheta = 0.108;
 const seamSpan = 0.024,
-  gussetSpan = 0.057;
+  gussetSpan = 0.052;
 
 function interpolate(field: Float32Array, k: number, u: number, v: number) {
   return (
@@ -18,7 +18,7 @@ function interpolate(field: Float32Array, k: number, u: number, v: number) {
 // 身頃と袖山の表面を胸の座標で重ねる。正面からの深度だけでは
 // 肩の上端・背中側に角が残るので、肩を一周する断面上の距離を使う。
 function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
-  const { position, restPosition: rest, _cloth: cut, uv, skinIndex, skinWeight } = mesh.geometry.attributes;
+  const { position, normal, restPosition: rest, _cloth: cut, uv, skinIndex, skinWeight } = mesh.geometry.attributes;
   const samples = [];
   for (let i = 0; i < position.count; i++) {
     const shoulder = sleeve
@@ -55,8 +55,23 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
     surface[k] += r * w;
   };
   const panel = samples;
+  // 間引きフレームでも、型紙に残す押し出し量と同じ向きを使う。
+  const join: typeof panel = [];
+  let count = 0;
   return {
-    measure(palette: Matrix4[], spread?: number[]) {
+    normals() {
+      for (let i = 0; i < count; i++) {
+        const s = join[i];
+        p.fromBufferAttribute(normal, s.i);
+        q.set(s.x, s.y, s.z);
+        const inside = p.dot(q) < 0;
+        if (inside) q.negate();
+        p.lerp(q, s.gain).normalize();
+        normal.setXYZ(s.i, p.x, p.y, p.z);
+      }
+    },
+    measure(palette: Matrix4[], reach: number[], spread = false) {
+      count = 0;
       surface.fill(0);
       weights.fill(0);
       for (const s of panel) {
@@ -68,27 +83,30 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
         const x = Math.abs(p.x);
         // 横へ開いた脇は肩断面の裏に隠れる。袖下と身頃を斜め45度の
         // 断面で測り直し、脇の底だけに丸みをつける。
-        const open = spread?.[p.x > 0 ? 1 : 0];
-        const gain =
-          open === undefined
-            ? smoothstep(x, 0.066, 0.103) * (1 - smoothstep(x, 0.168, 0.216)) * smoothstep(p.y, -0.094, -0.032)
-            : open *
-              smoothstep(x, 0.113, 0.153) *
-              (1 - smoothstep(x, 0.225, 0.265)) *
-              smoothstep(p.y, -0.154, -0.099) *
-              (1 - smoothstep(p.y, -0.009, 0.038)) *
-              (1 - smoothstep(Math.abs(p.z), 0.028, 0.066));
+        const open = reach[p.x > 0 ? 1 : 0];
+        const gain = !spread
+          ? smoothstep(x, 0.066, 0.103) * (1 - smoothstep(x, 0.168, 0.216)) * smoothstep(p.y, -0.094, -0.032)
+          : open *
+            smoothstep(x, 0.113, 0.153) *
+            (1 - smoothstep(x, 0.225, 0.265)) *
+            smoothstep(p.y, -0.154, -0.099) *
+            (1 - smoothstep(p.y, -0.009, 0.038)) *
+            (1 - smoothstep(Math.abs(p.z - 0.003), 0.024, 0.072));
         if (!gain) continue;
-        const y = spread ? (x - p.y) * Math.SQRT1_2 - 0.071 : p.y + 0.03,
-          z = spread ? p.z - 0.005 : p.z + 0.005;
-        const u = spread ? (x + p.y - 0.016) / 0.012 : (x - 0.05) / dx,
-          v = rows / 2 + Math.atan2(z, y) / (spread ? 0.145 : dTheta);
+        const y = spread ? (x - p.y) * Math.SQRT1_2 - 0.066 : p.y + 0.03,
+          z = spread ? p.z + 0.001 : p.z + 0.005;
+        const u = spread ? (x + p.y - 0.016) / 0.0116 : (x - 0.05) / dx,
+          v = rows / 2 + Math.atan2(z, y) / (spread ? 0.13 : dTheta);
         const outside = u < 0 || u >= columns - 1 || v < 2 || v > rows - 3;
         if (outside) continue;
         const r = Math.sqrt(y * y + z * z);
         const nearAxis = r < 0.023;
         if (nearAxis) continue;
         s.gain = spread ? gain * smoothstep(y, -0.018, 0.026) * 0.67 : gain * 0.77 * s.freedom;
+        // 挙手中は袖と身頃が胸と背でほぼ同じ傾きになる。ここを二度
+        // 丸めると交互に表へ出て、縫い目がのこぎり状に裂けて見える。
+        const raised = !spread && open > 0;
+        if (raised) s.gain *= 1 - 0.94 * open * smoothstep(Math.abs(p.z), 0.005, 0.044);
         s.r = r;
         s.x = spread ? (Math.sign(p.x) * Math.SQRT1_2 * y) / r : 0;
         s.y = spread ? (-Math.SQRT1_2 * y) / r : y / r;
@@ -122,7 +140,8 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
         // 完全に一体化すると縫い目が消える。半径差が小さい部分でだけ
         // 大きい方へ滑らかに近づけ、奥の生地は表まで引き上げない。
         const arc = ((span - d) ** 2 / (4 * span)) * (1 - smoothstep(-d, 0.002, span));
-        const lift = arc * s.gain * smoothstep(w, 0, 0.46);
+        const coverage = s.gain * smoothstep(w, 0, 0.46);
+        const lift = arc * coverage;
         const m = palette[a].elements,
           n = palette[b].elements;
         // 鎖骨のウェイトを反映した法線を型紙の座標に戻す。
@@ -133,6 +152,17 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
         );
         p.fromBufferAttribute(position, s.i).addScaledVector(q, lift);
         position.setXYZ(s.i, p.x, p.y, p.z);
+        // 身頃と袖山で別々に面法線を平均しても、挙手時に片側だけ暗い
+        // 段が残る。接する部分だけ、脇の断面から得た共通の向きへ寄せる。
+        const meeting = span === gussetSpan && Math.abs(d) < 0.029;
+        if (meeting) {
+          q.normalize();
+          s.x = q.x;
+          s.y = q.y;
+          s.z = q.z;
+          s.gain = Math.min(0.9, 1.38 * coverage) * (1 - smoothstep(Math.abs(d), 0.003, 0.029));
+          join[count++] = s;
+        }
       }
       position.needsUpdate = true;
     },
@@ -154,21 +184,28 @@ export function jacketFit(nodes: SkinnedMesh[]) {
   });
   const axis = new Vector3();
   const spread = [0, 0];
-  return (palette: Matrix4[]) => {
-    shell.measure(palette);
-    sleeve.measure(palette);
-    shell.curve(sleeve, palette);
-    sleeve.curve(shell, palette);
+  const curve = (palette: Matrix4[]) => {
     for (let i = 0; i < 2; i++) {
       const { index, bone } = joints[i];
       axis.copy(bone).transformDirection(palette[index]);
       spread[i] = smoothstep(Math.abs(axis.x), 0.32, 0.78) * smoothstep(axis.y, -0.69, -0.11);
     }
-    const closed = spread[0] === 0 && spread[1] === 0;
-    if (closed) return;
     shell.measure(palette, spread);
     sleeve.measure(palette, spread);
+    shell.curve(sleeve, palette);
+    sleeve.curve(shell, palette);
+    const closed = spread[0] === 0 && spread[1] === 0;
+    if (closed) return;
+    shell.measure(palette, spread, true);
+    sleeve.measure(palette, spread, true);
     shell.curve(sleeve, palette, gussetSpan);
     sleeve.curve(shell, palette, gussetSpan);
+  };
+  return {
+    curve,
+    normals() {
+      shell.normals();
+      sleeve.normals();
+    },
   };
 }

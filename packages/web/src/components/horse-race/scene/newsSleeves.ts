@@ -536,6 +536,9 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
       const pad = setIn * Math.exp(-(((i - 8.1) / 4.0) ** 2)) * smoothstep(i, 0, 3);
       const flatten = setIn * Math.exp(-(((i - 5.1) / 3.8) ** 2));
       const hinge = overhead * (1 - smoothstep(i, 4, 13.7));
+      const pullHeight = overhead ? overhead * smoothstep(i, 8, 12) * (1 - smoothstep(i, 21, 27)) : 0;
+      // 脇側だけの生地が伸びる。袖下まで同じ折り山を足すと上腕中央が膨れる。
+      const stretch = pullHeight ? 0.00415 * Math.exp(-(((i - 19.6) / 1.95) ** 2)) : 0;
       const radius = MathUtils.lerp(shoulder, forearm, smoothstep(i, 11, 33)) - (lining ? 0.0035 : 0) - 0.005 * trim;
       const folds = (0.18 + 0.72 * smoothstep(i, 10, 28)) * (1 - 0.53 * (1 - bend) * Math.exp(-(((i - 32) / 12) ** 2)));
       const band = smoothstep(i, 46, 49);
@@ -603,6 +606,15 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
         if (upperSleeve) {
           // 上腕を一周するしわにすると、肘を前に出すたびに節のように見える。
           size += (0.24 + 0.76 * bend) * (0.62 + 0.38 * radial.dot(shoulderFront)) * sample.creases;
+        }
+        if (pullHeight) {
+          // 袖山の固定じわを全周で深くすると、挙手で上腕が輪状にくびれる。
+          // 腕の向きに応じて脇底から肘の内側へ引かれた所だけをたたむ。
+          const rise = radial.dot(shoulderUp);
+          const draw = i - 15.1 + 5.4 * rise - 1.8 * radial.dot(shoulderFront);
+          const pull = 0.0039 * pleat(draw / 2.38) + 0.0023 * pleat((draw - 6.2) / 2.63);
+          const sidePull = smoothstep(rise, -0.94, -0.47) * (1 - smoothstep(rise, -0.43, 0.26));
+          size += pullHeight * (sidePull * pull - smoothstep(-rise, 0.42, 0.88) * stretch);
         }
         if (gathered) {
           // 脇から斜めに走る二本の折り目は、袖下に近づくほど浅くなる。
@@ -1021,6 +1033,23 @@ export class SleeveFit {
           const high = smoothstep(dy, -0.125, -0.038);
           const width = lined ? 0.0005 + 0.0037 * high + 0.001 * fold : 0.029 + 0.002 * fold + ease;
           const depth = lined ? 0.0018 + 0.001 * fold + 0.91 * pull : 0.013 + 0.003 * fold + pull;
+          // 高く伸ばした腕の袖ぐりに布が集まる。前身頃と肩甲骨側で
+          // 傾きを変えて、背中から胸まで平行な溝が続かないようにする。
+          let crease = 0;
+          if (formal) {
+            const across = Math.abs(x) - 0.148;
+            const face = Math.tanh(dz * 37);
+            const fan =
+              smoothstep(Math.abs(x), 0.095, 0.136) *
+              smoothstep(Math.abs(dz), 0.023, 0.063) *
+              smoothstep(dy, -0.209, -0.159) *
+              (1 - smoothstep(dy, 0.001, 0.038));
+            const draw = dy + 0.082 - (0.54 + 0.15 * face) * across;
+            const upper = pleat((draw - 0.043 - 0.006 * side) / 0.019);
+            const lower = pleat((draw + 0.011 - 0.26 * across) / 0.016);
+            crease =
+              face * fan * (0.36 + 0.64 * smoothstep(dz, -0.04, 0.04)) * (0.0007 + 0.0045 * upper + 0.0042 * lower);
+          }
           vertices.push({
             i,
             lift,
@@ -1032,7 +1061,7 @@ export class SleeveFit {
                   wedge,
                   x: -0.0028 * side * yoke,
                   y: 0.007 * yoke,
-                  z: (0.003 + 0.0025 * smoothstep(dz, -0.036, 0.041)) * yoke,
+                  z: (0.003 + 0.0025 * smoothstep(dz, -0.036, 0.041)) * yoke + crease,
                 }
               : undefined,
             dx: side * weight * width,
