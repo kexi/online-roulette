@@ -1522,6 +1522,49 @@ it.each(["main", "sub"] as const)("%sはカンペを両側から挟み、離し�
   actor.dispose();
 });
 
+it("藤沢が原稿に手を置くと、肩線が下がり、肘まわりの余った布が寄る", async () => {
+  const actor = await buildActor("sub");
+  const blouse = mesh(actor.group, "StudioBlouse") as THREE.SkinnedMesh;
+  const { _cloth: cut, uv } = blouse.geometry.attributes;
+  const torso = blouse.skeleton.getBoneByName("Torso")!;
+  const p = new THREE.Vector3();
+  for (const action of ["program", "read", "turn"] as const) {
+    actor.update(1 / 30, sampleAction(action, 1.4));
+    actor.group.updateMatrixWorld(true);
+    const local = torso.matrixWorld.clone().invert().multiply(blouse.matrixWorld);
+    for (const side of [-1, 1]) {
+      const ring: THREE.Vector3[] = [];
+      const center = new THREE.Vector3();
+      let neck = -Infinity;
+      let shoulder = -Infinity;
+      for (let i = 0; i < cut.count; i++) {
+        const row = Math.round(uv.getY(i) * 56);
+        const cap = cut.getY(i) === side && cut.getW(i) < -0.995 && row >= 4 && row <= 8;
+        const elbow = cut.getY(i) === side && row === 32;
+        const panel = cut.getY(i) === 0;
+        const outside = !cap && !panel && !elbow;
+        if (outside) continue;
+        blouse.getVertexPosition(i, p).applyMatrix4(local);
+        const inside = panel && p.x * side >= 0.08 && p.x * side < 0.09;
+        if (inside) neck = Math.max(neck, p.y);
+        if (cap) shoulder = Math.max(shoulder, p.y);
+        if (elbow) {
+          ring.push(p.clone());
+          center.add(p);
+        }
+      }
+      const fall = neck - shoulder;
+      expect(fall).toBeGreaterThan(0.008);
+      expect(fall).toBeLessThan(0.022);
+      center.divideScalar(ring.length);
+      const radius = ring.reduce((sum, point) => sum + point.distanceTo(center), 0) / ring.length;
+      expect(radius).toBeGreaterThan(0.046);
+      expect(radius).toBeLessThan(0.0545);
+    }
+  }
+  actor.dispose();
+});
+
 it("藤沢の袖山は着席しても小さなひだが残り、水平に伸ばしても先が尖らない", async () => {
   const actor = await buildActor("sub");
   const { position, _cloth: cut, uv } = mesh(actor.group, "StudioBlouse").geometry.attributes;

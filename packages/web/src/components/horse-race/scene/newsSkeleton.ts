@@ -67,6 +67,7 @@ function bone(parent: THREE.Object3D, name: string, offset: THREE.Vector3) {
 // 決まらないため、曲げたい方向を軸と直交する平面に射影しておく。
 class Limb {
   readonly start: THREE.Vector3;
+  deskRest = 0;
   readonly end: THREE.Vector3;
   readonly first: THREE.Bone;
   readonly hinge: THREE.Bone;
@@ -268,6 +269,7 @@ class Side {
     leg.solve(pelvis.position, pelvis.quaternion);
     leg.tip.rotateY(side * 0.088);
 
+    arm.deskRest = 0;
     // 肩と骨盤の傾きを独立させる。鎖骨の可動範囲で肩の高さの差を吸収する。
     arm.first.position.copy(this.offset);
     arm.first.position.y += side * clamp((dance.shoulders - dance.sway) * 0.12, -0.026, 0.026);
@@ -399,7 +401,8 @@ class Side {
     yaw: number,
     chest: THREE.Vector3,
     rotation: THREE.Quaternion,
-    card?: THREE.Group
+    card?: THREE.Group,
+    rest = 0
   ) {
     const arm = this.arm,
       side = this.sign;
@@ -415,6 +418,10 @@ class Side {
     const reach = left && !presenterCard ? pose.reach : 0;
     const gesture = card ? smoothstep(reach, 0.3, 1) : reach;
     const release = Math.max(raise, reach);
+    // 肩を下げるだけでは肘が左右へ開く。肩を少し引き、手首の目標は原稿に残す。
+    arm.deskRest = rest * (1 - smoothstep(release, 0, 0.72));
+    arm.first.position.y -= 0.011 * arm.deskRest;
+    arm.first.position.z -= 0.018 * arm.deskRest;
     this.cardGrip.pressure = card && !pose.tpose ? 1 - smoothstep(release, 0, 0.055) : 0;
     const standing = pose.stand >= 0;
     let gripFingers: THREE.Quaternion[] | undefined;
@@ -595,6 +602,7 @@ export class NewsSkeleton {
   private readonly palms: (() => void)[] = [];
   private deskContact?: () => void;
   private atDesk = false;
+  private readonly studioBlouse?: THREE.Object3D;
   private readonly sides: Side[];
   private readonly cardOrigin?: THREE.Vector3;
   private readonly pelvis: THREE.Bone;
@@ -615,6 +623,7 @@ export class NewsSkeleton {
     schedule: Schedule = complete
   ) {
     this.cardOrigin = card?.position.clone();
+    this.studioBlouse = body.getObjectByName("StudioBlouse");
     const poses = files.human.scene.getObjectByName(role + "_Body")!.userData.joints as RestPose[];
     const midpoint = (joint: "arm" | "leg") =>
       new THREE.Vector3(...poses[0][joint][0]).lerp(new THREE.Vector3(...poses[1][joint][0]), 0.5);
@@ -970,6 +979,8 @@ export class NewsSkeleton {
     // ときだけ腕を下ろし、脚や重心には立ち上がる動作を適用しない。
     const lowerHands = this.card && releaseCard && pose.stand < 0;
     const armPose = lowerHands ? { ...pose, stand: 1 } : pose;
+    const resting = this.atDesk && this.studioBlouse?.visible && !presenterCard && !pose.tpose;
+    const rest = resting ? 1 - smoothstep(pose.stand, 0, 0.5) : 0;
     for (const side of this.sides) {
       side.step(pose, this.pelvis);
       side.move(
@@ -978,7 +989,8 @@ export class NewsSkeleton {
         this.head.rotation.y,
         this.chest,
         this.torso.quaternion,
-        presenterCard ?? (releaseCard ? undefined : this.card)
+        presenterCard ?? (releaseCard ? undefined : this.card),
+        rest
       );
     }
     // 頭だけでうつむくと顎下の面が折り返す。腕と視線に使う向きを
