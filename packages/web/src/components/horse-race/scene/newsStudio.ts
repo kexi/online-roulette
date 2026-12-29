@@ -204,8 +204,10 @@ export class NewsStudio {
   private danceFocus?: number;
   /** 動作確認画面での固定カメラ。 */
   wideDance = false;
-  /** 試着・回転ビューは本番カメラの外も描画する。 */
+  /** 自由カメラでは本番の画角外も描画する。 */
   freeCamera = false;
+  /** 試着で一人を回すときは、隣の席から伸ばした腕や影を映さない。 */
+  previewSubject?: THREE.Object3D;
   private readonly handPositions = Array.from({ length: 4 * armJoints.length }, () => new THREE.Vector3());
   private contacts!: THREE.Object3D[];
   private readonly frameSize = new THREE.Vector2(1, 1);
@@ -489,12 +491,13 @@ export class NewsStudio {
           ? sampleAction("bow", shotTime - greetingSeconds)
           : neutral;
     const preview = this.freeCamera || action !== "program";
-    const visibleInCut = (role: AnchorRole | "AD") => preview || inShot(this.shot, this.camera.aspect, role);
+    const visibleInCut = (role: AnchorRole | "AD", group: THREE.Group) =>
+      this.previewSubject ? group === this.previewSubject : preview || inShot(this.shot, this.camera.aspect, role);
     const card = this.info?.cueCard(Math.max(0, this.remainingAtStart - this.segmentTime));
     const holder = action === "program" ? (this.info?.cueCardHolder ?? "AD") : "AD";
     for (const role of ["main", "sub"] as const) {
       const anchor = this.anchors[role];
-      const visible = showPerformer(anchor, visibleInCut(role));
+      const visible = showPerformer(anchor, visibleInCut(role, anchor.group));
       if (!visible) continue;
       const holding = holder === role || anchors.holdCard;
       const trackHead = role === "sub" && action === "tpose" && subHead;
@@ -509,7 +512,7 @@ export class NewsStudio {
       anchor.update(dt, holding ? { ...pose, holdCard: true } : pose, wind, direction);
     }
     this.contacts.forEach((joint, i) => joint.getWorldPosition(this.handPositions[i]));
-    const crewVisible = this.crew && showPerformer(this.crew, visibleInCut("AD"));
+    const crewVisible = this.crew && showPerformer(this.crew, visibleInCut("AD", this.crew.group));
     if (this.crew && crewVisible) {
       const crewPose = sampleAction(action, actionTime, true);
       if (card && holder === "AD") this.crew.setCard(card);

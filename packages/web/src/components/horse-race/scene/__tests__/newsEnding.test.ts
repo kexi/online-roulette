@@ -195,6 +195,29 @@ it("挨拶からお辞儀に切り替える最初の一度だけ復帰し、画�
   expect(crew!.resume).toHaveBeenCalledTimes(1);
 });
 
+it("試着で一人を回すと隣の出演者は描画も更新もされず、選び直すと一度だけ復帰する", () => {
+  const { studio, anchors, crew } = program();
+  studio.setSegment({ ...closing, id: "headline", shot: "twoShot" }, 5);
+  studio.previewSubject = anchors.sub.group;
+  studio.update(0.1, "tpose");
+  expect(anchors.main.group.visible).toBe(false);
+  expect(anchors.main.update).not.toHaveBeenCalled();
+  expect(anchors.sub.group.visible).toBe(true);
+  expect(anchors.sub.update).toHaveBeenCalledOnce();
+  expect(crew!.update).not.toHaveBeenCalled();
+  studio.previewSubject = crew!.group;
+  studio.update(0.2);
+  studio.update(0.3);
+  expect(anchors.sub.group.visible).toBe(false);
+  expect(crew!.group.visible).toBe(true);
+  expect(crew!.resume).toHaveBeenCalledOnce();
+  studio.previewSubject = undefined;
+  studio.update(0.4);
+  expect(crew!.group.visible).toBe(false);
+  expect(anchors.main.resume).toHaveBeenCalledOnce();
+  expect(anchors.sub.resume).toHaveBeenCalledOnce();
+});
+
 it("自由カメラと横に広いカットは隣の席も動かしたままにする", () => {
   const { studio, anchors, crew } = program();
   studio.camera.aspect = 3.5;

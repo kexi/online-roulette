@@ -65,52 +65,54 @@ studio.setInfo({
   },
 });
 const set = studio.scene.children.filter(item => !(item instanceof THREE.Light) && item.type !== "Object3D");
+const isPerformer = (object: THREE.Object3D) => ["AnchorM", "AnchorF", "AD"].includes(object.name);
+const scenery = set.filter(object => !isPerformer(object));
 // 動画のターンテーブルでは光源とレンズを固定して人物が回転する。
 const poses = new Map(
-  set.map(person => [person, { position: person.position.clone(), rotation: person.quaternion.clone() }])
+  set
+    .filter(isPerformer)
+    .map(person => [person, { position: person.position.clone(), rotation: person.quaternion.clone() }])
 );
 const axis = new THREE.Vector3(0, 1, 0);
 const pivot = new THREE.Vector3();
-const rigs = set
-  .filter(object => ["AnchorM", "AnchorF", "AD"].includes(object.name))
-  .map(object => {
-    const helper = new THREE.SkeletonHelper(object);
-    const lines = helper.material as THREE.LineBasicMaterial;
-    lines.depthTest = lines.depthWrite = false;
-    lines.transparent = true;
-    lines.vertexColors = false;
-    lines.color.set("#59f9ea");
-    lines.toneMapped = false;
-    helper.renderOrder = 30;
-    const markers = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(1, 8, 6),
-      new THREE.MeshBasicMaterial({
-        color: "#ffd478",
-        toneMapped: false,
-        transparent: true,
-        depthTest: false,
-        depthWrite: false,
-      }),
-      helper.bones.length
-    );
-    markers.frustumCulled = false;
-    markers.renderOrder = 31;
-    const matrix = new THREE.Matrix4();
-    studio.scene.add(helper, markers);
-    const update = (visible: boolean) => {
-      helper.visible = markers.visible = visible;
-      if (!visible) return;
-      object.updateWorldMatrix(true, true);
-      helper.bones.forEach((joint, i) => {
-        const small = joint.parent?.name.startsWith("Wrist") || /[123][LR]$/.test(joint.name);
-        const radius = small ? 0.0023 : 0.006;
-        matrix.makeScale(radius, radius, radius).copyPosition(joint.matrixWorld);
-        markers.setMatrixAt(i, matrix);
-      });
-      markers.instanceMatrix.needsUpdate = true;
-    };
-    return { update, subject: object.name };
-  });
+const rigs = set.filter(isPerformer).map(object => {
+  const helper = new THREE.SkeletonHelper(object);
+  const lines = helper.material as THREE.LineBasicMaterial;
+  lines.depthTest = lines.depthWrite = false;
+  lines.transparent = true;
+  lines.vertexColors = false;
+  lines.color.set("#59f9ea");
+  lines.toneMapped = false;
+  helper.renderOrder = 30;
+  const markers = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(1, 8, 6),
+    new THREE.MeshBasicMaterial({
+      color: "#ffd478",
+      toneMapped: false,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    }),
+    helper.bones.length
+  );
+  markers.frustumCulled = false;
+  markers.renderOrder = 31;
+  const matrix = new THREE.Matrix4();
+  studio.scene.add(helper, markers);
+  const update = (visible: boolean) => {
+    helper.visible = markers.visible = visible;
+    if (!visible) return;
+    object.updateWorldMatrix(true, true);
+    helper.bones.forEach((joint, i) => {
+      const small = joint.parent?.name.startsWith("Wrist") || /[123][LR]$/.test(joint.name);
+      const radius = small ? 0.0023 : 0.006;
+      matrix.makeScale(radius, radius, radius).copyPosition(joint.matrixWorld);
+      markers.setMatrixAt(i, matrix);
+    });
+    markers.instanceMatrix.needsUpdate = true;
+  };
+  return { update, subject: object.name };
+});
 const sweep = document.createElement("canvas");
 sweep.width = 16;
 sweep.height = 256;
@@ -375,8 +377,6 @@ function draw(now: number) {
   }
   const angle = THREE.MathUtils.degToRad(Number(azimuthControl.value));
   for (const [root, pose] of poses) {
-    const performer = ["AnchorM", "AnchorF", "AD"].includes(root.name);
-    if (!performer) continue;
     root.quaternion.copy(pose.rotation);
     root.position.copy(pose.position);
     const spin = tpose && root === subjectRoot;
@@ -405,7 +405,9 @@ function draw(now: number) {
     renderer.setSize(width, height, false);
     studio.setSize(width, height);
   }
-  for (const object of set) object.visible = !head || object.name === subject;
+  // 人物の表示はスタジオ側で切り替える。先に visible を書き換えると
+  // 試着を終えた瞬間に髪や衣装が休止中の動きを引き継いでしまう。
+  for (const object of scenery) object.visible = !head;
   field("action").disabled = !head;
   gaze.display(!!head);
   field("jacket").disabled = !head || crew || !field("clothes").checked;
@@ -447,7 +449,7 @@ function draw(now: number) {
   if (!inspectClothes) wireControl.checked = false;
   for (const wire of clothWires) wire.visible = wireControl.checked && wire.parent!.visible;
   studio.scene.background = tpose ? cyclorama : head ? backdrop : background;
-  studio.freeCamera = !!head;
+  studio.previewSubject = head ? subjectRoot : undefined;
   const shot = head ? "twoShot" : (subject as NewsShot);
   const phase = moving && !preview ? Math.floor(elapsed / 2) % 2 : 0;
   const cut = [subject, action, phase, moving, field("talk").checked].join("/");
