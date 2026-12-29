@@ -1,4 +1,5 @@
 import { Bone, MathUtils, SkinnedMesh, Vector3 } from "three";
+import { skirtSeat } from "./newsSkirtSeat";
 
 type Leg = { first: Bone; hinge: Bone; tip: Bone; start: Vector3 };
 type HemRow = { top: number; edge: number; fold: number; inside: number };
@@ -46,8 +47,8 @@ function turnedHem(mesh: SkinnedMesh) {
       q.fromBufferAttribute(position, row.after);
       normal.fromBufferAttribute(position, row.before).sub(q).cross(down).normalize();
       const weight = bend * row.taper;
-      edge.addScaledVector(normal, 0.0018);
-      q.fromBufferAttribute(position, row.fold).lerp(edge.addScaledVector(down, -0.0008), weight);
+      edge.addScaledVector(normal, 0.0021);
+      q.fromBufferAttribute(position, row.fold).lerp(edge.addScaledVector(down, -0.001), weight);
       position.setXYZ(row.fold, q.x, q.y, q.z);
       q.fromBufferAttribute(position, row.inside).lerp(edge.addScaledVector(down, 0.006), weight);
       position.setXYZ(row.inside, q.x, q.y, q.z);
@@ -60,6 +61,7 @@ function turnedHem(mesh: SkinnedMesh) {
 export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
   const { position, restPosition: rest, uv, _cloth: cut } = mesh.geometry.attributes;
   const turnHem = turnedHem(mesh);
+  const seat = skirtSeat(mesh, legs, hip);
   const length = legs[0].hinge.position.length();
   const legsAt = legs.map(leg => ({ leg, knee: new Vector3(), calf: new Vector3() }));
   const pattern = Array.from({ length: position.count }, (_, i) => {
@@ -81,7 +83,18 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const wrap = smoothstep(station, 0.24, 0.41) * s * s;
     const flank = s * s * smoothstep(c, -0.6, 0.15) * smoothstep(t, 0.37, 0.56) * (1 - smoothstep(t, 0.79, 0.99));
     const crease = 0.0026 * (Math.sin(141 * station + 8 * s) + 0.48 * Math.sin(92 * station - 6 * s));
-    const width = 0.164 + 0.026 * flare - 0.018 * wrap + flank * crease;
+    const settle =
+      smoothstep(t, 0.29, 0.45) *
+      (1 - smoothstep(t, 0.71, 0.83)) *
+      smoothstep(Math.abs(s), 0.64, 0.96) *
+      (1 - smoothstep(c, 0.05, 0.55));
+    const pressure = smoothstep(station, 0.072, 0.14) * (1 - smoothstep(station, 0.18, 0.234));
+    const gathers = 0.0018 * pressure * Math.sin(174 * station + 11 * c + 2 * s);
+    const pucker = settle * (0.0038 + 0.0032 * Math.sin(74 * station - 6 * s + 13 * c) + gathers);
+    // 脇の折り返しは裾から数センチで内側へ曲がる。縁を水平に
+    // 詰めるだけでは、正面から見た両端に鋭い角が残る。
+    const lip = smoothstep(Math.abs(s), 0.78, 0.974) * Math.max(0, (t - 0.955) / 0.045) ** 1.8;
+    const width = 0.164 + 0.026 * flare - 0.026 * wrap + flank * crease + pucker - 0.0054 * lip;
     const lap = 0.5 * (turn + Math.hypot(turn, radius));
     const out = sitting + 0.093 * lap * (1 - smoothstep(sitting, 0.16, 0.47)) - 0.136 * (lap - turn);
     const around = smoothstep(out, 0.35, 0.49);
@@ -93,8 +106,13 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const ridge = Math.abs(s) + (knee * Math.max(0, 0.21 - Math.abs(s)) ** 2) / 0.42;
     const top = turn * across + 0.023 * Math.sin(ridge * Math.PI) + 0.006 * lap - 0.0135 * fall;
     const corner = clamp((out - 0.36) / 0.14, 0, 1);
+    // 膝の外で垂れた布を後ろ裾と同じ向きに引くと、膝裏へ巻き込む。
+    const curtain = smoothstep(c, -0.86, -0.52) * wrap;
+    const curl = smoothstep(Math.abs(s), 0.68, 0.95) * smoothstep(c, 0.03, 0.49) * smoothstep(t, 0.85, 1);
     const d =
-      -0.0055 * knee -
+      0.026 * curtain -
+      0.0086 * curl -
+      0.0055 * knee -
       0.005 * fall +
       Math.min(out, 0.36) +
       0.092 * Math.sin(Math.PI * 0.5 * corner) -
@@ -104,7 +122,19 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const back = smoothstep(-c, 0.423, 0.913) ** 2;
     const seat = smoothstep(d, -0.096, -0.019) * (1 - smoothstep(d, 0.037, 0.167));
     const lower = -0.088 + 0.085 * Math.max(0, d) - 0.052 * seat;
-    const drape = top - back * Math.max(0, top - lower) - 0.106 * corner ** 2 - 0.044 * around * (1 - lap);
+    const lining =
+      smoothstep(t, 0.865, 1) * (0.01 * smoothstep(-c, 0.714, 0.87) - 0.0055 * Math.exp(-(((c + 0.664) / 0.108) ** 2)));
+    const rounded = smoothstep(t, 0.945, 1) * (1 - smoothstep(Math.abs(c), 0.035, 0.53));
+    const rolled = smoothstep(t, 0.848, 1) * Math.exp(-(((c - 0.03) / 0.42) ** 2));
+    const drape =
+      0.018 * rolled +
+      lining +
+      top -
+      back * Math.max(0, top - lower) -
+      0.106 * corner ** 2 -
+      0.044 * around * (1 - lap) -
+      0.0105 * curtain +
+      0.002 * lip;
     const thigh = smoothstep(c, 0.21, 0.52) * smoothstep(t, 0.241, 0.32) * (1 - smoothstep(t, 0.76, 0.83));
     const panel = new Vector3().fromBufferAttribute(rest, i).sub(hip);
     const norm = Math.hypot(0.71 * s, c);
@@ -119,7 +149,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const vent = Math.abs(s) < 0.00001 && c < 0 ? panel.x : 0;
     const fold = new Vector3(
       s * (width - (edge > 0 ? 0.0011 : 0)) + vent,
-      flare * (0.0027 * Math.sin(111 * d + 9 * s) - 0.003 * c),
+      flare * (0.0027 * (1 - 0.84 * rolled) * Math.sin(111 * d + 9 * s) - 0.003 * c),
       0.25 * (panel.z - 0.15 * c) * flare
     );
     return {
@@ -139,6 +169,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
       nx,
       nz,
       free,
+      rounded,
       unpinned,
       wind,
       u,
@@ -198,6 +229,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const height = -(right.knee.y + left.knee.y) * 0.5;
     const angle = Math.atan2(Math.max(0, swing), height);
     const seated = smoothstep(angle, 0.53, 1.36);
+    const supportSeat = seat?.(angle);
     const bend = smoothstep(seated, 0, 0.1);
     const sin = Math.sin(angle),
       cos = Math.cos(angle);
@@ -223,6 +255,10 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
           drape * sin - d * cos + fold.y,
           d * sin + drape * cos + fold.z + 0.012 * piece.knee * (1 - seated)
         );
+        if (piece.rounded) {
+          const slack = -0.168 - q.y;
+          q.y += 0.7 * piece.rounded * 0.5 * (slack + Math.sqrt(slack * slack + 0.003 ** 2));
+        }
         p.lerp(q, seated * (1 - piece.waist));
       }
       p.addScaledVector(delta, piece.wind * (1 - 0.84 * seated));
@@ -250,6 +286,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
       if (overKnees) support(p, bend * smoothstep(front, 0, 0.34));
       if (pressure) p.y -= 0.00055 * pressure[i] * seated;
       p.add(hip);
+      supportSeat?.(p);
       position.setXYZ(i, p.x, p.y, p.z);
     }
     turnHem(seated);

@@ -454,10 +454,58 @@ it("女性が膝に手を置いて座るときも、スカートの左右端は�
       .sort((a, b) => uv.getX(a) - uv.getX(b))
       .map(i => skirt.getVertexPosition(i, new Vector3()));
     expect(hem.length).toBeGreaterThan(8);
+    const outer = Math.max(...hem.map(point => Math.abs(point.x)));
+    const lowest = hem.reduce((a, b) => (a.y < b.y ? a : b));
+    expect(outer - Math.abs(lowest.x)).toBeGreaterThan(0.004);
+    expect(outer - Math.abs(lowest.x)).toBeLessThan(0.025);
     const edges = hem.slice(1).map((end, i) => end.clone().sub(hem[i]).normalize());
     for (let i = 1; i < edges.length; ++i) {
       expect(edges[i - 1].dot(edges[i])).toBeGreaterThan(0.5);
     }
+  }
+});
+
+it("着座時は布と臀部が座面の丸みに沿い、立ち直ると脚の形と法線が元へ戻る", () => {
+  const actor = cast.actors[1];
+  const layer = actor.group.getObjectByName("BaseLayer") as SkinnedMesh;
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const { position, normal, uv1 } = layer.geometry.attributes;
+  const leg = Array.from({ length: position.count }, (_, i) => i).filter(i => Math.abs(uv1.getX(i)) === 2);
+  const center = new Matrix4();
+  const p = new Vector3();
+  const underside = (mesh: SkinnedMesh) => {
+    let bottom = Infinity;
+    for (let i = 0; i < mesh.geometry.attributes.position.count; ++i) {
+      mesh.getVertexPosition(i, p).applyMatrix4(mesh.matrixWorld).applyMatrix4(center);
+      const cushion = Math.abs(p.x) < 0.105 && Math.abs(p.z) < 0.068;
+      if (cushion) bottom = Math.min(bottom, p.y);
+    }
+    return bottom;
+  };
+  const move = (t: number) => skinAt(actor, sampleAction("sit", t));
+  move(0);
+  const rest = position.array.slice(),
+    normals = normal.array.slice();
+  for (let trial = 0; trial < 2; trial++) {
+    move(1.67);
+    move(2.74);
+    center.copy(actor.group.matrixWorld).invert();
+    const cloth = underside(skirt),
+      skin = underside(layer);
+    expect(cloth).toBeGreaterThan(0.47);
+    expect(cloth).toBeLessThan(0.48);
+    expect(skin - cloth).toBeGreaterThan(0.002);
+    expect(skin - cloth).toBeLessThan(0.019);
+    move(4.29);
+    move(5.65);
+    let drift = 0;
+    for (const i of leg) {
+      for (let axis = 0; axis < 3; ++axis) {
+        const j = 3 * i + axis;
+        drift = Math.max(drift, Math.abs(position.array[j] - rest[j]), Math.abs(normal.array[j] - normals[j]));
+      }
+    }
+    expect(drift).toBeLessThan(0.000001);
   }
 });
 
