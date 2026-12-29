@@ -486,6 +486,11 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
     const setIn = suit ? lift.tucked : 0;
     const forward = setIn * smoothstep(upper.dot(shoulderFront), 0.16, 0.5);
     const overhead = suit ? lift.reach : 0;
+    // 前へ差し出した腕には胸のゆとりが要る。横へ開くほど縫い代は
+    // 肩甲骨に沿って伸びるので、脇へ同じ厚みを残すと丸くせり出す。
+    const taut = suit
+      ? smoothstep(upper.dot(shoulderUp), -0.55, 0.02) * smoothstep(Math.abs(upper.dot(shoulderOut)), 0.3, 0.68)
+      : 0;
     const slope = gathered ? 0.007 - 0.004 * lift.raised : 0.018 - 0.013 * lift.raised;
     b.set((gathered ? 0.005 : 0.013 - 0.012 * setIn) * sign, slope - 0.0032 * setIn, -0.002)
       .applyQuaternion(inverse)
@@ -558,7 +563,8 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
       const support = tailored && i < 15;
       const spread = support ? smoothstep(upper.dot(shoulderUp), -0.87, 0.03) : 0;
       const bridge = support
-        ? 0.044 * (1 - smoothstep(i, -0.6, 6.8)) +
+        ? 0.044 * (1 - smoothstep(i, -0.6, 6.8)) -
+          0.024 * overhead * (1 - smoothstep(i, 0.3, 10.7)) +
           0.0058 * spread * Math.exp(-(((i - 5.2) / 2.75) ** 2)) -
           0.0032 * Math.exp(-(((i - 9.6) / 3.1) ** 2))
         : 0;
@@ -714,9 +720,13 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
           // 脇に残る縫い代を胸からの引きに沿って開く。上腕全周を膨らませると
           // 肘側にも段ができるので、袖下だけに余りと斜めの引きじわを配る。
           const underside = smoothstep(-radial.dot(shoulderUp), -0.16, 1);
-          const ease = 0.0075 * (1 - 0.9 * lift.reach) * Math.exp(-(((i - 7.3) / 3.75) ** 2));
+          const ease = 0.0075 * (1 - 0.53 * taut) * (1 - 0.9 * lift.reach) * Math.exp(-(((i - 7.3) / 3.75) ** 2));
           const front = radial.dot(shoulderFront);
-          const gusset = yoke * (0.011 + 0.005 * lift.reach) * (1 + 0.37 * underside);
+          const gusset =
+            yoke *
+            (1 - 0.53 * taut * (1 - 0.95 * smoothstep(front, 0, 0.85))) *
+            (0.011 + 0.005 * lift.reach) *
+            (1 + 0.37 * underside);
           p.addScaledVector(shoulderFront, front * gusset * spread);
           if (suit) {
             // 腕を下ろした時も三角筋の頂点は肩に残る。上腕全体を太くして
@@ -724,7 +734,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean) {
             const out = radial.dot(shoulderOut);
             // 挙手では袖の付け根を鎖骨の下へ返す。身頃に隠れる端まで
             // 上腕と等しく持ち上げると、ラペルを横切る筒になってしまう。
-            p.addScaledVector(shoulderUp, -0.0095 * hinge * (1 + 1.25 * underside));
+            p.addScaledVector(shoulderUp, -0.0095 * hinge * (1 + 0.85 * underside));
             p.addScaledVector(shoulderFront, -0.018 * hinge * Math.max(0, front));
             p.addScaledVector(shoulderOut, 0.007 * hinge * underside);
             const arch = smoothstep(radial.dot(shoulderUp) + 0.87 * out - 0.47 * front, -0.07, 0.94);
@@ -1094,7 +1104,7 @@ export class SleeveFit {
                   chest,
                   wedge,
                   x: -0.0028 * side * yoke,
-                  y: 0.007 * yoke,
+                  y: 0.009 * yoke + 1.75 * wedge,
                   z: (0.003 + 0.0025 * smoothstep(dz, -0.036, 0.041)) * yoke + crease,
                 }
               : undefined,

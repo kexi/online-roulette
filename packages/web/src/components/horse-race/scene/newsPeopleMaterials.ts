@@ -937,6 +937,20 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
         );
       }
       if (!suit) return;
+      if (merino) {
+        // 挙手で下を向いた袖ぐりには天井のキーが当たらない。地色を上げると
+        // 着席後も袖に明るい帯が残るため、床側から届く拡散光だけ補う。
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <lights_fragment_end>",
+          `#ifdef RE_IndirectDiffuse
+            float cap = sleeve * (1.-smoothstep(.130,.248,vCut.y));
+            float side = panel * smoothstep(.085,.145,abs(p.x))*smoothstep(.8,.935,p.y);
+            float floorFacing = smoothstep(-.03,.69,-dot(geometryNormal,viewMatrix[1].xyz));
+            irradiance *= 1.+2.31*(cap+side)*floorFacing;
+          #endif
+          #include <lights_fragment_end>`
+        );
+      }
       shader.uniforms.uJacquard = { value: portrait.suiting.jacquard };
       shader.uniforms.uWool = { value: portrait.suiting.albedo };
       shader.uniforms.uNap = { value: portrait.suiting.roughness };

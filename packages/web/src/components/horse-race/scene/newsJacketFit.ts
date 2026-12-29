@@ -41,6 +41,11 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
       v: 0,
       r: 0,
       gain: 0,
+      cap: 0,
+      blend: 0,
+      nx: 0,
+      ny: 0,
+      nz: 0,
       x: 0,
       y: 0,
       z: 0,
@@ -63,15 +68,18 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
       for (let i = 0; i < count; i++) {
         const s = join[i];
         p.fromBufferAttribute(normal, s.i);
-        q.set(s.x, s.y, s.z);
+        q.set(s.nx, s.ny, s.nz).normalize();
         const inside = p.dot(q) < 0;
         if (inside) q.negate();
-        p.lerp(q, s.gain).normalize();
+        p.lerp(q, s.blend).normalize();
         normal.setXYZ(s.i, p.x, p.y, p.z);
       }
     },
     measure(palette: Matrix4[], reach: number[], spread = false) {
-      count = 0;
+      if (!spread) {
+        for (let i = 0; i < count; i++) join[i].blend = 0;
+        count = 0;
+      }
       surface.fill(0);
       weights.fill(0);
       for (const s of panel) {
@@ -106,6 +114,7 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
         // 挙手中は袖と身頃が胸と背でほぼ同じ傾きになる。ここを二度
         // 丸めると交互に表へ出て、縫い目がのこぎり状に裂けて見える。
         const raised = !spread && open > 0;
+        s.cap = raised ? 0.72 * gain * open : 0;
         if (raised) s.gain *= 1 - 0.94 * open * smoothstep(Math.abs(p.z), 0.005, 0.044);
         s.r = r;
         s.x = spread ? (Math.sign(p.x) * Math.SQRT1_2 * y) / r : 0;
@@ -140,7 +149,8 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
         // 完全に一体化すると縫い目が消える。半径差が小さい部分でだけ
         // 大きい方へ滑らかに近づけ、奥の生地は表まで引き上げない。
         const arc = ((span - d) ** 2 / (4 * span)) * (1 - smoothstep(-d, 0.002, span));
-        const coverage = s.gain * smoothstep(w, 0, 0.46);
+        const contact = smoothstep(w, 0, 0.46);
+        const coverage = s.gain * contact;
         const lift = arc * coverage;
         const m = palette[a].elements,
           n = palette[b].elements;
@@ -154,15 +164,20 @@ function shoulderPatch(mesh: SkinnedMesh, sleeve: boolean) {
         position.setXYZ(s.i, p.x, p.y, p.z);
         // 身頃と袖山で別々に面法線を平均しても、挙手時に片側だけ暗い
         // 段が残る。接する部分だけ、脇の断面から得た共通の向きへ寄せる。
-        const meeting = span === gussetSpan && Math.abs(d) < 0.029;
-        if (meeting) {
-          q.normalize();
-          s.x = q.x;
-          s.y = q.y;
-          s.z = q.z;
-          s.gain = Math.min(0.9, 1.38 * coverage) * (1 - smoothstep(Math.abs(d), 0.003, 0.029));
+        const underarm = span === gussetSpan;
+        const joint = underarm ? Math.min(0.9, 1.38 * coverage) : s.cap * contact;
+        if (!joint) continue;
+        const blend = joint * (1 - smoothstep(Math.abs(d), 0.003, underarm ? 0.029 : 0.023));
+        if (!blend) continue;
+        const fresh = s.blend === 0;
+        if (fresh) {
+          s.nx = s.ny = s.nz = 0;
           join[count++] = s;
         }
+        s.nx += q.x * blend;
+        s.ny += q.y * blend;
+        s.nz += q.z * blend;
+        s.blend = Math.max(s.blend, blend);
       }
       position.needsUpdate = true;
     },
