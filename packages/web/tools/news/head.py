@@ -528,7 +528,23 @@ def smooth_bridge(vertices, skin):
         vertices[patch, 2] += blend * ((intercept * depth[ids]).sum(1) - depth)
 
 
-def shape_neck(vertices, role, collar, radius):
+def relax_surface(surface, patch, width, passes):
+    # Use metric distance: the cheek has far more vertices than the throat.
+    # A uniform average of mesh edges would pull the jaw towards the lip.
+    for _ in range(passes):
+        dist, ids = cKDTree(surface).query(surface, 128)
+        mass = np.clip(dist[:, 7], 0.002, 0.010) ** 2
+        weight = np.exp(-((dist / width) ** 2)) * mass[ids]
+        weight /= weight.sum(1, keepdims=True)
+        center = np.einsum("ij,ijk->ik", weight, surface[ids])
+        delta = surface[ids] - center[:, None]
+        cov = np.einsum("ijk,ijl->ikl", weight[:, :, None] * delta, delta)
+        axis = np.linalg.eigh(cov)[1][:, :, 0]
+        height = np.sum(axis * (center - surface), 1)
+        surface += axis * (height * patch * 0.78)[:, None]
+
+
+def shape_neck(vertices, role, collar, radius, groups, eye):
     # The presenter's jaw fit already tapers the neck. Keep the other
     # profiles below the scalp, fading to zero before the back hairline.
     fitted = role == "AnchorF"
@@ -539,7 +555,7 @@ def shape_neck(vertices, role, collar, radius):
     height = (y - collar) / (0.103 if crew else 0.078)
     contour = PchipInterpolator(
         [0, 0.22, 0.59, 0.78, 1],
-        [0, 0.0005, -0.0058 if crew else -0.0042, -0.0032, 0],
+        [0, 0.0003, -0.0035 if crew else -0.0034, -0.0021, 0],
     )
     # Widening every section would push the throat through the buttoned
     # collar. Only the sides and the nape curve out towards the shoulder.
@@ -548,6 +564,28 @@ def shape_neck(vertices, role, collar, radius):
     change = contour(np.clip(height, 0, 1)) * side**2 * (3 - 2 * side) / radius
     x *= 1 + change
     z += 0.62 * change * np.minimum(0, depth)
+
+    def ease(t):
+        t = np.clip(t, 0, 1)
+        return t * t * (3 - 2 * t)
+
+    # Leave the lip and the ear fixed. Fitting the entire ring would
+    # shrink the skin under the collar and move the chin tip.
+    h = eye - y
+    outside = (groups["skin_exterior"] > 0) & (groups["ears"] == 0)
+    selection = outside & (h > 0.035) & (z > -0.053) & (y > collar - 0.012)
+    band = ease((h - 0.066) / 0.029) * ease((y - collar - 0.006) / 0.030)
+    band *= ease((z + 0.030) / 0.037) * ease((0.083 - z) / 0.025)
+    band *= 0.36 + 0.64 * ease(np.abs(x) / 0.030)
+    surface = vertices[selection]
+    relax_surface(surface, band[selection], 0.013, 4)
+    vertices[selection] = surface
+
+    # The sternocleidomastoid turns forwards between the ear and the collar.
+    # A circular cross section here gives a single horizontal neck crease.
+    span = ease((h - 0.055) / 0.039) * ease((y - collar - 0.006) / 0.045) * outside
+    ridge = np.exp(-(((z - 0.024 + 0.52 * (y - collar)) / 0.015) ** 2))
+    x *= 1 + 0.046 * span * ridge * ease((np.abs(x) - 0.029) / 0.018)
 
 
 def eyelid_rows(vertices, faces, groups, blink):
@@ -676,24 +714,12 @@ def build_head(role, joint, eye_y, neck_radius):
             sums = np.zeros_like(vertices)
             np.add.at(sums, src, vertices[dst])
             vertices += (sums / count[:, None] - vertices) * (0.47 * band[:, None])
-        # Use metric distances at the jaw. Vertex density varies around
-        # the mouth and a straight neighbour mean pulls the cheek forward.
         # The local plane only relaxes the normal component of the residual.
         selection = (groups["skin_exterior"] > 0) & (y < 0.264) & (depth > -0.012)
         surface = vertices[selection]
         h, z = surface[:, 1], surface[:, 2]
         patch = np.exp(-(((h - 0.208) / 0.030) ** 4) - ((z - 0.048) / 0.044) ** 4)
-        for _ in range(6):
-            dist, ids = cKDTree(surface).query(surface, 128)
-            mass = np.clip(dist[:, 7], 0.002, 0.010) ** 2
-            weight = np.exp(-((dist / 0.015) ** 2)) * mass[ids]
-            weight /= weight.sum(1, keepdims=True)
-            center = np.einsum("ij,ijk->ik", weight, surface[ids])
-            delta = surface[ids] - center[:, None]
-            cov = np.einsum("ijk,ijl->ikl", weight[:, :, None] * delta, delta)
-            axis = np.linalg.eigh(cov)[1][:, :, 0]
-            height = np.sum(axis * (center - surface), 1)
-            surface += axis * (height * patch * 0.78)[:, None]
+        relax_surface(surface, patch, 0.015, 6)
         # Match the reference profile at the chin tip and beneath the mandible.
         # Restrict the adjustment to the exterior skin, away from the lower lip.
         x, h, z = surface.T
@@ -756,7 +782,7 @@ def build_head(role, joint, eye_y, neck_radius):
         refine_presenter(vertices, blink)
         smooth_bridge(vertices, groups["skin_exterior"])
     vertices[:, 1] += offset - joint[1]
-    shape_neck(vertices, role, collar - joint[1], neck_radius)
+    shape_neck(vertices, role, collar - joint[1], neck_radius, groups, eye_y - joint[1])
 
     tris = model["triangles"]
     keep = ((vertices[tris, 1].max(1) + joint[1]) > collar - 0.018) & ~groups["eye_interiors"][tris].any(1)

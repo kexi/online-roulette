@@ -22,6 +22,39 @@ interface RestPose {
 }
 
 const { clamp, smoothstep, lerp } = THREE.MathUtils;
+
+const neckShortening = 0.028;
+
+// AD の顎先はうなじより低い。喉側から先に頭の回転を渡す。
+// スキニングは骨の平行移動を法線に反映しないため、首を詰めた分だけ
+// 装着時に補正する。毎フレームの面法線再計算は避ける。
+function crewNeckWeight(
+  point: THREE.Vector3,
+  normal: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  i: number
+) {
+  const base = -0.094;
+  const nape = 0.046,
+    chin = 0.015,
+    depth = 0.065;
+  const throat = clamp((point.z - 0.008) / depth, 0, 1);
+  const top = lerp(nape, chin, smoothstep(throat, 0, 1));
+  const weight = smoothstep(point.y, base, top);
+  const fixed = weight === 0 || weight === 1;
+  if (fixed) return weight;
+  // y' = y - 短縮量 × weight(y,z) のヤコビ行列の逆転置を法線に掛ける。
+  const t = (point.y - base) / (top - base);
+  const slope = ((chin - nape) * 6 * throat * (1 - throat)) / depth;
+  const dy = (neckShortening * 6 * t * (1 - t)) / (top - base);
+  const dz = -dy * t * slope;
+  const x = normal.getX(i) * (1 - dy);
+  const y = normal.getY(i);
+  const z = normal.getZ(i) * (1 - dy) + y * dz;
+  const length = Math.sqrt(x * x + y * y + z * z) || 1;
+  normal.setXYZ(i, x / length, y / length, z / length);
+  return weight;
+}
+
 function bone(parent: THREE.Object3D, name: string, offset: THREE.Vector3) {
   const joint = new THREE.Bone();
   joint.name = name;
@@ -629,8 +662,8 @@ export class NewsSkeleton {
     // 胸側の頂点を残して首の両節で詰め、髪やヘッドセットは頭ごと下げる。
     const crew = role === "AD";
     if (crew) {
-      this.neck.position.y -= 0.014;
-      this.head.position.y -= 0.014;
+      this.neck.position.y -= neckShortening * 0.5;
+      this.head.position.y -= neckShortening * 0.5;
     }
     this.separate = layerContact(body, role, this.pelvis, this.hips);
     this.deskContact = deskContact(body, role);
@@ -672,6 +705,10 @@ export class NewsSkeleton {
     const indices = new THREE.Uint16BufferAttribute(new Uint16Array(position.count * 4), 4);
     const weights = new THREE.Float32BufferAttribute(new Float32Array(position.count * 4), 4);
     const bones = this.skeleton.bones;
+    const face = mesh.name === "Face";
+    const torso = bones.indexOf(this.torso),
+      neck = bones.indexOf(this.neck),
+      head = bones.indexOf(this.head);
     const blouse = mesh.name === "StudioBlouse";
     const baseLayer = mesh.name === "BaseLayer";
     const hips = baseLayer ? uv : mesh.geometry.attributes._hip;
@@ -680,7 +717,7 @@ export class NewsSkeleton {
       point.fromBufferAttribute(position, i);
       // UV1 records the limb and longitudinal position on a continuous surface.
       // Hand vertices need explicit ownership where the two hands overlap.
-      const part = mesh.name === "Face" ? 0 : (uv1?.getX(i) ?? 0);
+      const part = face ? 0 : (uv1?.getX(i) ?? 0);
       const hand = mesh.name === "Skin" && part !== 0;
       const side = this.sides[(part || point.x) > 0 ? 1 : 0];
       const { first: shoulder, hinge: elbow, tip: wrist } = side.arm;
@@ -705,14 +742,24 @@ export class NewsSkeleton {
         set(this.torso, this.torso, 0);
         continue;
       }
-      if (mesh.name === "Face") {
-        // ADの顎先はうなじより低い。喉から顎へ先に頭の回転を渡す。
-        const weight =
+      if (face) {
+        const presenter = role === "AnchorF";
+        if (presenter) {
+          const weight = Math.max(smoothstep(point.z, 0.056, 0.091), smoothstep(point.y, -0.055, 0.021));
+          const below = weight < 0.5;
+          if (below) set(this.torso, this.neck, weight * 2);
+          else set(this.neck, this.head, weight * 2 - 1);
+          continue;
+        }
+        // 2骨ずつに切り替える境で、横を向くと下顎の裏に稜線ができる。
+        // 胸・首・頭の3骨に二次補間で配分し、ADの上下移動量は保つ。
+        const t =
           role === "AD"
-            ? smoothstep(point.y, -0.068, lerp(0.038, 0.009, smoothstep(point.z, 0.024, 0.069)))
-            : Math.max(smoothstep(point.z, 0.056, 0.091), smoothstep(point.y, -0.055, 0.021));
-        if (weight < 0.5) set(this.torso, this.neck, weight * 2);
-        else set(this.neck, this.head, weight * 2 - 1);
+            ? crewNeckWeight(point, mesh.geometry.attributes.normal, i)
+            : lerp(smoothstep(point.y, -0.068, 0.028), 1, smoothstep(point.z, 0.034, 0.087));
+        const rest = 1 - t;
+        indices.setXYZW(i, torso, neck, head, 0);
+        weights.setXYZW(i, rest * rest, 2 * t * rest, t * t, 0);
         continue;
       }
       if (hand) {

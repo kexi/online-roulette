@@ -127,8 +127,8 @@ function checkRig(group: THREE.Group, role: (typeof cast)[number]) {
     if (!(node instanceof THREE.SkinnedMesh)) return;
     expect(node.skeleton).toBe(skeleton);
     const { skinIndex, skinWeight } = node.geometry.attributes;
-    // 衣装の接触計算は上位2骨を前提にする。
-    const influences = 2;
+    // 男性の首だけは3骨でつなぐ。衣装などの接触計算は引き続き上位2骨を前提にする。
+    const influences = node.name === "Face" && role !== "sub" ? 3 : 2;
     let error = 0;
     for (let i = 0; i < skinWeight.count; i++) {
       let total = 0;
@@ -2194,6 +2194,63 @@ it("keeps the roots attached while tips and fabric carry momentum, settle and ag
     expect(slow.turn[i].distanceTo(fast.turn[i])).toBeLessThan(0.0001);
   }
 });
+
+it.each(["main", "AD"] as const)(
+  "%s の下顎から首は横を向いても面が折れず、静止時の法線が実際の面に沿う",
+  async role => {
+    const actor = await buildActor(role);
+    const face = mesh(actor.group, "Face") as THREE.SkinnedMesh;
+    const { position, normal, uv1 } = face.geometry.attributes;
+    const eye = role === "AD" ? 0.123 : 0.092;
+    const jaw = Array.from({ length: position.count }, (_, i) => {
+      const x = Math.abs(position.getX(i));
+      const h = eye - position.getY(i);
+      const z = position.getZ(i);
+      const skin = Math.abs(uv1.getX(i)) + Math.abs(uv1.getY(i)) < 0.5;
+      return skin && x > 0.018 && x < 0.063 && z > 0.009 && z < 0.059 && h > 0.082 && h < 0.133;
+    });
+    const index = face.geometry.index!.array;
+    const posed = jaw.map(() => new THREE.Vector3());
+    const vertex = new THREE.Vector3();
+    for (const [action, time] of [
+      ["stand", 0],
+      ["turn", 0.7],
+      ["read", 1.3],
+    ] as const) {
+      actor.update(0, sampleAction(action, time, role === "AD"));
+      actor.group.updateMatrixWorld(true);
+      for (const [i, selected] of jaw.entries()) {
+        if (selected) face.getVertexPosition(i, posed[i]);
+      }
+      const edges = new Map<number, THREE.Vector3>();
+      let kink = 0,
+        error = 0;
+      const still = action === "stand";
+      for (let i = 0; i < index.length; i += 3) {
+        const a = index[i],
+          b = index[i + 1],
+          c = index[i + 2];
+        const inside = jaw[a] && jaw[b] && jaw[c];
+        if (!inside) continue;
+        const n = THREE.Triangle.getNormal(posed[a], posed[b], posed[c], new THREE.Vector3());
+        for (const [u, v] of [
+          [a, b],
+          [b, c],
+          [c, a],
+        ]) {
+          const other = edges.get(v * position.count + u);
+          if (other) kink = Math.max(kink, n.angleTo(other));
+          edges.set(u * position.count + v, n);
+          if (still) error = Math.max(error, n.angleTo(vertex.fromBufferAttribute(normal, u)));
+        }
+      }
+      expect(edges.size).toBeGreaterThan(500);
+      expect(THREE.MathUtils.radToDeg(kink), action).toBeLessThan(still ? 16 : 32);
+      if (still) expect(THREE.MathUtils.radToDeg(error)).toBeLessThan(13);
+    }
+    actor.dispose();
+  }
+);
 
 it("ADの顎は立位で襟から約3cm離れ、首振りと深い俯きでも喉の面が裏返らない", async () => {
   const actor = await buildActor("AD");
