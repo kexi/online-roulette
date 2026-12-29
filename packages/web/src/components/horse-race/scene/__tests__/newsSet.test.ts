@@ -5,6 +5,8 @@ import { beforeAll, expect, it } from "vitest";
 import { expandNormals } from "../models";
 import { cameraPose, studioView } from "../newsCameras";
 import { modelBytes } from "./modelBytes";
+import { sampleActors } from "../../../../../tools/newsSampleActors";
+import { sampleAction } from "../newsActions";
 
 let studio: THREE.Group;
 beforeAll(async () => {
@@ -133,5 +135,46 @@ it("左右の鉢の土は縁より低く、株元で照り返しが弱まる", (
     expect(rim.point.y).toBeGreaterThan(center.point.y);
     expect(rim.point.y).toBeGreaterThan(outside.point.y);
     expect(center.uv!.x).toBeLessThan(outside.uv!.x);
+  }
+});
+
+it("読み上げやお辞儀で身頃と腰帯が天板の内縁に入り込まない", async () => {
+  const cast = await sampleActors();
+  try {
+    const desk = object("Studio_DeskTop");
+    const alongZ = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, 0, 1));
+    const p = new THREE.Vector3();
+    for (const [i, names] of [
+      ["Shirt", "SuitM"],
+      ["StudioBlouse", "Skirt"],
+    ].entries()) {
+      const actor = cast.actors[i];
+      for (const action of ["program", "read", "bow", "turn"] as const) {
+        actor.update(1 / 30, sampleAction(action, 1.4));
+        actor.group.updateMatrixWorld(true);
+        const front = new Map<number, THREE.Vector3>();
+        for (const name of names) {
+          const mesh = actor.group.getObjectByName(name) as THREE.SkinnedMesh;
+          const { position } = mesh.geometry.attributes;
+          for (let j = 0; j < position.count; ++j) {
+            mesh.getVertexPosition(j, p).applyMatrix4(mesh.matrixWorld);
+            const nearEdge = p.y >= 0.78 && p.y <= 0.82;
+            if (!nearEdge) continue;
+            const band = Math.round(p.x * 200);
+            const tip = front.get(band);
+            if (!tip) front.set(band, p.clone());
+            else if (p.z > tip.z) tip.copy(p);
+          }
+        }
+        expect(front.size).toBeGreaterThan(0);
+        for (const tip of front.values()) {
+          alongZ.ray.origin.set(tip.x, tip.y, -1);
+          const edge = alongZ.intersectObject(desk)[0];
+          expect(edge.point.z - tip.z, action).toBeGreaterThan(0);
+        }
+      }
+    }
+  } finally {
+    cast.dispose();
   }
 });

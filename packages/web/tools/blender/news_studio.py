@@ -244,6 +244,9 @@ def curved_desk_band(low, high, depth, material, bevel=0, offset=0):
     n = 64
     front = [(x, 0.32 + offset - 0.36 * (x / 2.1) ** 2) for x in (-2.1 + 4.2 * i / n for i in range(n + 1))]
     back = [(x, z - depth) for x, z in reversed(front)]
+    if material == "DeskTop":
+        # The upper edge must leave room for the presenters to bow without moving their papers.
+        back = [(x, z + (0.088 if x < 0 else 0.043) * max(0, 1 - ((abs(x) - 0.85) / 0.42) ** 2) ** 2) for x, z in back]
     outline = front + back
     vertices = [(x, y, z) for y in (low, high) for x, z in outline]
     count = len(outline)

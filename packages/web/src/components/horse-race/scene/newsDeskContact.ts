@@ -145,7 +145,8 @@ function press(mesh: SkinnedMesh, seat: number) {
 
         p.applyMatrix4(frame);
         if (cuffWeight) fit.fit(p, cuffWeight, !!inner[i]);
-        const back = -0.43 - 0.36 * (p.x / 2.1) ** 2;
+        const inset = (p.x < 0 ? 0.088 : 0.043) * Math.max(0, 1 - ((Math.abs(p.x) - 0.85) / 0.42) ** 2) ** 2;
+        const back = -0.43 - 0.36 * (p.x / 2.1) ** 2 + inset;
         const under = p.z - back;
         const nearDesk = under >= -0.03 && p.y < top + 0.026;
         if (nearDesk) {
