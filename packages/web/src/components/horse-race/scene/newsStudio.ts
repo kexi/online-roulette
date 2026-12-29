@@ -906,7 +906,10 @@ export class NewsStudio {
     cue.shadow.mapSize.set(1024, 1024);
     cue.shadow.bias = -0.00012;
     cue.shadow.normalBias = 0.0015;
-    cue.shadow.radius = 1.5;
+    // マイクの風防から顎下まで約10 cm離れている。狭い光源のままだと
+    // ブームと風防の影が一つにつながり、首に深い溝があるように見える。
+    cue.shadow.radius = 4.3;
+    cue.shadow.intensity = 0.91;
     cue.shadow.camera.near = 0.3;
     cue.shadow.camera.far = 6;
     this.scene.add(cue, cue.target);
