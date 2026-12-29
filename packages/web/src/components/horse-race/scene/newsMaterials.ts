@@ -301,13 +301,14 @@ export const addPlanarReflection = <T extends THREE.MeshStandardMaterial>(
         `if (abs(uReflectionHeight-${height.toFixed(3)}) < .0001) {
           vec2 uv = vReflectionUv.xy/vReflectionUv.w + (normal-nonPerturbedNormal).xy*.024;
           float diameter = float(textureSize(uReflection,0).y)*roughnessFactor;
-          float lod = log2(max(1.,diameter*${desktop ? ".054" : ".038"}));
+          float lod = log2(max(1.,diameter*${desktop ? ".049" : ".038"}));
           vec3 mirror = textureLod(uReflection,uv,lod).rgb;
           float facing = 1.-saturate(dot(normalize(vViewPosition),normal));
           float gloss = 1.-smoothstep(.15,.7,roughnessFactor);
           float fresnel = ${desktop ? ".049+.951*pow(facing,5.)" : ".23+.77*pow(facing,3.)"};
           float weight = fresnel*gloss*${strength.toFixed(3)};
-          ${desktop ? "weight*=smoothstep(.817,.819,desk.y);" : ""}
+          // 明るい映り込みで天板の接触影を塗り戻さない。
+          ${desktop ? "weight*=smoothstep(.817,.819,desk.y); mirror*=deskVisibility;" : ""}
           outgoingLight = mix(outgoingLight,mirror,weight);
         }
         #include <opaque_fragment>`

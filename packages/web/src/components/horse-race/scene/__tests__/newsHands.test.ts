@@ -76,25 +76,38 @@ it("読み上げとお辞儀で原稿に指腹が残り、どちらの前腕も�
   }
 });
 
-it("原稿の接触影は指ごとに指腹を追い、挙手して戻るまで机の上に残らない", () => {
+it("原稿の接触影は指の腹から末節に沿い、挙手して戻るまで机の上に残らない", () => {
   const pads = Array.from({ length: 20 }, () => new Vector3());
+  const joints = Array.from({ length: 20 }, () => new Vector3());
   const [main, sub] = cast.actors;
   const rightAndLeft = scriptPads(skinAt(sub, neutral));
-  scriptPads(skinAt(main, neutral))(pads, 0);
+  scriptPads(skinAt(main, neutral))(pads, 0, joints);
   const stacked = pads.slice(0, 10).map(p => p.y);
+  const other = joints.slice(0, 10).map(p => p.clone());
   expect(Math.max(...stacked.slice(0, 5))).toBeLessThan(paperY + 0.005);
   expect(Math.max(...stacked.slice(5))).toBeGreaterThan(paperY + 0.03);
   const heights = (raise: number) => {
     skinAt(sub, { ...neutral, raise });
-    rightAndLeft(pads, 10);
+    rightAndLeft(pads, 10, joints);
     return pads.slice(10).map(p => p.y - paperY);
   };
   const rest = heights(0);
   expect(Math.min(...rest)).toBeGreaterThanOrEqual(0);
   expect(Math.max(...rest)).toBeLessThan(0.005);
+  const restJoints = joints.slice(10).map(p => p.clone());
+  for (const [index, joint] of restJoints.entries()) {
+    const tip = pads[10 + index];
+    const length = tip.distanceTo(joint);
+    expect(length).toBeGreaterThan(0.01);
+    expect(length).toBeLessThan(0.037);
+    expect(joint.y).toBeGreaterThan(tip.y);
+  }
   expect(heights(1).filter(gap => gap > 0.25)).toHaveLength(5);
+  expect(joints.slice(10).filter(p => p.y > paperY + 0.25)).toHaveLength(5);
   for (const [i, height] of heights(0).entries()) expect(height).toBeCloseTo(rest[i], 8);
   expect(pads.slice(0, 10).map(p => p.y)).toEqual(stacked);
+  expect(joints.slice(0, 10)).toEqual(other);
+  for (const [index, p] of restJoints.entries()) expect(p.distanceTo(joints[index + 10])).toBeLessThan(1e-8);
 });
 
 it("男性の左親指と人差し指が右手の甲に沿い、挙手の始めも交差しない", () => {

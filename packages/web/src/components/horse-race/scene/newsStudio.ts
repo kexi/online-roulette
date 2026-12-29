@@ -15,7 +15,7 @@ import { NewsLens } from "./newsLens";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { armJoints, deskShadows, scriptPads, scriptShadows } from "./newsDeskShading";
+import { armJoints, deskFinish, deskShadows, deskSurface, scriptPads, scriptShadows } from "./newsDeskShading";
 import { StudioBounce, shoeContacts } from "./newsLighting";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -755,16 +755,22 @@ export class NewsStudio {
             space: "world",
             declarations: deskShadows,
             uniforms: { uHands: { value: this.handPositions } },
-            color: `diffuseColor.rgb *= mix(1.0, 0.78, smoothstep(0.56, 0.86, detail.r)) * (0.97 + 0.06 * detail.g);`,
+            color: deskSurface,
             lighting: `vec3 desk=vDetailPos*.8;
             float upper=smoothstep(.81,.819,desk.y);
             float ambient=sleeveShadow(desk)*propShadow(desk.xz);
-            outgoingLight*=mix(vec3(1.),vec3(ambient)+vec3(.004,.013,.021)*(1.-ambient),upper);`,
-            roughness: `roughnessFactor = clamp(roughnessFactor + (detail.b - 0.2) * 0.2, 0.05, 1.0);`,
-            bump: 0.0008,
+            vec3 deskVisibility=mix(vec3(1.),vec3(ambient)+vec3(.004,.013,.021)*(1.-ambient),upper);
+            // 斜めから見た天板の光源反射は隣の袖まで白くにじむ。
+            // 拡散色を保ち、強いハイライトだけをブルーム前に丸める。
+            vec3 deskHighlight = max(outgoingLight-totalDiffuse,vec3(0.));
+            float intensity=dot(deskHighlight,vec3(.2126,.7152,.0722));
+            outgoingLight-=deskHighlight*(intensity/(1.45+intensity));
+            outgoingLight*=deskVisibility;`,
+            roughness: deskFinish,
+            bump: 0.00032,
           }),
           this.reflection,
-          0.43,
+          0.486,
           DESK_TOP,
           true
         );
@@ -854,6 +860,7 @@ export class NewsStudio {
         return physical({ roughness: 0.15, metalness: 1 });
       case "Paper": {
         const pads = Array.from({ length: 20 }, () => new THREE.Vector3());
+        const joints = Array.from({ length: 20 }, () => new THREE.Vector3());
         const paper = addDetail(
           physical({ roughness: 0.85, side: THREE.DoubleSide, map: this.track(studioRundown()) }),
           {
@@ -861,7 +868,11 @@ export class NewsStudio {
             period: 0.023,
             space: "world",
             declarations: deskShadows + scriptShadows,
-            uniforms: { uHands: { value: this.handPositions }, uPads: { value: pads } },
+            uniforms: {
+              uHands: { value: this.handPositions },
+              uPads: { value: pads },
+              uFingerJoints: { value: joints },
+            },
             color: `diffuseColor.rgb *= 1. + .95 * (detail.g - .5);`,
             lighting: `vec3 page = vDetailPos*.023;
                      outgoingLight*=sleeveShadow(page)*scriptShadow(page);`,
@@ -873,8 +884,8 @@ export class NewsStudio {
           press ??= [this.anchors.main, this.anchors.sub].map(actor =>
             scriptPads(actor.group.getObjectByName("Skin") as THREE.SkinnedMesh)
           );
-          press[0](pads, 0);
-          press[1](pads, 10);
+          press[0](pads, 0, joints);
+          press[1](pads, 10, joints);
         };
         return paper;
       }
