@@ -488,6 +488,7 @@ class Side {
     const standing = pose.stand >= 0;
     const crew = this.cardGrip.crew;
     let gripFingers: THREE.Quaternion[] | undefined;
+    let elbow = crew ? -0.031 : 0.048;
     if (pose.tpose) {
       arm.first.position.y += this.skirted ? -0.009 : 0.004;
       arm.goal.copy(arm.first.position).applyQuaternion(rotation).add(chest);
@@ -527,29 +528,50 @@ class Side {
         this.target.y -= Math.sqrt(reachSq - offset ** 2 - (swing + 0.029) ** 2);
       } else this.target.y -= Math.sqrt(Math.max(0.02, arm.total ** 2 - swing ** 2)) - 0.026;
       this.target.z += swing + 0.029;
-      arm.goal.z = 0.221;
-      // 太ももの傾きが二人で違うため、手首の高さも脚に合わせる。
-      const thigh = this.leg.hinge.position;
-      const fall = ((arm.goal.z - this.leg.start.z) * thigh.y) / thigh.z;
-      const slope = Math.atan2(-thigh.y, thigh.z);
-      const restHeight = this.skirted ? (left ? 0.132 : 0.1312) : 0.1349;
-      arm.goal.y = this.leg.start.y + fall + restHeight - 0.044 * slope;
-      arm.goal.x = side * 0.115;
+      const lap = crew && !pose.walkOn && pose.stand < 1;
+      let slope: number;
+      if (lap) {
+        // AD の型紙は立位。そこから腿の勾配を延ばすと手の目標が床下へ落ちる。
+        // 曲げた左右の腿を別々にたどり、骨盤の前後差を手首で吸収する。
+        const hip = this.leg.first;
+        const thigh = arm.goal.copy(this.leg.hinge.position).applyQuaternion(hip.quaternion);
+        slope = Math.min(0.32, Math.atan2(-thigh.y, thigh.z));
+        arm.goal
+          .multiplyScalar(left ? 0.505 : 0.58)
+          .add(hip.position)
+          .add(hip.parent!.position);
+        arm.goal.x += side * 0.045;
+        arm.goal.y += left ? 0.117 : 0.12;
+      } else {
+        arm.goal.z = 0.221;
+        // 太ももの傾きが二人で違うため、手首の高さも脚に合わせる。
+        const thigh = this.leg.hinge.position;
+        const fall = ((arm.goal.z - this.leg.start.z) * thigh.y) / thigh.z;
+        slope = Math.atan2(-thigh.y, thigh.z);
+        const restHeight = this.skirted ? (left ? 0.132 : 0.1312) : 0.1349;
+        arm.goal.y = this.leg.start.y + fall + restHeight - 0.044 * slope;
+        arm.goal.x = side * 0.115;
+      }
       // ニュースの後だけは、腿の上でなく天板の原稿に手を置いた姿勢から立つ。
       if (pose.walkOn) arm.goal.copy(this.desk?.goal ?? arm.end);
       arm.goal.lerp(this.target, amount);
       // 手を膝の上へ弧を描いて運ぶ。立位と着座の手首の直線補間は腿の中を通る。
       const arc = Math.sin(Math.PI * pose.stand);
-      arm.goal.y += 0.19 * arc;
+      arm.goal.y += (lap ? 0.096 : 0.19) * arc;
       // 重ねたまま両手を同じ速度で左右に開くと、指が互いの甲をすり抜ける。
       const unstack = pose.walkOn && left && !this.skirted;
       if (unstack) arm.goal.y += 0.3 * pose.stand * (1 - smoothstep(pose.stand, 0, 0.31));
-      arm.goal.z += (pose.walkOn ? -0.08 : 0.106) * arc;
-      arm.goal.x += side * 0.049 * arc;
+      arm.goal.z += (pose.walkOn ? -0.08 : lap ? 0.06 : 0.106) * arc;
+      arm.goal.x += side * (lap ? 0.032 : 0.049) * arc;
+      if (lap) {
+        // 肘の向きを下ろした腕のままにすると、膝に手を置く途中で前腕が胴を通る。
+        const open = 1 - smoothstep(pose.stand, 0.66, 1);
+        elbow = lerp(elbow, left ? 0.101 : 0.161, open * (1 - 0.25 * arc));
+      }
       this.turn.setFromAxisAngle(forward, Math.PI).multiply(this.palm);
       this.grip.setFromAxisAngle(up, -(crew ? 1.21 : 1.33) * side).multiply(this.turn);
       if (crew) this.grip.premultiply(this.rest.setFromAxisAngle(lateral, -0.092 - swing * 1.23));
-      const incline = (left ? 0.008 : 0.058) + (this.skirted ? 0 : 0.089);
+      const incline = lap ? -0.177 : (left ? 0.008 : 0.058) + (this.skirted ? 0 : 0.089);
       this.turn.setFromAxisAngle(lateral, Math.PI * 0.5 + slope + incline).multiply(this.palm);
       this.turn.premultiply(this.rest.setFromAxisAngle(forward, -side * 0.405));
       this.turn.premultiply(this.rest.setFromAxisAngle(up, -side * 0.19));
@@ -601,7 +623,7 @@ class Side {
     arm.pole.z -= raise * 0.17;
     if (standing && !card) {
       const swivel = pose.walkOn ? smoothstep(pose.stand, 0, 0.7) : 1;
-      arm.pole.lerp(this.target.set((crew ? -0.031 : 0.048) * side, -0.14, -0.16), swivel);
+      arm.pole.lerp(this.target.set(elbow * side, -0.14, -0.16), swivel);
     }
     if (pose.tpose) arm.pole.set(0, -0.45, -1);
     this.socket(chest, rotation);

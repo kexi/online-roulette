@@ -509,6 +509,21 @@ it("ADは直立時に軽く肘を曲げ、歩行では前へ振る側だけ大�
   }
 });
 
+it("ADが何も持たずに座り、再び立つまで指先が太腿を突き抜けない", () => {
+  const actor = cast.actors[2];
+  const pants = actor.group.getObjectByName("StaffPants") as SkinnedMesh;
+  for (const time of [1.2, 1.5, 1.8, 2.8, 4.3, 4.6]) {
+    const skin = skinAt(actor, { ...sampleAction("sit", time, true), holdCard: false });
+    const { uv1 } = skin.geometry.attributes;
+    const hand = (i: number) => uv1.getX(i) !== 0;
+    expect(piercesCloth(skin, clothSurface(pants), hand), String(time)).toBe(false);
+    for (const side of ["L", "R"]) {
+      const { upper, lower } = armPose(skin, side);
+      expect(upper.angleTo(lower)).toBeGreaterThan(0.65);
+    }
+  }
+});
+
 it("ADがカンペを下げても両手首が反り返らない", () => {
   const skin = skinAt(cast.actors[2], sampleAction("cue", 1.3, true));
   for (const side of ["L", "R"]) {
