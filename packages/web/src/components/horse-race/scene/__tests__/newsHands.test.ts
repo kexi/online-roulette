@@ -625,6 +625,17 @@ it("ADが胸の前に手を寄せても、正面から見た上腕の傾きが�
   }
 });
 
+it("ADの左腕が画面端で隠れても、反対の腕や太ももへ1コマで飛ばない", () => {
+  const actor = cast.actors[2];
+  const left = (frame: number) => armPose(skinAt(actor, sampleFrame(dance, frame).actors[2]), "L");
+  for (const frame of [414, 415, 512, 557, 598]) {
+    const before = left(frame - 1);
+    const after = left(frame);
+    expect(after.elbow.distanceTo(before.elbow), String(frame)).toBeLessThan(0.085);
+    expect(after.wrist.distanceTo(before.wrist), String(frame)).toBeLessThan(0.12);
+  }
+});
+
 it("ADが腕を胸へ寄せると、鎖骨から斜め上に張り出す袖山が18mm以内に収まる", () => {
   const actor = cast.actors[2];
   const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;

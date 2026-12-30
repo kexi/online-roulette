@@ -7,7 +7,7 @@
 import argparse
 import hashlib
 import json
-from functools import lru_cache
+from functools import cache
 from itertools import product
 from math import hypot
 from pathlib import Path
@@ -17,7 +17,7 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
 
 
-@lru_cache(maxsize=None)
+@cache
 def mark(r, inside, border=2):
     size = int(r + border)
     y, x = np.mgrid[-size : size + 1, -size : size + 1]
@@ -325,6 +325,26 @@ def camera_path(tracks, marks):
     return motion
 
 
+def reject_cropped_arm(body, valid):
+    # Only C leaves the picture on the right. With the left arm cropped,
+    # the two independent paths can follow the same dots in reverse.
+    right_elbow, left_elbow, right_wrist, left_wrist = body[:, 4:8, :2].transpose(1, 0, 2)
+    reversed_arm = np.all(left_elbow == right_wrist, axis=1) & np.all(left_wrist == right_elbow, axis=1)
+    shared_wrist = np.all(left_wrist == right_wrist, axis=1)
+    valid[:, 5] &= valid[:, 3] & ~reversed_arm
+
+    # The first dash of the thigh has nearly the same radius as a wrist.
+    # Measure along the leg in the 288 px panel so leaning poses still work.
+    hip = body[:, 9, :2]
+    thigh = body[:, 11, :2] - hip
+    wrist = left_wrist - hip
+    length = np.maximum(np.linalg.norm(thigh, axis=1), 1)
+    along = np.sum(wrist * thigh, axis=1) / length
+    offset = np.abs(wrist[:, 0] * thigh[:, 1] - wrist[:, 1] * thigh[:, 0]) / length
+    dash = valid[:, 9] & valid[:, 11] & (along > 2) & (along < 16) & (offset < 4)
+    valid[:, 7] &= ~reversed_arm & ~shared_wrist & ~dash
+
+
 def clean(raw, estimates):
     n = len(raw)
     flags = np.zeros((n, 3), dtype=int)
@@ -333,6 +353,8 @@ def clean(raw, estimates):
     recovered = np.zeros_like(flags)
     for k in range(3):
         valid = raw[:, k, :, 2] > limits
+        if k == 2:
+            reject_cropped_arm(raw[:, k], valid)
         for j in range(len(NAMES)):
             p = raw[:, k, j, :2].copy()
             ok = valid[:, j].copy()
