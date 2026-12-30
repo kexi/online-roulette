@@ -116,7 +116,12 @@ function shoulderEnvelope(inner: SkinnedMesh, pivot: Vector3, sign: number) {
     // 前後の勾配の半分を使い、残りは袖の張りで受ける。面までの距離は
     // 方向ベクトルの長さの二乗で割って同じ深さに保つ。
     dz *= 0.5 * flex;
-    const dist = (pressureDepth(gap + clearance) * strength * 1.29) / (1 + dz * dz);
+    // 胸の前に腕を寄せるとき、前肩まで押し上げると袖山が高くなる。
+    // 三角筋の後ろだけを支え、袖口へ向かって圧力を逃がす。
+    const rear = 1 - smoothstep(z, -0.012, 0.012);
+    const release = smoothstep(-y, 0.018, 0.046) * smoothstep(row, 6, 9.5);
+    const firmness = 1.29 + flex * (0.21 * rear - 0.58 * release);
+    const dist = (pressureDepth(gap + clearance) * strength * firmness) / (1 + dz * dz);
     return offset.set(dx * dist, dy * dist, dz * dist);
   }
   return { measure, support };
@@ -157,6 +162,23 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     curve = new Vector3();
 
   const envelope = shoulderEnvelope(inner, pivot, sign);
+  // たるみを袖口まで均等に配ると、折り返しまで波打つ。
+  // 前脇の二本の折り筋は型紙に固定し、圧縮に合わせて深さだけを変える。
+  const pleat = (x: number) => Math.exp(-(x * x)) - 0.52 * Math.exp(-(((x + 1.12) / 0.82) ** 2));
+  const gathers = columns.flatMap(({ ids, rise, front: c }) => {
+    const weight = smoothstep(c, 0.31, 0.91);
+    if (!weight) return [];
+    const rest = sleeve.geometry.attributes.restPosition;
+    start.fromBufferAttribute(rest, ids[0]);
+    const restSq = start.distanceToSquared(tipOuter.fromBufferAttribute(rest, ids[outer]));
+    const crease = Float32Array.from({ length: outer }, (_, i) => {
+      const high = pleat((i - 8.2 - 5.5 * rise) / 2.2);
+      const low = pleat((i - 13.6 - 3.7 * rise) / 1.9);
+      const fade = smoothstep(i, 0, 4) * (1 - smoothstep(i, 13, outer));
+      return weight * fade * (high + 0.55 * low);
+    });
+    return [{ ids, rise, restSq, crease }];
+  });
 
   function pullUnderarm(down: number, flex: number, inward: number) {
     const tissue: TissueState | undefined = inner.userData.tissue;
@@ -219,11 +241,17 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
       // 袖口を越えても押し続けると、肘を寄せた側の身頃が胴に食い込む。
       const below = Math.max(0, along - 0.135);
       const radius = 0.067 + 0.006 * inward * smoothstep(site.z, 0.012, 0.063);
-      const push = sign * (site.x - axis.x * along) + radius - (z * z + below * below) / (2 * 0.136);
+      const arcRadius = 0.136;
+      const push = sign * (site.x - axis.x * along) + radius - (z * z + below * below) / (2 * arcRadius);
       // 肩より上まで脇の圧力を延長すると、腕を前に出した側の
       // 肩甲骨の上で身頃がくぼむ。
       const correction = pressureDepth(push) * smoothstep(-site.y, -0.015, 0.038);
-      panel.position.setX(index, p.x - sign * down * pressure * correction);
+      // 横に押し込むだけでは前脇に深い縦溝が残る。上腕断面の勾配に
+      // 沿って身頃を前にも逃がし、接触の深さは同じに保つ。
+      const slope = Math.max(0, z) / arcRadius;
+      const forward = 0.55 * flex * slope;
+      const shift = (down * pressure * correction) / (1 + slope * forward);
+      panel.position.setXYZ(index, p.x - sign * shift, p.y, p.z + forward * shift);
     }
   }
 
@@ -321,6 +349,23 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     }
     for (let i = 1; i < join; i++) smooth(i, i < 10 ? 3 : 2);
     fair(local, flex);
+    // 縫い線をならす前に折ると脇のしわまで消える。端点の距離が
+    // 型紙より縮んだ分だけ面外へ曲げ、縫い線と袖口は動かさない。
+    const relaxed = flex < 0.001;
+    if (relaxed) return;
+    for (const { ids, rise, restSq, crease } of gathers) {
+      start.fromBufferAttribute(position, ids[0]);
+      tipOuter.fromBufferAttribute(position, ids[outer]);
+      const slack = Math.sqrt(Math.max(0, restSq - start.distanceToSquared(tipOuter)));
+      curve
+        .copy(front)
+        .addScaledVector(out, 0.38 * rise)
+        .multiplyScalar(0.026 * flex * slack);
+      for (let i = 1; i < outer; i++) {
+        goal.fromBufferAttribute(position, ids[i]).addScaledVector(curve, crease[i]);
+        position.setXYZ(ids[i], goal.x, goal.y, goal.z);
+      }
+    }
   }
 
   function finish() {

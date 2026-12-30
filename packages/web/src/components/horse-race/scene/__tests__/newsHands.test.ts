@@ -17,6 +17,7 @@ import {
 import { Octree } from "three/examples/jsm/math/Octree.js";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { sampleFrame, type Choreography } from "../newsDance";
+import { pattern } from "../newsCrewSeam";
 import { studioAir } from "../newsWind";
 import { handCloth } from "../newsHandCloth";
 import { scriptPads } from "../newsDeskShading";
@@ -634,6 +635,30 @@ it("ADの左腕が画面端で隠れても、反対の腕や太ももへ1コマ�
     const after = left(frame);
     expect(after.elbow.distanceTo(before.elbow), String(frame)).toBeLessThan(0.085);
     expect(after.wrist.distanceTo(before.wrist), String(frame)).toBeLessThan(0.12);
+  }
+});
+
+it("ADが胸の前で腕を返すとき、袖山から上腕の後ろに角が立たない", () => {
+  const actor = cast.actors[2];
+  const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
+  const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;
+  const { columns } = pattern(shirt, sleeve, -1)!;
+  const rear = columns.filter(({ front, rise }) => front < -0.1 && rise > 0.1);
+  expect(rear.length).toBeGreaterThan(0);
+  const point = (i: number) => sleeve.getVertexPosition(i, new Vector3());
+  for (const frame of [511, 513, 515]) {
+    skinAt(actor, sampleFrame(dance, frame).actors[2]);
+    let peak = 0;
+    for (const { ids } of rear) {
+      for (let row = 7; row <= 15; row++) {
+        const start = point(ids[row - 1]),
+          middle = point(ids[row]),
+          end = point(ids[row + 1]);
+        const angle = middle.clone().sub(start).angleTo(end.sub(middle));
+        peak = Math.max(peak, angle);
+      }
+    }
+    expect((peak * 180) / Math.PI, String(frame)).toBeLessThan(17);
   }
 });
 
