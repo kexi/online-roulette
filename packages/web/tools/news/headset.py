@@ -194,7 +194,7 @@ def rounded_case(mesh, frame, size, radius, bevel, material, printed=False):
         loops.append(np.column_stack((contour, np.full(len(contour), h))))
     uv = np.full((*np.shape(loops)[:2], 2), 0.985) if printed else None
     mesh.surface(frame(loops), material, closed=True, uv=uv)
-    sleeve = material == "PassCard"
+    sleeve = material == "PassSleeve"
     if sleeve:
         # Narrow moulded seam catches a much smaller highlight than the
         # broad clear sheet. The upper edge stands proud where the card slides in.
@@ -388,7 +388,10 @@ def staff_pass(body, polo, surface_depth):
             axis=-1,
         )
 
-    rounded_case(badge, laminate, (0.070, 0.098, 0.0014), 0.004, 0.00046, "PassCard", printed=True)
+    # 表の印刷を透明なケースに直接載せると、裏から見たとき中身が透ける。
+    # 前後のフィルムと台紙の間に 0.45 mm ずつ空け、縁だけを透かす。
+    rounded_case(badge, laminate, (0.064, 0.092, 0.0005), 0.0016, 0.00012, "PassCard", printed=True)
+    rounded_case(badge, laminate, (0.070, 0.098, 0.0014), 0.004, 0.00046, "PassSleeve", printed=True)
     return badge, guide
 
 

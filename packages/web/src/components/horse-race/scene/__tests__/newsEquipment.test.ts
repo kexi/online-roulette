@@ -381,6 +381,25 @@ it("ADの毛束は左右の耳当てと同じ境界をGPUで参照し、首を�
   expect(released).toHaveBeenCalledOnce();
 });
 
+it("名札を表裏のどちらから見ても、透明ケースの内側に紙がある", () => {
+  const paper = part("Pass", "PassCard");
+  const cover = part("Pass", "PassSleeve");
+  for (const pose of [neutral, sampleAction("sit", 1.8, true), sampleFrame(dance, 513).actors[2]]) {
+    setPose(pose);
+    const middle = new THREE.Box3().setFromPoints(points(paper)).getCenter(new THREE.Vector3());
+    for (const side of [-1, 1]) {
+      const normal = new THREE.Vector3(0, 0, side).transformDirection(paper.matrixWorld);
+      const origin = middle.clone().addScaledVector(normal, 0.03);
+      const ray = new THREE.Raycaster(origin, normal.negate());
+      const ink = ray.intersectObject(paper)[0];
+      const plastic = ray.intersectObject(cover)[0];
+      const gap = ink.distance - plastic.distance;
+      expect(gap).toBeGreaterThan(0.00025);
+      expect(gap).toBeLessThan(0.00065);
+    }
+  }
+});
+
 it("スタッフ証の印刷面は胸の前、無線機の表示面は腰帯と同じ高さにある", () => {
   setPose(neutral);
   const shirt = points(part("Polo", "StaffShirt"));

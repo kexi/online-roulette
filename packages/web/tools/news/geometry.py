@@ -56,6 +56,7 @@ COLORS = {
     "Rubber": "cac7c0",
     "Lanyard": "51809a",
     "PassCard": "eae8df",
+    "PassSleeve": "d4e4ee",
     "CueCover": "c4a451",
     "CuePaper": "f1ede4",
     "CuePage": "ffffff",

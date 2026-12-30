@@ -45,18 +45,19 @@ function radioPanel(ctx: CanvasRenderingContext2D) {
   ctx.fillRect(211, 32, 8, 9);
 }
 
-// 顔の差し替えで証明写真だけが取り残されないよう、同じ正面素材を使う。
-function staffPass(ctx: CanvasRenderingContext2D, photo: THREE.Texture) {
+function passSleeve(ctx: CanvasRenderingContext2D) {
   // 圧着した透明ケースの縁だけ地の色が透ける。
-  ctx.fillStyle = "#b8d9eb27";
+  ctx.fillStyle = "#b8d9eb16";
   ctx.fillRect(0, 0, 420, 588);
   ctx.lineWidth = 3;
   ctx.strokeStyle = "#eaf6ffa0";
   ctx.beginPath();
   ctx.roundRect(7, 7, 406, 574, 18);
   ctx.stroke();
-  ctx.lineWidth = 1;
-  ctx.translate(18, 18);
+}
+
+// 顔の差し替えで証明写真だけが取り残されないよう、同じ正面素材を使う。
+function staffPass(ctx: CanvasRenderingContext2D, photo: THREE.Texture) {
   ctx.fillStyle = "#d5d9db";
   ctx.fillRect(0, 0, 384, 552);
   ctx.fillStyle = "#faf9f2";
@@ -117,7 +118,21 @@ export function equipmentMaterial(
 ): THREE.Material | null {
   switch (name) {
     case "PassCard": {
-      const holder = faceplate(420, 588, ctx => staffPass(ctx, photo));
+      const paper = faceplate(384, 552, ctx => staffPass(ctx, photo));
+      paper.clearcoat = 0;
+      paper.roughness = 0.84;
+      return addDetail(paper, {
+        texture: detail.wool,
+        period: 0.013,
+        space: "rest",
+        dynamicNormals: true,
+        color: "diffuseColor.rgb *= 1. + .09*(detail.g-.5) + .06*(detail.b-.5);",
+        roughness: "roughnessFactor += .08*(detail.r-.5);",
+        bump: 0.000045,
+      });
+    }
+    case "PassSleeve": {
+      const holder = faceplate(420, 588, passSleeve);
       holder.transparent = true;
       holder.clearcoat = 0.92;
       holder.roughness = 0.32;
