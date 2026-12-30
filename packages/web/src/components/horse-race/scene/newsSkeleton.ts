@@ -177,6 +177,7 @@ class Side {
   readonly sign: number;
   readonly palm: THREE.Quaternion;
   private readonly wristAxis: THREE.Vector3;
+  private readonly palmCenter = new THREE.Vector3();
   readonly open: THREE.Quaternion[];
   private readonly grip = new THREE.Quaternion();
   private readonly desk?: ReturnType<typeof deskPose>;
@@ -214,6 +215,10 @@ class Side {
         this.fingers.push(parent);
       }
     }
+    // 手首だけでは、指を伸ばしてすれ違うときの接近を拾えない。
+    // 手首原点と人差し指から小指の付け根4点の重心を掌の代表点にする。
+    for (let i = 3; i < this.fingers.length; i += 3) this.palmCenter.add(this.fingers[i].position);
+    this.palmCenter.multiplyScalar(1 / 5);
     this.wristAxis = this.arm.tip.position
       .clone()
       .normalize()
@@ -279,13 +284,7 @@ class Side {
     }
   }
 
-  dance(
-    dance: DancePose,
-    pelvis: THREE.Bone,
-    chest: THREE.Vector3,
-    rotation: THREE.Quaternion,
-    rightWrist?: THREE.Vector3
-  ) {
+  dance(dance: DancePose, pelvis: THREE.Bone, chest: THREE.Vector3, rotation: THREE.Quaternion) {
     this.cardGrip.pressure = 0;
     const side = this.sign;
     const k = side > 0 ? 2 : 0;
@@ -355,13 +354,6 @@ class Side {
         ? sleeveDepth * shoulder * reach * (1 - smoothstep(front, 0.106, 0.186))
         : 0.027 * thigh * smoothstep(Math.abs(arm.goal.x - pelvis.position.x), 0.193, 0.262);
     }
-    if (rightWrist) {
-      // 正面で観測した手首のXYと指の角度を保つため、左手を奥へ通す。
-      const overlap = 1 - smoothstep(arm.goal.distanceTo(rightWrist), 0.084, 0.124);
-      arm.goal.z -= 0.076 * overlap;
-    }
-    arm.solve(this.pivot, this.shoulderFrame);
-
     const hand = dance.hands[side > 0 ? 1 : 0];
     const [wrist, pronation, spread] = hand;
     this.turn.setFromAxisAngle(forward, Math.PI).multiply(this.palm);
@@ -369,9 +361,6 @@ class Side {
     toHand.y -= 0.011;
     this.grip.premultiply(this.turn.setFromUnitVectors(down, toHand.normalize()));
     this.grip.premultiply(this.turn.setFromAxisAngle(forward, 0.62 * wrist));
-    arm.tip.quaternion.multiply(this.grip);
-    this.distributeTwist();
-    this.volume();
     for (const [i, joint] of this.fingers.entries()) {
       const digit = Math.floor(i / 3);
       const curl = hand[3 + digit];
@@ -395,6 +384,16 @@ class Side {
     }
     // 握り込むと親指が掌へ回り込み、開くと親指の爪が外を向く。
     this.rollThumb(1.08 * (1 - smoothstep(hand[3], 0, 0.85)));
+    return this.target.copy(this.palmCenter).applyQuaternion(this.grip).add(this.arm.goal);
+  }
+
+  solveDanceArm(depth: number) {
+    const { arm } = this;
+    arm.goal.z += depth;
+    arm.solve(this.pivot, this.shoulderFrame);
+    arm.tip.quaternion.multiply(this.grip);
+    this.distributeTwist();
+    this.volume();
   }
 
   // 強く対立させた親指をそのまま机に置くと爪が下を向く。
@@ -1013,8 +1012,16 @@ export class NewsSkeleton {
     );
     this.head.rotation.set(pitch, yaw, roll, "ZXY");
     this.head.quaternion.premultiply(this.parentInverse.multiplyQuaternions(world, this.neck.quaternion).invert());
-    sides[0].dance(dance, pelvis, this.chest, world);
-    sides[1].dance(dance, pelvis, this.chest, world, sides[0].arm.goal);
+    const right = sides[0].dance(dance, pelvis, this.chest, world);
+    const left = sides[1].dance(dance, pelvis, this.chest, world);
+    // 片手だけで避けると袖を押しつぶす。正面の手首XYと各指の曲げは
+    // 映像のまま、両腕のIKを解く前に必要な奥行きを等分する。
+    const wrists = sides[0].arm.goal.distanceTo(sides[1].arm.goal);
+    const approach = 1 - smoothstep(Math.min(wrists, left.distanceTo(right)), 0.048, 0.16);
+    const depth = clamp(0.107 + left.z - right.z, 0, 0.145);
+    const separation = Math.max(0.145 * dance.handPass, approach * depth);
+    sides[0].solveDanceArm(separation / 2);
+    sides[1].solveDanceArm(-separation / 2);
   }
 
   update(breath: number, pose: NewsPose, presenterCard?: THREE.Group) {

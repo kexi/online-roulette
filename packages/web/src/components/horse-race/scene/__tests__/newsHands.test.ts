@@ -951,7 +951,7 @@ it("ADが腕を閉じても、脇の下で上腕内側が胸郭を突き抜け�
   }
 });
 
-function danceAt(index: 0 | 1, frame: number) {
+function danceAt(index: 0 | 1 | 2, frame: number) {
   const actor = cast.actors[index];
   for (let i = frame - 3; i <= frame; i++) actor.update(1 / dance.fps, sampleFrame(dance, i).actors[index], studioAir);
   actor.group.updateMatrixWorld(true);
@@ -978,15 +978,36 @@ it("踊りで肘を腰に寄せるときも、袖口と前腕がスカートへ�
   }
 });
 
-it("腰の前で手を返す瞬間とその前後も左右の指が互いを突き抜けない", () => {
-  for (const frame of [544, 544.375, 544.5, 544.75, 544.875, 545, 545.125]) {
-    const mesh = danceAt(1, frame);
-    const hands = mesh("Skin");
-    const { uv1 } = hands.geometry.attributes;
-    const left = (i: number) => uv1.getX(i) === 1;
-    const right = (i: number) => uv1.getX(i) === -1;
-    expect(piercesCloth(hands, clothSurface(hands, left), right), String(frame)).toBe(false);
-    expect(piercesCloth(hands, clothSurface(mesh("Skirt")), left), String(frame)).toBe(false);
+it("指先を伸ばして両手を返しても、手首から小指の末節まで互いを突き抜けない", () => {
+  for (const [actor, frames] of [
+    [1, [544, 544.375, 544.5, 544.75, 544.875, 545, 545.125, 545.375]],
+    [2, [449, 449.25, 505, 505.5, 506, 515, 515.25, 515.5]],
+  ] as const) {
+    for (const frame of frames) {
+      const mesh = danceAt(actor, frame);
+      const hands = mesh("Skin");
+      const { uv1 } = hands.geometry.attributes;
+      const left = (i: number) => uv1.getX(i) > 0;
+      const right = (i: number) => uv1.getX(i) < 0;
+      expect(piercesCloth(hands, clothSurface(hands, left), right), String(frame)).toBe(false);
+      const skirted = actor === 1;
+      if (skirted) expect(piercesCloth(hands, clothSurface(mesh("Skirt")), left), String(frame)).toBe(false);
+    }
+  }
+});
+
+it("藤沢の手が交差した直後に奥行きが1/8コマで2cm以上跳ねない", () => {
+  const wrists = (frame: number) => {
+    const skin = danceAt(1, frame)("Skin");
+    return [armPose(skin, "L").wrist, armPose(skin, "R").wrist];
+  };
+  let previous = wrists(544.875);
+  for (let frame = 545; frame <= 545.875; frame += 0.125) {
+    const now = wrists(frame);
+    for (const [side, point] of now.entries()) {
+      expect(Math.abs(point.z - previous[side].z), String(frame)).toBeLessThan(0.02);
+    }
+    previous = now;
   }
 });
 

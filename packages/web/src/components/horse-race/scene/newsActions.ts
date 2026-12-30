@@ -41,6 +41,7 @@ export interface DancePose {
   hands: [number[], number[]];
   joints: number[];
   armsForward: [number, number];
+  handPass: number;
   sway: number;
   shoulders: number;
   hips: number;

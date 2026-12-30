@@ -15,6 +15,27 @@ export interface Choreography {
   tracks: Frame[];
   details: number[][][];
 }
+// 30fpsのサンプル間で左右が入れ替わると、手首の距離だけでは
+// すれ違う瞬間を取りこぼす。交点を中心に前後約0.1秒へ逃げを配る。
+function handPass(tracks: Frame[], column: number, frame: number) {
+  let pass = 0;
+  const end = Math.min(tracks.length - 1, frame + 3.5);
+  for (let i = Math.max(0, Math.floor(frame - 3.5)); i < end; i++) {
+    const a = tracks[i][column],
+      b = tracks[i + 1][column];
+    const x = a[15] - a[13];
+    const next = b[15] - b[13];
+    const crosses = x * next <= 0 && Math.abs(next - x) > 17;
+    if (!crosses) continue;
+    const at = x / (x - next);
+    const height = Math.abs(lerp(a[16] - a[14], b[16] - b[14], at));
+    const speed = smoothstep(Math.abs(next - x), 17, 27);
+    const weight = 1 - smoothstep(Math.abs(frame - i - at), 0.25, 3.5);
+    pass = Math.max(pass, weight * speed * (1 - smoothstep(height, 6, 20)));
+  }
+  return pass;
+}
+
 export function sampleFrame(data: Choreography, frame: number) {
   const f = clamp(frame, 0, data.tracks.length - 1);
   const i = Math.floor(f);
@@ -63,6 +84,7 @@ export function sampleFrame(data: Choreography, frame: number) {
       hips,
       bounce,
       armsForward,
+      handPass: handPass(data.tracks, column, f),
     };
     const crossing = joints[12] - rx - (lx - joints[14]);
     const pose: NewsPose = {
