@@ -259,7 +259,7 @@ class Lattice {
     center: number,
     right?: Lattice,
     hair?: { obstacle: HairContact; eyeY: number; cap: boolean; sideburns: boolean; fibers?: THREE.ShaderMaterial },
-    pinCollar = false
+    collar?: "polo" | "pass"
   ) {
     const tucked = this.sleeves.length === 2;
     const particles = right ? this.points.concat(right.points) : this.points.concat(...this.sleeves.map(s => s.points));
@@ -271,7 +271,9 @@ class Lattice {
     const margin = geometry instanceof THREE.InstancedBufferGeometry ? 0.0028 : 0.0014;
     const position = new THREE.Float32BufferAttribute(new Float32Array(rest.count * 3), 3);
     position.setUsage(THREE.DynamicDrawUsage);
-    const simulated = this.kind === "sleeve" || tucked;
+    // 袖を縫った身頃には腕の動きが伝わる。着付けの変位を次の
+    // 物理ステップの初期値に混ぜると、風や重力による揺れと区別できない。
+    const simulated = this.kind === "sleeve" || tucked || collar === "polo";
     geometry.setAttribute("position", simulated ? position.clone() : position);
     if (simulated) geometry.setAttribute("simulatedPosition", position);
     geometry.setAttribute("restPosition", rest);
@@ -331,7 +333,7 @@ class Lattice {
               ? smoothstep(t, 0, 0.68) * (1 - hairline) * (1 - 0.96 * crown) * (1 - 0.976 * sideburn)
               : (1 - 0.72 * smoothstep(t, 0.78, 1)) * (1 - smoothstep(z, 0.19, 0.32));
       // ADの襟と首紐は同じ格子に留める。首紐だけに慣性を残すと、旋回で生地に潜る。
-      if (pinCollar) gain *= 1 - smoothstep(y, shoulder - 0.085, shoulder + 0.006);
+      if (collar) gain *= 1 - smoothstep(y, shoulder - 0.085, shoulder + 0.006);
       indices.set([a, b, a + this.columns, b + this.columns], index);
       weights.set([gain * (1 - s) * (1 - f), gain * s * (1 - f), gain * (1 - s) * f, gain * s * f], index);
       const onSleeve = sleeveWeight > 0;
@@ -787,7 +789,10 @@ export class NewsDynamics {
           );
           this.clothing.push(chest);
         }
-        chest.bind(mesh.geometry, shoulder, center, undefined, undefined, crew);
+        // 名札は格子の出力に直接重力を加える。身頃と同じように別バッファを
+        // 挟むと、前のフレームの傾きが累積して胸に潜る。
+        const collar = crew ? (mesh.name === "StaffShirt" ? "polo" : "pass") : undefined;
+        chest.bind(mesh.geometry, shoulder, center, undefined, undefined, collar);
       }
       const jacket = mesh.name === "SuitM" || mesh.name === "JacketF";
       if (jacket) {

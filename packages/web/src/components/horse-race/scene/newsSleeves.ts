@@ -618,6 +618,9 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
     const overhead = suit ? lift.reach : 0;
     // 前へ差し出した腕には胸のゆとりが要る。横へ開くほど縫い代は
     // 肩甲骨に沿って伸びるので、脇へ同じ厚みを残すと丸くせり出す。
+    const drawSide = crew
+      ? smoothstep(upper.dot(shoulderUp), -0.42, 0.03) * smoothstep(upper.dot(shoulderOut), 0.24, 0.77)
+      : 0;
     const taut = suit
       ? smoothstep(upper.dot(shoulderUp), -0.55, 0.02) * smoothstep(Math.abs(upper.dot(shoulderOut)), 0.3, 0.68)
       : 0;
@@ -704,6 +707,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
         : 0;
       const hanging = biceps ? smoothstep(i, 8, 21) : 0;
       const yoke = support ? Math.exp(-(((i - 4.4) / 3.9) ** 2)) * smoothstep(i, 0, 2) : 0;
+      const crownPull = drawSide * (1 - smoothstep(i, 10, 20));
       const forearm = middle + (0.034 - middle) * smoothstep(i, 35, 56);
       const trim = setIn * smoothstep(i, 1, 8) * (1 - smoothstep(i, 20, 33));
       const pad = setIn * Math.exp(-(((i - 8.1) / 4.0) ** 2)) * smoothstep(i, 0, 3);
@@ -911,13 +915,30 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           const seamEase = crew ? -0.004 * Math.exp(-(((i - 8) / 4.4) ** 2)) : ease;
           p.addScaledVector(radial, tension * (underside * seamEase + (1 - up) * foldDepth));
         }
+        if (crownPull) {
+          const armpit = drawSide * Math.exp(-(((i - 6.7) / 4.8) ** 2));
+          const rise = radial.dot(shoulderUp);
+          const front = radial.dot(shoulderFront);
+          const top = smoothstep(rise, -0.15, 0.95);
+          const pit = smoothstep(-rise, 0, 0.94);
+          const ease = 0.006 + 0.006 * smoothstep(front, 0.01, 0.75);
+          p.addScaledVector(shoulderFront, -crownPull * ease * front);
+          p.addScaledVector(
+            shoulderUp,
+            -crownPull * (0.009 + 0.007 * smoothstep(i, 3, 10)) * top - 0.021 * armpit * pit
+          );
+        }
         if (hanging && biceps) {
           const outward = fold.subVectors(p, start).projectOnPlane(upper);
           const radius = outward.length();
           outward.normalize();
           const below = lift.gravity.dot(outward);
           const ripples = 0.0017 * Math.cos(5 * phi + 0.18 * i) + 0.46 * outside;
-          const slack = 0.0041 * pressure * pressure + 0.0042 + 0.0026 * below;
+          const slack =
+            0.0041 * pressure * pressure +
+            0.0042 +
+            0.0026 * below +
+            0.004 * smoothstep(outward.dot(shoulderOut), 0.19, 0.79) * (1 - drawSide);
           const gap = Math.max(0.0021, slack + (0.4 + 0.6 * pressure * pressure) * ripples);
           const drop = 0.011 * pressure - 0.007 + 0.0015 * below + 0.0015 * s;
           // 表側と同じ位置まで裏を押し戻すと折り返しが潰れ、逆向きの面が重なる。
@@ -1146,10 +1167,21 @@ export class SleeveFit {
       if (!sleeve && !torso) continue;
       const { position, restPosition: rest, uv, _contact: contact, _cloth: cut } = mesh.geometry.attributes;
       const joined = mesh.name === "StudioBlouse";
+      const fromSimulation = sleeve || mesh.name === "StaffShirt";
       const tailoredBody = ["SuitM", "StaffShirt", "Shirt"].includes(mesh.name);
       const formal = mesh.name === "SuitM";
       const lined = formal || mesh.name === "Shirt";
-      type Pad = { chest: number; wedge: number; crease: number; shade: number; x: number; y: number; z: number };
+      type Pad = {
+        rear: number;
+        rest: number;
+        chest: number;
+        wedge: number;
+        crease: number;
+        shade: number;
+        x: number;
+        y: number;
+        z: number;
+      };
       const vertices: { i: number; lift: Lift; dx: number; dy: number; dz: number; pad?: Pad }[] = [];
       const cuffs: { i: number; lift: Lift; radial: Vector3; depth: number; fitted: boolean; inner: boolean }[] = [];
       const gussets: {
@@ -1250,6 +1282,10 @@ export class SleeveFit {
               Math.exp(-(((Math.abs(x) - 0.134) / 0.038) ** 2) - ((dy + 0.049) / 0.097) ** 2) *
               smoothstep(dz, 0.007, 0.041)
             : 0;
+          const carry = crew
+            ? smoothstep(Math.abs(x), 0.061, 0.113) * smoothstep(dy, -0.097, 0.034) * (1 - smoothstep(dy, 0.056, 0.065))
+            : 0;
+          const bladeRoll = carry * smoothstep(-dz, 0.022, 0.078) * smoothstep(dy, -0.018, 0.027);
           const yoke = formal
             ? smoothstep(Math.abs(x), 0.072, 0.148) *
               smoothstep(dy, -0.193, -0.071) *
@@ -1265,7 +1301,8 @@ export class SleeveFit {
               smoothstep(dy, -0.233, -0.151) *
               (1 - smoothstep(dy, -0.017, 0.043))
             : 0;
-          const outsideArmhole = weight === 0 && chest < 0.0001 && yoke === 0 && wedge < 0.0001 && back === 0;
+          const outsideArmhole =
+            weight === 0 && chest < 0.0001 && yoke === 0 && carry === 0 && wedge < 0.0001 && back === 0;
           if (outsideArmhole) continue;
           const fold = Math.cos(97 * dy - 54 * Math.abs(x) + 26 * dz);
           const dart = (dy + 0.11 - 0.68 * (Math.abs(x) - 0.141)) / 0.018;
@@ -1274,6 +1311,10 @@ export class SleeveFit {
           // 身頃とシャツはすでに鎖骨の回転に追従する。袖と同じだけ
           // 外に引くと脇下から背中まで膨らむので、腕の付け根だけにゆとりを残す。
           const high = smoothstep(dy, -0.125, -0.038);
+          const sweep = crew ? 0.014 * smoothstep(dy, -0.18, -0.038) : 0;
+          const fullness = crew
+            ? (0.008 + 0.005 * pleat(dart + 0.47) - 0.004 * pleat(dart - 1.7)) * smoothstep(dz, -0.015, 0.037)
+            : 0;
           const width = lined || crew ? 0.0005 + 0.0037 * high + 0.001 * fold : 0.029 + 0.002 * fold + ease;
           const depth = lined || crew ? 0.0018 + 0.001 * fold + 0.91 * pull : 0.013 + 0.003 * fold + pull;
           // 高く伸ばした腕の袖ぐりに布が集まる。前身頃と肩甲骨側で
@@ -1313,20 +1354,23 @@ export class SleeveFit {
             lift,
             // 袖につられて胸から肩甲骨側へ布が張る。身頃の全周を上げると、
             // 肩甲骨側に隙間ができて白シャツが露出する。
-            pad: formal
-              ? {
-                  chest,
-                  wedge,
-                  x: -0.0028 * side * yoke,
-                  y: 0.009 * yoke + 1.75 * wedge,
-                  z: (0.003 + 0.0025 * smoothstep(dz, -0.036, 0.041)) * yoke - blade,
-                  crease,
-                  shade: MathUtils.clamp((crease * Math.sign(dz)) / 0.0045, -1, 1),
-                }
-              : undefined,
-            dx: side * weight * width,
-            dy: (0.011 + 0.65 * ease) * weight,
-            dz: weight * Math.tanh(dz * 48) * depth,
+            pad:
+              formal || carry > 0
+                ? {
+                    rest: 0.0095 * carry - 0.014 * bladeRoll,
+                    rear: 0.011 * bladeRoll,
+                    chest,
+                    wedge,
+                    x: -0.0028 * side * yoke,
+                    y: 0.009 * yoke + 1.75 * wedge + 0.025 * carry * (1 - 0.52 * smoothstep(-dz, 0, 0.046)),
+                    z: (0.003 + 0.0025 * smoothstep(dz, -0.036, 0.041)) * yoke - blade,
+                    crease,
+                    shade: MathUtils.clamp((crease * Math.sign(dz)) / 0.0045, -1, 1),
+                  }
+                : undefined,
+            dx: side * weight * (width + sweep),
+            dy: (0.011 + 0.65 * ease) * weight + 0.0105 * carry,
+            dz: weight * (Math.tanh(dz * 48) * depth + fullness),
           });
           continue;
         }
@@ -1354,7 +1398,7 @@ export class SleeveFit {
       const settle = joined ? relaxArmholes(mesh, this.arms) : undefined;
       let wasPulled = false;
       this.fit.push(() => {
-        if (sleeve) position.copyArray(mesh.geometry.attributes.simulatedPosition.array);
+        if (fromSimulation) position.copyArray(mesh.geometry.attributes.simulatedPosition.array);
         for (const { i, lift, radial, depth, fitted, inner } of cuffs) {
           // 手首は掌側と小指側で半径が異なる。外接円のまま絞ると、
           // 指を曲げた際に布が乗り上げ、反対側には穴が残る。
@@ -1380,9 +1424,9 @@ export class SleeveFit {
           let z = position.getZ(i) + raised * dz;
           if (pad) {
             x += pad.x * reach;
-            y += pad.y * reach + pad.wedge * tucked;
+            y += pad.y * reach + pad.wedge * tucked + pad.rest * (1 - raised);
             const strain = 0.52 * reach + 0.48 * raised;
-            z += pad.z * reach + pad.chest * tucked + pad.crease * strain;
+            z += pad.rear * (1 - raised) + pad.z * reach + pad.chest * tucked + pad.crease * strain;
             if (redraw) redraw.setX(i, pad.shade * strain);
           }
           position.setXYZ(i, x, y, z);

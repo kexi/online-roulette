@@ -1,9 +1,11 @@
 """Separate shell patterns. Distances in metres, with a collision form inside each layer."""
 
+from itertools import pairwise
+
 import menswear
 import numpy as np
 from drape import COTTON, KNIT, SUITING, drape
-from geometry import rings, unit
+from geometry import grid, rings, unit
 from footwear import shoe
 from presenter import blouse, skirt
 from scipy.interpolate import LinearNDInterpolator, PchipInterpolator, make_interp_spline
@@ -11,6 +13,7 @@ from scipy.interpolate import LinearNDInterpolator, PchipInterpolator, make_inte
 # Finished widths at folded edges, independent of the ease around the body.
 JACKET_EDGE = 0.0016
 SHIRT_EDGE = 0.00075
+CREW_SIDES = 48
 
 
 def hem_return(panel, phi, thickness):
@@ -18,6 +21,52 @@ def hem_return(panel, phi, thickness):
     edge = panel[0]
     inset = edge - thickness * np.stack((np.sin(phi), np.zeros_like(phi), np.cos(phi)), axis=1)
     return np.stack((edge, inset, inset + [0, 0.006, 0]))
+
+
+def crew_armholes(mesh, panel, contact, collar):
+    """Keep the 80-column body grid for the pass and headset, cutting just the triangles."""
+    rows, cols = panel.shape[:2]
+    faces = grid(rows, cols, True).reshape(rows - 1, cols, 2, 3)
+    keep = np.ones(faces.shape[:3], dtype=bool)
+    # 袖の一周に合わせて丸く切る。格子に沿って直角に切ると、肩が上がるたびに
+    # 脇から肩甲骨まで階段状のしわが浮き出る。
+    widths = [3, 5, 6, 7, 8, 9, 9, 9, 9]
+    span = widths + widths[-2::-1]
+    start = rows - len(span) - 2
+    for mid in (cols // 4, 3 * cols // 4):
+        for row, (a, b) in enumerate(pairwise(span), start):
+            width = min(a, b)
+            left, right = mid - width, mid + width
+            keep[row, left:right] = False
+            if a == b:
+                continue
+            lo, hi = row * cols + left, row * cols + right
+            keep[row, [left - 1, right], 1] = False
+            faces[row, left - 1, 0] = [lo - 1, lo if a < b else lo + cols, lo + cols - 1]
+            faces[row, right, 0] = [hi if a < b else hi + cols, hi + 1, hi + cols + 1]
+    cut = faces[keep]
+    edges = np.stack([cut, np.roll(cut, -1, axis=1)], axis=2).reshape(-1, 2)
+    pairs, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+    rim = np.unique(pairs[counts == 1])
+    rim = rim[(rim // cols >= start) & (rim // cols < start + len(span))]
+    tags = np.zeros((rows * cols, 4))
+    for side, center in ((1, cols // 4), (-1, 3 * cols // 4)):
+        ids = rim[np.abs(rim % cols - center) < cols // 4]
+        row, col = np.divmod(ids, cols)
+        angle = np.arctan2(side * (start + len(span) // 2 - row), side * (center - col))
+        order = ids[np.argsort(angle % (2 * np.pi))]
+        # 胸側から袖のUVと同じ向きに振る。襟リブが使う 0〜1 とは重ねない。
+        tags[order, 2] = side * np.arange(2, CREW_SIDES + 2)
+    # Matching the rib and the shoulder in the rest pose alone opens a slit
+    # under the lanyard when the arm moves across the chest. Share that row.
+    rib, weave = collar
+    collar_faces = grid(len(rib), cols, True) + (rows - 1) * cols
+    surface = np.concatenate((panel, rib[1:]))
+    faces = np.concatenate((cut, collar_faces))
+    marking = np.concatenate((tags[:-cols], weave.reshape(-1, 4)))
+    clearance = np.concatenate((contact, np.zeros_like(weave[1:])))
+    mesh.add(surface, faces, "StaffShirt", contact=clearance)
+    mesh.parts["StaffShirt"][-1][0]["_CLOTH"] = marking
 
 
 def bodice(body, mesh, material, placed, y, phi, cloth):
@@ -36,8 +85,10 @@ def bodice(body, mesh, material, placed, y, phi, cloth):
     if tucked:
         weight = np.maximum(0, np.cos(phi)) ** 2 * np.clip((y - body.shoulder + 0.12) / 0.057, 0, 1)
         menswear.press(panel, contact, 0.56 * weight)
-    mesh.surface(panel, material, True, contact=contact)
-    if body.crew:
+    if not body.crew:
+        mesh.surface(panel, material, True, contact=contact)
+    else:
+        crew_armholes(mesh, panel, contact, crew_collar(body, panel[-1], phi))
         rim = hem_return(panel, phi, 0.00115)
         cloth = np.zeros((*rim.shape[:2], 4))
         cloth[1:, :, 3] = 0.29
@@ -317,7 +368,7 @@ def tailored_front(body, coat, mat):
             coat.surface(np.stack(np.broadcast_arrays(px, py, pz), axis=2), mat, flip=True)
 
 
-def crew_collar(body, mesh, edge, phi):
+def crew_collar(body, edge, phi):
     # The throat sits behind the circular GNM seam and drops towards the
     # sternum. A dress-shirt stand leaves a rigid shelf under the chin.
     c, s = np.cos(phi), np.sin(phi)
@@ -348,7 +399,7 @@ def crew_collar(body, mesh, edge, phi):
     weave[:, :, 1] = c
     weave[:, :, 2] = np.vstack([t, np.ones((4, 1))])
     weave[:, :, 3] = 1
-    mesh.surface(ring, "StaffShirt", True, cloth=weave)
+    return ring, weave
 
 
 def collar(body, mesh, mat, edge, outer=False):
@@ -430,7 +481,7 @@ def sleeves(body, jacket, shirt_mesh):
         if not crew:
             sleeve[-1, :3] = arm[-1, :3] * 0.06 + arm[-2, :3] * 0.94
         path = sleeve[:, :3]
-        count = 32 if crew else 36
+        count = CREW_SIDES if crew else 36
         t = np.linspace(0, 1, len(path))[:, None]
         phi = np.linspace(0, 2 * np.pi, count, endpoint=False)
         uv = np.stack(np.broadcast_arrays(phi / (2 * np.pi), t), axis=-1)
@@ -529,9 +580,9 @@ def sleeves(body, jacket, shirt_mesh):
             contact=slit(np.concatenate([contact, contact[[-1, -2]]])),
             cloth=cut,
         )
-        # The first eight continuous rings extend under the armscye. A second
-        # patch between the sleeve and chest would pop out during abduction.
         if not crew:
+            # Suit sleeves already extend under the armscye. A second patch
+            # between the sleeve and chest would pop out during abduction.
             wrist = arm[-3:]
             if suit:
                 # Equal physical lengths on both sleeves. The two arm scans
@@ -577,8 +628,7 @@ def outfit(body):
         )
         neckline = np.clip((y - body.shoulder + 0.044) / 0.059, 0, 1)
         shell[:, :, 1] -= 0.0056 * np.maximum(0, np.cos(phi)) ** 2 * neckline**2
-        polo = bodice(body, jacket, "StaffShirt", shell, y, phi, KNIT)
-        crew_collar(body, jacket, polo[-1], phi)
+        bodice(body, jacket, "StaffShirt", shell, y, phi, KNIT)
     else:
         mat = "JacketF" if body.female else "SuitM"
         inner = body.layer("Blouse" if body.female else "Shirt")

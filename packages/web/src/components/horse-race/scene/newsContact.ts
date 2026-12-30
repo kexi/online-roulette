@@ -2,6 +2,7 @@ import { Bone, BufferAttribute, Group, MathUtils, Matrix4, SkinnedMesh, Vector3 
 import type { ClothDetail } from "./newsMotionBudget";
 import { clothHistory } from "./newsClothHistory";
 import { jacketFit } from "./newsJacketFit";
+import { crewKnit } from "./newsCrewKnit";
 import { crewCollar } from "./newsCrewCollar";
 import { changedClothNormals } from "./newsClothNormals";
 import type { Person } from "./newsHead";
@@ -411,6 +412,7 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
   const inputs = layers.map((_, i) => layers.slice(0, i).map(layer => layer.bounds));
   const resolveTorso = torsoContact(nodes, hip);
   const collar = role === "AD" ? crewCollar(body) : undefined;
+  const knit = role === "AD" ? crewKnit(nodes) : undefined;
   const shoulder = role === "AnchorM" ? jacketFit(nodes) : undefined;
   const garments = nodes.filter(
     mesh =>
@@ -435,7 +437,13 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
   });
   return (mode: ClothDetail = "full", fit: () => void = () => {}) => {
     solve(mode, fit);
+    // follow では衝突を解き直さない。袖口と同じコマの肩を参照しないと
+    // 急な腕振りで古い骨の位置へ袖山を押し戻してしまう。
+    const skippedContact = knit && mode === "follow";
+    if (skippedContact) pelvis.updateWorldMatrix(true, true);
+    knit?.drape();
     for (const update of finish) update();
     shoulder?.normals();
+    knit?.finish();
   };
 }

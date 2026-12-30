@@ -1,0 +1,361 @@
+import { MathUtils, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
+import { crewShoulderReach } from "./newsCrewArm";
+import { join, outer, pattern, smoothRings, stitch, yokeFairing } from "./newsCrewSeam";
+import type { TissueState } from "./newsTissue";
+
+const { smoothstep } = MathUtils;
+// 脇の一点だけを押し込むと胸側に深い折れが出る。縫い線からの距離で
+// 引かれる量を分け、襟や裾には力を伝えない。対応関係は裁断時に固定できる。
+function chestPanel(shirt: SkinnedMesh, sign: number, pivot: Vector3, anchors: number[]) {
+  const { restPosition: source, _cloth: labels } = shirt.geometry.attributes;
+  const seam = anchors.map(index => new Vector3().fromBufferAttribute(source, index));
+  const shifts = seam.map(() => new Vector3());
+  const neighbors = [];
+  const point = new Vector3();
+  for (const index of new Set(shirt.geometry.index!.array)) {
+    point.fromBufferAttribute(source, index);
+    const x = point.x * sign;
+    const drop = pivot.y - point.y;
+    const outside = x < 0.046 || drop >= 0.267 || labels.getW(index) !== 0 || labels.getZ(index) !== 0;
+    if (outside) continue;
+    const links = [];
+    let sum = 0,
+      nearest = Infinity;
+    for (let j = 0; j < seam.length; j++) {
+      const d = point.distanceTo(seam[j]);
+      nearest = Math.min(nearest, d);
+      const nearby = d < 0.092;
+      if (!nearby) continue;
+      const weight = (1 - smoothstep(d, 0.012, 0.092)) ** 2 / (d * d + 0.00007);
+      links.push({ weight, shift: shifts[j] });
+      sum += weight;
+    }
+    const pressure = smoothstep(nearest, 0, 0.012) * smoothstep(x, 0.078, 0.117) * (1 - smoothstep(drop, 0.162, 0.267));
+    const reach = 1 - smoothstep(nearest, 0, 0.081);
+    const fixed = pressure === 0 && reach === 0;
+    if (fixed) continue;
+    for (const link of links) link.weight *= reach / sum;
+    const blade =
+      smoothstep(-point.z + pivot.z, 0.05, 0.102) *
+      smoothstep(x, 0.039, 0.088) *
+      (1 - smoothstep(x, 0.119, 0.159)) *
+      smoothstep(drop, -0.039, 0.046) *
+      (1 - smoothstep(drop, 0.046, 0.186));
+    neighbors.push({ index, pressure, links, blade });
+  }
+  return { shifts, neighbors };
+}
+
+// 0 で切ると、接触が始まった瞬間に袖の筋が跳ねる。接触前後の
+// 5 mm だけ二次曲線でつなぎ、深い接触では押し戻す距離を変えない。
+function pressureDepth(depth: number) {
+  return depth > 0.005 ? depth : Math.max(0, depth + 0.005) ** 2 / 0.02;
+}
+
+// 肩を球で近似すると、腕を前に出すほど背中側にも同じだけ張り出す。
+// 鎖骨から見た三角筋を上向きに5方向、前後に7方向から測る。
+// 端の法線を補間し、支える面の切り替わりで稜線が出ないようにする。
+function shoulderEnvelope(inner: SkinnedMesh, pivot: Vector3, sign: number) {
+  const samples: number[] = [];
+  const base = inner.geometry.attributes.position;
+  for (let i = 0; i < base.count; i++) {
+    const dx = sign * (base.getX(i) - pivot.x);
+    const inside = dx >= -0.014 && base.getY(i) - pivot.y >= -0.064 && Math.abs(base.getZ(i) - pivot.z) < 0.075;
+    if (inside) samples.push(i);
+  }
+  const slopes = Array.from({ length: 7 }, (_, i) => (i - 3) * 0.36);
+  const planes = Array.from({ length: 5 }, (_, i) => {
+    const a = (i * Math.PI) / 8;
+    return { x: Math.cos(a), y: Math.sin(a), edge: new Float32Array(slopes.length) };
+  });
+  const p = new Vector3();
+  const offset = new Vector3();
+
+  function measure(local: Matrix4, rotation: Quaternion) {
+    for (const plane of planes) plane.edge.fill(-Infinity);
+    for (const i of samples) {
+      inner.getVertexPosition(i, p).applyMatrix4(local).sub(pivot).applyQuaternion(rotation);
+      const bias = Math.max(0, -p.y - 0.025) * 0.8 + Math.max(0, -p.x * sign - 0.01) * 0.67;
+      for (const { x, y, edge } of planes) {
+        const h = sign * p.x * x + p.y * y - bias;
+        for (let k = 0; k < slopes.length; k++) edge[k] = Math.max(edge[k], h + slopes[k] * p.z);
+      }
+    }
+  }
+
+  function support(point: Vector3, row: number, brace: number, clearance: number) {
+    const x = sign * point.x,
+      y = point.y,
+      z = point.z;
+    const outside = x < -0.027 || y < -0.091 || Math.abs(z) > 0.079;
+    if (outside) return;
+    let gap = 1,
+      dx = 0,
+      dy = 0;
+    for (const { x: nx, y: ny, edge } of planes) {
+      let depth = edge[0] - slopes[0] * z;
+      for (let k = 1; k < slopes.length; k++) {
+        const next = edge[k] - slopes[k] * z;
+        const t = MathUtils.clamp(0.5 + (0.5 * (depth - next)) / 0.002, 0, 1);
+        depth += (next - depth) * t - 0.002 * t * (1 - t);
+      }
+      const d = depth - x * nx - y * ny;
+      const t = MathUtils.clamp(0.5 + (0.5 * (gap - d)) / 0.005, 0, 1);
+      gap += (d - gap) * t - 0.005 * t * (1 - t);
+      dx += (nx - dx) * t;
+      dy += (ny - dy) * t;
+    }
+    const strength =
+      brace * smoothstep(x, -0.027, -0.004) * (1 - smoothstep(-y, 0.039, 0.091)) * (1 - smoothstep(row, 12, outer));
+    const dist = pressureDepth(gap + clearance) * strength * 1.29;
+    return offset.set(dx * dist, dy * dist, 0);
+  }
+  return { measure, support };
+}
+
+function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh, sign: number) {
+  const cut = pattern(shirt, sleeve, sign);
+  if (!cut) return;
+  stitch(shirt, sleeve, cut);
+  const { anchors, columns } = cut;
+  const smooth = smoothRings(shirt, sleeve, cut);
+  const panel = shirt.geometry.attributes;
+  const { position, normal } = sleeve.geometry.attributes;
+  const side = sign > 0 ? "L" : "R";
+  const shoulder = sleeve.skeleton.getBoneByName("Shoulder" + side)!;
+  const upper = sleeve.skeleton
+    .getBoneByName("Elbow" + side)!
+    .position.clone()
+    .normalize();
+  const inverse = sleeve.skeleton.boneInverses[sleeve.skeleton.bones.indexOf(shoulder)];
+  const pivot = new Vector3().setFromMatrixPosition(inverse.clone().invert());
+  const { shifts, neighbors } = chestPanel(shirt, sign, pivot, anchors);
+  const outerColumn = columns[((sign > 0 ? 3 : 1) * anchors.length) / 4];
+  const local = new Matrix4(),
+    rotation = new Quaternion();
+  const p = new Vector3(),
+    start = new Vector3(),
+    goal = new Vector3();
+  const up = new Vector3(),
+    front = new Vector3(),
+    out = new Vector3();
+  const cross = new Vector3(),
+    across = new Vector3(),
+    axis = new Vector3();
+  const tip = new Vector3(),
+    tipOuter = new Vector3(),
+    edge = new Vector3(),
+    curve = new Vector3();
+
+  const envelope = shoulderEnvelope(inner, pivot, sign);
+
+  function pullUnderarm(down: number, flex: number) {
+    const tissue: TissueState | undefined = inner.userData.tissue;
+    // 縫い目は肩に接したまま。身頃と三角筋にすき間のある部分だけで
+    // 接触を解くと、袖山に伝わるはずの筋収縮が途中で消えてしまう。
+    const lift = (tissue?.arms[sign < 0 ? 0 : 1].shoulder ?? 0) * 0.18;
+    cross.fromBufferAttribute(position, outerColumn.ids[outer]).sub(pivot).projectOnPlane(upper).normalize();
+    across.crossVectors(cross, upper).multiplyScalar(-sign);
+    for (let j = 0; j < anchors.length; j++) {
+      const { root, front: c, rise, tension, crown } = columns[j];
+      shirt.getVertexPosition(root, start).applyMatrix4(local);
+      const shift = shifts[j]
+        .copy(pivot)
+        .addScaledVector(upper, 0.023 - rise * 0.049)
+        .addScaledVector(cross, -0.044 + rise * 0.033)
+        .addScaledVector(across, -0.012 + c * 0.062);
+      shift
+        .sub(start)
+        .multiplyScalar(tension * down)
+        .addScaledVector(up, lift * crown)
+        .addScaledVector(front, 0.005 * (1 - down) * smoothstep(c, 0.31, 0.92))
+        .addScaledVector(
+          front,
+          down *
+            (0.02 + 0.002 * smoothstep(axis.z, 0.08, 0.48)) *
+            smoothstep(c, 0.21, 0.87) *
+            (1 - smoothstep(rise, 0.28, 0.87))
+        )
+        .addScaledVector(out, down * 0.004 * smoothstep(c, 0.46, 1) * (1 - smoothstep(rise, -0.24, 0.46)))
+        .addScaledVector(
+          front,
+          0.01 *
+            down *
+            smoothstep(axis.z, -0.04, 0.43) *
+            smoothstep(-c, 0.32, 0.99) *
+            (1 - smoothstep(rise, 0.04, 0.75))
+        )
+        .applyQuaternion(shoulder.quaternion)
+        .applyQuaternion(shoulder.parent!.quaternion);
+      p.fromBufferAttribute(panel.position, root).add(shift);
+      panel.position.setXYZ(root, p.x, p.y, p.z);
+    }
+    // 上腕が体側に戻るにつれて脇の布を内側へ逃がす。前に出した腕の
+    // 中心軸だけを使うと袖の後端が刺さるので、楕円断面の内側に沿わせる。
+    for (const { index, pressure, links, blade } of neighbors) {
+      p.fromBufferAttribute(panel.position, index);
+      for (const { weight, shift } of links) p.addScaledVector(shift, weight);
+      const tension = 0.022 * blade * flex;
+      p.x += sign * tension * 0.63;
+      p.z -= tension * 0.8;
+      panel.position.setXYZ(index, p.x, p.y, p.z);
+      if (!pressure) continue;
+      const site = shirt
+        .getVertexPosition(index, goal)
+        .applyMatrix4(local)
+        .sub(pivot)
+        .applyQuaternion(shoulder.quaternion);
+      const along = Math.max(0, -site.y);
+      const z = site.z - axis.z * along * 0.6 + 0.019;
+      const push = sign * (site.x - axis.x * along) + 0.067 - (z * z) / (2 * 0.136);
+      const correction = pressureDepth(push);
+      panel.position.setX(index, p.x - sign * down * pressure * correction);
+    }
+  }
+
+  const fair = yokeFairing(shirt, sleeve, cut, pivot, shoulder);
+
+  function drape() {
+    smooth(0, 3);
+    // 身頃を上腕の型紙座標に戻し、脇から袖先に向かって曲面を張る。
+    local
+      .copy(shirt.bindMatrixInverse)
+      .multiply(shoulder.matrixWorld)
+      .multiply(inverse)
+      .multiply(sleeve.bindMatrix)
+      .invert();
+    rotation.copy(shoulder.quaternion).invert();
+    up.set(0, 1, 0).applyQuaternion(rotation);
+    front.set(0, 0, 1).applyQuaternion(rotation);
+    out.set(sign, 0, 0).applyQuaternion(rotation);
+    axis.copy(upper).applyQuaternion(shoulder.quaternion);
+    const spread = smoothstep(upper.dot(up), -0.77, 0.08);
+    const down = 1 - spread;
+    const brace = 1 - smoothstep(axis.y, -0.46, 0.04);
+    const height = p.copy(axis).applyQuaternion(shoulder.parent!.quaternion).y;
+    const horizontal = spread * (1 - smoothstep(height, 0, 0.23));
+    const flex = crewShoulderReach(axis, sign, down);
+    pullUnderarm(down, flex);
+    if (brace) envelope.measure(local, shoulder.quaternion);
+    const clearance = 0.006 + 0.003 * smoothstep(axis.z, 0.1, 0.47);
+
+    // 腕を胸へ寄せると袖の外側が張る。直立時と同じ量を絞ると
+    // 三角筋の下で急に細くなり、肩だけが球のように見える。
+    const taper = (0.008 - 0.006 * flex) * down;
+    const release = 7 + 3 * spread + 1.9 * horizontal;
+    for (const { root, front: c, ids, crown, lower, wrinkle, fold, pinchEase, rear } of columns) {
+      shirt.getVertexPosition(root, start).applyMatrix4(local);
+      tip.fromBufferAttribute(position, ids[join]);
+      tipOuter.fromBufferAttribute(position, ids[outer]);
+      // 脇側は袖先との距離が短くなる。袖山と同じカーブを残すと
+      // 腕を下ろしたときに布が折り返して身頃を突き抜ける。
+      const span = edge.subVectors(tipOuter, start).dot(upper);
+      const pinch = 1 - smoothstep(span, 0.059, 0.147);
+      curve
+        .copy(out)
+        .multiplyScalar(
+          (0.024 - 0.006 * flex - 0.0045 * smoothstep(axis.z, 0.14, 0.46)) * crown * down - 0.015 * lower * spread
+        )
+        .addScaledVector(
+          up,
+          (0.0215 * down + 0.004 * spread + 0.0035 * horizontal) * crown + 0.016 * lower * spread + 0.005 * c * c * down
+        )
+        .addScaledVector(front, (0.004 + 0.0015 * down) * c);
+      const contact = smoothstep(axis.z, 0.06, 0.44) * down * smoothstep(c, 0.32, 0.96);
+      for (let i = 1; i < outer; i++) {
+        const id = ids[i],
+          t = i / join;
+        p.fromBufferAttribute(position, id);
+        const onCap = i < join;
+        if (onCap) {
+          const bow = 4 * t * (1 - t);
+          goal.lerpVectors(start, tip, t).addScaledVector(curve, bow);
+          goal.addScaledVector(front, c * wrinkle[i] * bow * (0.0015 + 0.0038 * spread));
+          goal.lerp(p, smoothstep(i, release, join));
+          const shelf = smoothstep(i, 7.1, 11.3) * (1 - smoothstep(i, 11.3, join));
+          goal.addScaledVector(up, 0.00385 * horizontal * crown * shelf);
+        } else goal.copy(p);
+        goal.addScaledVector(out, -taper * crown * smoothstep(i, 5, 12) * (1 - smoothstep(i, 12, outer)));
+        goal.lerp(edge.lerpVectors(start, tipOuter, i / outer), pinch);
+        const fullness = smoothstep(i, 0, 5) * (1 - smoothstep(i, 9, outer));
+        goal.addScaledVector(front, fullness * (0.009 * contact * pinchEase + 0.0033 * down * c * fold[i]));
+        goal.addScaledVector(out, -fullness * 0.002 * contact * pinchEase);
+        goal.addScaledVector(front, 0.016 * flex * rear * smoothstep(i, 0, 8) * (1 - smoothstep(i, 10, outer)));
+        if (brace) {
+          p.subVectors(goal, pivot).applyQuaternion(shoulder.quaternion);
+          const push = envelope.support(p, i, brace, clearance);
+          if (push) goal.addScaledVector(out, push.x).addScaledVector(up, push.y);
+        }
+        position.setXYZ(id, goal.x, goal.y, goal.z);
+      }
+      position.setXYZ(ids[0], start.x, start.y, start.z);
+    }
+    // 縫い線と袖口を固定したまま、縦の各列をならしてから周方向の張力を伝える。
+    for (const { ids } of columns) {
+      for (let pass = 0; pass < 2; pass++) {
+        start.fromBufferAttribute(position, ids[0]);
+        for (let i = 1; i < outer; i++) {
+          goal.fromBufferAttribute(position, ids[i]);
+          edge
+            .fromBufferAttribute(position, ids[i + 1])
+            .add(start)
+            .multiplyScalar(0.5)
+            .lerp(goal, 1 - 0.45 * down);
+          position.setXYZ(ids[i], edge.x, edge.y, edge.z);
+          start.copy(goal);
+        }
+      }
+    }
+    for (let i = 1; i < join; i++) smooth(i, i < 10 ? 3 : 2);
+    fair(local, flex);
+  }
+
+  function finish() {
+    // 各面の法線はまだ上腕座標で計算する。最後に縫い線だけを
+    // 身頃側の座標と法線へ戻し、stitch と同じウェイトで動かす。
+    // UV の切れ目には同じ位置に二つの頂点がある。異なる法線を残すと、
+    // 腕を回したときに本来はない縦線が袖口まで光る。
+    const a = columns[0].ids,
+      b = columns[anchors.length].ids;
+    for (let i = 0; i <= outer; i++) {
+      p.fromBufferAttribute(normal, a[i]).add(goal.fromBufferAttribute(normal, b[i])).normalize();
+      normal.setXYZ(a[i], p.x, p.y, p.z);
+      normal.setXYZ(b[i], p.x, p.y, p.z);
+    }
+    for (let j = 0; j < anchors.length; j++) {
+      const { root, ids } = columns[j];
+      p.fromBufferAttribute(normal, ids[0]).applyQuaternion(shoulder.quaternion);
+      goal.copy(p).applyQuaternion(shoulder.parent!.quaternion);
+      p.lerp(goal, panel.skinWeight.getX(root)).normalize();
+      p.add(goal.fromBufferAttribute(panel.normal, root)).normalize();
+      panel.normal.setXYZ(root, p.x, p.y, p.z);
+    }
+    for (const { root, ids } of columns) {
+      position.setXYZ(ids[0], panel.position.getX(root), panel.position.getY(root), panel.position.getZ(root));
+      normal.setXYZ(ids[0], panel.normal.getX(root), panel.normal.getY(root), panel.normal.getZ(root));
+    }
+  }
+  return { drape, finish };
+}
+
+export function crewKnit(nodes: SkinnedMesh[]) {
+  const shirt = nodes.find(m => m.name === "StaffShirt");
+  const sleeve = nodes.find(m => m.name === "StaffSleeve");
+  const inner = nodes.find(m => m.name === "BaseLayer");
+  const missing = !shirt || !sleeve || !inner;
+  if (missing) return;
+  const left = sleeveSide(shirt, sleeve, inner, 1);
+  const right = sleeveSide(shirt, sleeve, inner, -1);
+  const unstitched = !left || !right;
+  if (unstitched) return;
+  return {
+    drape() {
+      left.drape();
+      right.drape();
+    },
+    finish() {
+      left.finish();
+      right.finish();
+    },
+  };
+}

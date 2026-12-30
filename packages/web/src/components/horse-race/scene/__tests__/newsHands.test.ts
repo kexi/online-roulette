@@ -485,6 +485,142 @@ it("ADがカンペを下げても両手首が反り返らない", () => {
   }
 });
 
+it("ADの立位・歩行・腕を前に出した姿勢で三角筋が袖山に収まる", () => {
+  const actor = cast.actors[2];
+  const poses = [
+    { pose: { ...sampleAction("stand", 0, true), holdCard: false }, sides: ["R", "L"] },
+    { pose: { ...sampleAction("walk", 0.49, true), holdCard: false }, sides: ["R", "L"] },
+    { pose: sampleFrame(dance, 513).actors[2], sides: ["R"] },
+  ];
+  for (const { pose, sides } of poses) {
+    const skin = skinAt(actor, pose);
+    const sleeve = armSection(actor.group.getObjectByName("StaffSleeve") as SkinnedMesh);
+    const body = armSection(actor.group.getObjectByName("BaseLayer") as SkinnedMesh);
+    for (const side of sides) {
+      const { shoulder, upper } = armPose(skin, side);
+      const clavicle = skin.skeleton.getBoneByName("Clavicle" + side)!;
+      const sign = side === "L" ? 1 : -1;
+      for (const degrees of [-25, -10, 0, 30, 60, 90]) {
+        const radians = (Math.PI * degrees) / 180;
+        const direction = new Vector3(sign * Math.cos(radians), Math.sin(radians), 0).transformDirection(
+          clavicle.matrixWorld
+        );
+        const gap = sleeve(shoulder, upper, direction)(0) - body(shoulder, upper, direction)(0);
+        const label = side + " " + degrees + "°";
+        expect(gap, label).toBeGreaterThan(0.001);
+        expect(gap, label).toBeLessThan(0.02);
+      }
+    }
+  }
+});
+
+it("ADの軽量描画で衝突判定を間引いたコマも、半袖は現在の肩を覆う", () => {
+  const actor = cast.actors[2];
+  const { clothClock } = actor;
+  const body = actor.group.getObjectByName("BaseLayer") as SkinnedMesh;
+  const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
+  const { position } = body.geometry.attributes;
+  const armhole = (i: number) =>
+    position.getY(i) > 1.17 && position.getY(i) < 1.42 && Math.abs(position.getX(i)) > 0.065;
+  const requested = clothClock.requested;
+  try {
+    for (const frame of [5, 183, 377, 513]) {
+      clothClock.requested = "sample";
+      skinAt(actor, sampleFrame(dance, frame - 2).actors[2]);
+      skinAt(actor, sampleFrame(dance, frame - 1).actors[2]);
+      clothClock.requested = "follow";
+      skinAt(actor, sampleFrame(dance, frame).actors[2]);
+      expect(clothClock.detail).toBe("follow");
+      expect(
+        piercesCloth(sleeve, clothSurface(body, armhole), () => true),
+        String(frame)
+      ).toBe(false);
+    }
+  } finally {
+    clothClock.requested = requested;
+    clothClock.reset();
+  }
+});
+
+it("ADが横に腕を上げても袖山が肩から離れず、脇側には布のゆとりがある", () => {
+  const actor = cast.actors[2];
+  for (const action of ["raise", "tpose"] as const) {
+    const skin = skinAt(actor, sampleAction(action, 1.4, true));
+    const sleeve = armSection(actor.group.getObjectByName("StaffSleeve") as SkinnedMesh);
+    const body = armSection(actor.group.getObjectByName("BaseLayer") as SkinnedMesh);
+    const sides = action === "tpose" ? ["L", "R"] : ["L"];
+    for (const side of sides) {
+      const { shoulder, upper } = armPose(skin, side);
+      const up = new Vector3(0, 1, 0).projectOnPlane(upper).normalize();
+      const front = upper
+        .clone()
+        .cross(up)
+        .normalize()
+        .multiplyScalar(side === "L" ? 1 : -1);
+      const label = action + side;
+      for (const direction of [front, up]) {
+        const outer = sleeve(shoulder, upper, direction);
+        const inner = body(shoulder, upper, direction);
+        for (const mm of [0, 15, 30, 45, 60]) {
+          const gap = outer(mm) - inner(mm);
+          expect(gap, label + mm).toBeGreaterThan(0.001);
+          expect(gap, label + mm).toBeLessThan(0.027);
+        }
+      }
+      const underarm = sleeve(shoulder, upper, new Vector3(0, -1, 0));
+      const depth = underarm(30);
+      expect(depth, label).toBeGreaterThan(0.062);
+      expect(depth, label).toBeLessThan(0.103);
+      expect(underarm(45), label).toBeLessThan(depth);
+      expect(underarm(60), label).toBeLessThan(underarm(45));
+      expect(depth - underarm(60), label).toBeLessThan(0.031);
+    }
+  }
+});
+
+it("ADの半袖は腕を下ろしても上げても左右の袖ぐりで身頃と同じ位置・法線を保つ", () => {
+  const actor = cast.actors[2];
+  const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;
+  const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
+  const tags = shirt.geometry.attributes._cloth;
+  const { uv, restPosition, normal } = sleeve.geometry.attributes;
+  const seam = new Map<number, number>();
+  for (let i = 0; i < tags.count; i++) {
+    const id = tags.getZ(i);
+    const onArmhole = Math.abs(id) > 1;
+    if (onArmhole) seam.set(id, i);
+  }
+  const count = seam.size / 2;
+  expect(count).toBeGreaterThanOrEqual(32);
+  const poses = [
+    sampleAction("stand", 0, true),
+    sampleAction("raise", 1.4, true),
+    sampleAction("tpose", 0, true),
+    sampleFrame(dance, 585).actors[2],
+  ];
+  for (const pose of poses) {
+    skinAt(actor, pose);
+    const sewn = new Set<number>();
+    let gap = 0,
+      split = 0;
+    for (let i = 0; i < uv.count; i++) {
+      const atShoulder = uv.getY(i) === 0;
+      if (!atShoulder) continue;
+      const tag = Math.sign(restPosition.getX(i)) * (2 + (Math.round(uv.getX(i) * count) % count));
+      const anchor = seam.get(tag)!;
+      sewn.add(anchor);
+      const a = shirt.getVertexPosition(anchor, new Vector3()).applyMatrix4(shirt.matrixWorld);
+      const b = sleeve.getVertexPosition(i, new Vector3()).applyMatrix4(sleeve.matrixWorld);
+      gap = Math.max(gap, a.distanceTo(b));
+      const n = new Vector3().fromBufferAttribute(shirt.geometry.attributes.normal, anchor);
+      split = Math.max(split, n.distanceTo(new Vector3().fromBufferAttribute(normal, i)));
+    }
+    expect(sewn.size).toBe(seam.size);
+    expect(gap).toBeLessThan(1e-6);
+    expect(split).toBeLessThan(1e-6);
+  }
+});
+
 it("ADが強風の中で腕を上げても、半袖の折り返しが肌と表地の間に残る", () => {
   const actor = cast.actors[2];
   const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
