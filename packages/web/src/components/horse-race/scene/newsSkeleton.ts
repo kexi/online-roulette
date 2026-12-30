@@ -146,13 +146,22 @@ const lateral = new THREE.Vector3(1, 0, 0);
 const up = new THREE.Vector3(0, 1, 0);
 const down = new THREE.Vector3(0, -1, 0);
 
-function sidePhase(sign: number, entry: number) {
+function sidePhase(sign: number, entry: number, trackedLift: number) {
   const span = 0.63;
   const offset = sign > 0 ? 0.5 : 0;
   const t = entry / span + offset;
   const swing = smoothstep(t % 1, 0.09, 0.91);
   const plant = (Math.floor(t) + swing - offset) * span;
-  return { slide: plant - entry, lift: 0.073 * Math.sin(Math.PI * swing) ** 2 };
+  // 左足だけ、入場の終端が振り上げの頂点に当たる。収録した足首の
+  // 高さは保ち、最後の半歩で入場用に加えた高さだけを滑らかに抜く。
+  const landing = sign > 0 ? smoothstep(entry, 0, span * 0.25) : 1;
+  // 藤沢は最後の一歩の途中ですでに足を浮かせている。
+  // 映像と同じ足を二度持ち上げず、横の歩幅もその分だけ短くする。
+  const tracked = sign > 0 ? smoothstep(trackedLift, 0.005, 0.024) * (1 - smoothstep(entry, 0, span)) : 0;
+  return {
+    slide: (plant - entry) * (1 - 0.35 * tracked),
+    lift: 0.073 * Math.sin(Math.PI * swing) ** 2 * landing * (1 - tracked),
+  };
 }
 // 左右で台本を押さえるときの指の曲がり方が異なる。
 const restingHand = { L: [0.39, 0.095, 0.36, 0.48, 0.49], R: [0.52, 0, 0.2, 0.48, 0.52] };
@@ -300,7 +309,7 @@ class Side {
     // 画面端から入る間だけ足を交互に運ぶ。各歩の接地中は体の移動を相殺する。
     const entering = dance.entry > 0;
     if (entering) {
-      const phase = sidePhase(this.sign, dance.entry);
+      const phase = sidePhase(this.sign, dance.entry, lift);
       leg.goal.x += phase.slide;
       leg.goal.y += phase.lift;
     }

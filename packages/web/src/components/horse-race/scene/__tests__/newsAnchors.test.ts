@@ -2184,6 +2184,40 @@ it.each(["main", "sub"] as const)("上着の左右の裾がボタンから下で
   actor.dispose();
 });
 
+it.each([
+  ["sub", 82],
+  ["AD", 410],
+] as const)("%sの入場が終わるときに左足と膝が跳ばず、元映像の足運びにつながる", async (role, end) => {
+  const actor = await buildActor(role);
+  const index = cast.indexOf(role);
+  const at = (f: number) => {
+    const pose = sampleFrame(dance, f).actors[index];
+    actor.update(0, pose);
+    const ankle = actor.group.getObjectByName("AnkleL")!.getWorldPosition(new THREE.Vector3());
+    const knee = actor.group.getObjectByName("KneeL")!.getWorldPosition(new THREE.Vector3());
+    return { ankle, knee, entry: pose.dance!.entry };
+  };
+  const before = at(end - 1);
+  const near = at(end - 0.01);
+  const arrival = at(end);
+  expect(before.entry).toBeGreaterThan(0);
+  expect(arrival.entry).toBe(0);
+  expect(near.ankle.distanceTo(arrival.ankle)).toBeLessThan(0.001);
+  expect(near.knee.distanceTo(arrival.knee)).toBeLessThan(0.001);
+  // 藤沢の足首は映像の最後の一歩でも上昇中。森下の登場時点では両足が固定されている。
+  const lifting = role === "sub";
+  if (lifting) {
+    expect(arrival.ankle.y - before.ankle.y).toBeGreaterThan(0.015);
+    // すでに左足を浮かせている区間では、収録した高さに歩行の振り上げが重ならない。
+    const length = arrival.knee.distanceTo(arrival.ankle) + actor.group.getObjectByName("KneeL")!.position.length();
+    for (const frame of [76, 78, 80]) {
+      const height = ((dance.tracks[end][2][28] - dance.tracks[frame][2][28]) * length) / 121;
+      expect(Math.abs(at(frame).ankle.y - arrival.ankle.y - height), String(frame)).toBeLessThan(0.003);
+    }
+  } else expect(arrival.ankle.y).toBeCloseTo(before.ankle.y, 3);
+  actor.dispose();
+});
+
 it.each(cast)("ダンス中に%sの足が滑らず、腰と両手が独立して動く", async role => {
   const actor = await buildActor(role);
   const index = cast.indexOf(role);
