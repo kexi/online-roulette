@@ -17,6 +17,7 @@ export type NewsAction =
 
 export const stride = 0.82;
 export const cycleSeconds = 1.16;
+export const danceEntryDistance = 2.35;
 
 export const neutral = {
   stand: -1,

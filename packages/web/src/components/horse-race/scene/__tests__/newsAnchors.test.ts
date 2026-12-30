@@ -2218,6 +2218,39 @@ it.each([
   actor.dispose();
 });
 
+it("藤沢は登場を待つ間に横歩きせず、踏み替えでもパンプスと両膝が交差しない", async () => {
+  const actor = await buildActor("sub");
+  const sole = mesh(actor.group, "Outsole") as THREE.SkinnedMesh;
+  const joint = (name: string) => sole.skeleton.getBoneByName(name)!.getWorldPosition(new THREE.Vector3());
+  const { position } = sole.geometry.attributes;
+  const point = new THREE.Vector3();
+  for (const frame of [0, 6, 27, 38, 52, 60.75, 62, 68, 69.5, 70, 71]) {
+    const pose = sampleFrame(dance, frame).actors[1];
+    actor.update(1 / dance.fps, pose);
+    actor.group.updateMatrixWorld(true);
+    const left = joint("AnkleL");
+    const right = joint("AnkleR");
+    const label = String(frame);
+    const waiting = frame <= 38;
+    if (waiting) {
+      const length = left.distanceTo(joint("KneeL")) + joint("KneeL").distanceTo(joint("HipL"));
+      const p = pose.dance!.joints;
+      expect(left.x - right.x, label).toBeCloseTo(((p[26] - p[24]) * length) / 121, 5);
+    }
+    let innerL = Infinity,
+      innerR = -Infinity;
+    for (let i = 0; i < position.count; i++) {
+      sole.getVertexPosition(i, point).applyMatrix4(sole.matrixWorld);
+      const onLeft = position.getX(i) > 0;
+      if (onLeft) innerL = Math.min(innerL, point.x);
+      else innerR = Math.max(innerR, point.x);
+    }
+    expect(innerL - innerR, label).toBeGreaterThan(0.018);
+    expect(joint("KneeL").distanceTo(joint("KneeR")), label).toBeGreaterThan(0.135);
+  }
+  actor.dispose();
+});
+
 it.each(cast)("ダンス中に%sの足が滑らず、腰と両手が独立して動く", async role => {
   const actor = await buildActor(role);
   const index = cast.indexOf(role);

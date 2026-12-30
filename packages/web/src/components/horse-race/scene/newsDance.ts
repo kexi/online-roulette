@@ -1,5 +1,5 @@
 import { MathUtils, PerspectiveCamera, Vector3, Mesh, type Object3D } from "three";
-import { neutral, type NewsPose } from "./newsActions";
+import { danceEntryDistance, neutral, type NewsPose } from "./newsActions";
 import type { NewsStudio } from "./newsStudio";
 import { showPerformer } from "./newsInShot";
 import { studioAir } from "./newsWind";
@@ -77,7 +77,7 @@ export function sampleFrame(data: Choreography, frame: number) {
       face,
       hands,
       expression: detail.slice(20, 23),
-      entry: (1 - enter) * 2.35,
+      entry: (1 - enter) * danceEntryDistance,
       joints,
       sway,
       shoulders,
@@ -146,7 +146,7 @@ export function placeDancers(
     const entry = actors[i].dance!.entry + approach;
     actor.group.position.copy(danceOrigin(i, entry));
     if (approach) actors[i].dance!.entry = entry;
-    const visible = entry < 2.35 || (live && (i === 1 || onAirFrame >= 288));
+    const visible = entry < danceEntryDistance || (live && (i === 1 || onAirFrame >= 288));
     const active = showPerformer(actor, visible);
     if (!active) continue;
     actor.group.rotation.y = 0;

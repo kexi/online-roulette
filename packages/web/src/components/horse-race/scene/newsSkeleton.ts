@@ -12,7 +12,7 @@ import { SleeveFit } from "./newsSleeves";
 import { LapContact } from "./newsLap";
 import type { NewsHead, Person } from "./newsHead";
 import type { CastAssets } from "./newsWardrobe";
-import { neutral, stride, type DancePose, type NewsPose } from "./newsActions";
+import { danceEntryDistance, neutral, stride, type DancePose, type NewsPose } from "./newsActions";
 
 interface RestPose {
   arm: THREE.Vector3Tuple[];
@@ -310,8 +310,19 @@ class Side {
     const entering = dance.entry > 0;
     if (entering) {
       const phase = sidePhase(this.sign, dance.entry, lift);
-      leg.goal.x += phase.slide;
-      leg.goal.y += phase.lift;
+      // 袖で待機中の藤沢には既に踊りの足位置がある。横移動が始まる前に
+      // 半歩を足すと左のパンプスが右足を通り抜ける。
+      const progress = this.skirted ? smoothstep(danceEntryDistance - dance.entry, 0, 0.18) : 1;
+      let slide = phase.slide;
+      const inward = -this.sign * slide;
+      const closing = this.skirted && inward > 0;
+      if (closing) {
+        // 両足の幅を残し、内へ寄せる分だけを左右で分ける。
+        const room = Math.max(0, ((p[26] - p[24]) * unit - 0.132) * 0.5);
+        slide = -this.sign * room * Math.tanh(inward / Math.max(0.001, room));
+      }
+      leg.goal.x += progress * slide;
+      leg.goal.y += progress * phase.lift;
     }
   }
 
@@ -323,6 +334,15 @@ class Side {
     const p = dance.joints;
     const bend = p[20 + k] - (p[16 + k] + p[24 + k]) * 0.5;
     leg.pole.set(clamp(bend / 21, -1.18, 1.18) + 0.11 * side, 0, 1);
+    const sideStep = this.skirted && dance.entry > 0;
+    if (sideStep) {
+      // 足先を離すだけでは内側へ曲がる両膝が交差する。左右の膝が一緒に
+      // 傾く踊りを保つため、股関節と足首の間で狭まる分だけを左右に戻す。
+      const span = 0.5 * (p[18] - p[16] + p[26] - p[24]);
+      const pinch = Math.max(0, (span - p[22] + p[20]) / 21 - 0.21);
+      const stop = smoothstep(dance.entry, 0, 0.25);
+      leg.pole.x += side * pinch * 0.5 * stop;
+    }
     leg.solve(pelvis.position, pelvis.quaternion);
     leg.tip.rotateY(side * 0.088);
 
