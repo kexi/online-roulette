@@ -750,6 +750,7 @@ export class NewsSkeleton {
   private readonly forearms: (() => void)[] = [];
   private deskContact?: () => void;
   private atDesk = false;
+  private hasChair = false;
   private readonly studioBlouse?: THREE.Object3D;
   private readonly sides: Side[];
   private readonly cardOrigin?: THREE.Vector3;
@@ -866,7 +867,7 @@ export class NewsSkeleton {
   private readonly fit = () => {
     this.sleeves.apply();
     if (this.atDesk) this.deskContact?.();
-    this.lap.apply(this.torso);
+    this.lap.apply(this.torso, this.hasChair);
   };
 
   settleHem(detail: ClothDetail = "full") {
@@ -1106,6 +1107,7 @@ export class NewsSkeleton {
 
   private articulate(breath: number, pose: NewsPose, presenterCard?: THREE.Group) {
     this.atDesk = deskSupport(pose);
+    this.hasChair = !!pose.chair;
     if (pose.dance) return this.perform(pose.dance, pose);
     this.neck.quaternion.identity();
     this.pelvis.quaternion.identity();

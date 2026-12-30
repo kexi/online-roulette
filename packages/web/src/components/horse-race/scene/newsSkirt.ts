@@ -261,7 +261,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
   };
   // 歩行と着座を補間すると膝の手前を直線で横切る。腰の高さに関係なく、
   // 最後に前身頃を左右の膝頭とその間を結ぶ丸い面に沿わせる。
-  const support = (point: Vector3, weight: number) => {
+  const support = (point: Vector3, weight: number, shin: number) => {
     const [right, left] = legsAt;
     const start = right.base.x + right.knee.x;
     const end = left.base.x + left.knee.x;
@@ -270,7 +270,10 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const x = point.x - lerp(start, end, t);
     const y = point.y - lerp(right.knee.y, left.knee.y, t);
     const z = lerp(right.leg.start.z + right.knee.z, left.leg.start.z + left.knee.z, t) - hip.z;
-    const r2 = (x / 0.06) ** 2 + (y / 0.074) ** 2;
+    // 立ち座りで裾が脛を通る。膝頭を中心とした対称な丸みだけでは、
+    // 斜めの突風で折り返しが膝下の細くなるところに巻き込まれる。
+    const height = y < 0 ? shin : 0.074;
+    const r2 = (x / 0.06) ** 2 + (y / height) ** 2;
     const clear = r2 >= 1 || point.z > z + 0.052;
     if (clear) return;
     const dip = 0.012 * (1 - smoothstep(Math.abs(t - 0.5), 0, 0.29));
@@ -279,7 +282,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const push = 0.5 * (gap + Math.sqrt(gap * gap + 0.005 ** 2));
     point.z += weight * push * (1 - smoothstep(r2, 0.55, 1));
   };
-  return () => {
+  return (hasChair = false) => {
     for (const axis of legsAt) {
       const { leg, knee, calf } = axis;
       knee.copy(leg.hinge.position).applyQuaternion(leg.first.quaternion);
@@ -300,8 +303,9 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const height = -(right.knee.y + left.knee.y) * 0.5;
     const angle = Math.atan2(Math.max(0, swing), height);
     const seated = smoothstep(angle, 0.53, 1.36);
-    const supportSeat = seat?.(angle);
+    const supportSeat = seat?.(angle, hasChair);
     const bend = smoothstep(seated, 0, 0.1);
+    const shin = hasChair ? 0.074 + 0.037 * smoothstep(angle, 0.8, 1.015) : 0.074;
     const sin = Math.sin(angle),
       cos = Math.cos(angle);
     const pressure = seated ? mesh.geometry.getAttribute("handPressure")?.array : undefined;
@@ -401,7 +405,7 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
         p.z += push * cos;
       }
       const overKnees = bend * piece.overKnees;
-      if (overKnees) support(p, overKnees);
+      if (overKnees) support(p, overKnees, shin);
       if (pressure) p.y -= 0.00055 * pressure[i] * seated;
       p.add(hip);
       supportSeat?.(p);

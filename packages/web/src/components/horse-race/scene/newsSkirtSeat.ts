@@ -55,20 +55,43 @@ export function skirtSeat(skirt: SkinnedMesh, legs: Thigh[], hip: Vector3) {
     offset = new Vector3(),
     gradient = new Vector3();
   let load = 0;
+  let preview = false;
   const cloth = (p: Vector3) => {
     const z = p.z + offset.z;
     const y = p.y + offset.y;
-    const free = y > 0.514 || z > 0.273;
+    const free = y > 0.56 || z > 0.273;
     if (free) return;
-    const gap = cushion(p.x + offset.x, z) - y;
+    const x = p.x + offset.x;
+    // newsSeatView と同じ試着用の前端は 219mm。座面の五次曲線を横方向に、
+    // 角の丸みを高さ方向にたどる。真上に押すと腰を浮かせた後も裾が座面に残る。
+    const atEdge = preview && z > 0.088 && Math.abs(x) < 0.26 && load < 1;
+    if (atEdge) {
+      const side = Math.abs(x) / 0.26;
+      const side2 = side * side;
+      const above = Math.max(0, y - 0.435);
+      const limit = 0.2215 - 0.041 * side * side2 * side2 - 8.2 * above * above;
+      const depth = limit - z;
+      const touch = smoothstep(z, 0.088, 0.152) * (1 - smoothstep(y, 0.48, 0.56)) * (1 - load);
+      p.z += touch * 0.5 * (depth + Math.sqrt(depth * depth + 0.009 ** 2));
+    }
+    const detached = !load || y > 0.514;
+    if (detached) return;
+    // 背もたれ側は中央のように 7mm 沈まない。織り地の縁ぶんの余裕も残す。
+    const rebound = preview ? 0.0006 + 0.007 * (1 - smoothstep(z, -0.135, -0.042)) : 0;
+    const gap = cushion(x, z) + rebound - y;
     const release = (1 - smoothstep(z, 0.25, 0.273)) * (1 - smoothstep(y, 0.49, 0.514));
     p.y += load * release * 0.5 * (gap + Math.sqrt(gap * gap + 0.014 ** 2));
   };
-  return (angle: number) => {
+  return (angle: number, hasChair = false) => {
+    preview = hasChair;
     const delta = relative.subVectors(pelvis.position, hip);
     const weight = smoothstep(angle, 1.005, 1.16) * (1 - smoothstep(delta.y, 0.048, 0.078));
     const inactive = !weight && !load;
-    if (inactive) return;
+    if (inactive) {
+      if (!preview) return;
+      offset.copy(delta);
+      return cloth;
+    }
     const still = weight === load && offset.equals(delta) && thighs.every(t => t.saved.equals(t.first.quaternion));
     if (still) return cloth;
     offset.copy(delta);
@@ -113,6 +136,6 @@ export function skirtSeat(skirt: SkinnedMesh, legs: Thigh[], hip: Vector3) {
       sample.written = position.getY(i);
     }
     position.needsUpdate = normal.needsUpdate = true;
-    return load ? cloth : undefined;
+    return load || preview ? cloth : undefined;
   };
 }

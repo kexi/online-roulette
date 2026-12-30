@@ -1387,6 +1387,41 @@ it("女性が膝に手を置いて座るときも、スカートの左右端は�
   }
 });
 
+it("斜め前から風を受けて座る途中でも、膝下がスカートの裾の折り返しを抜けない", () => {
+  const actor = cast.actors[1];
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const layer = actor.group.getObjectByName("BaseLayer") as SkinnedMesh;
+  const { uv1 } = layer.geometry.attributes;
+  const wind = { speed: 12, direction: 135, gusts: true };
+  for (let i = 35; i <= 44; ++i) actor.update(1 / 30, sampleAction("sit", i / 30), wind);
+  actor.group.updateMatrixWorld(true);
+  expect(piercesCloth(layer, clothSurface(skirt), i => Math.abs(uv1.getX(i)) === 2)).toBe(false);
+});
+
+it("正面の突風で立ち上がるとき、試着用の椅子がある場合にだけ前縁が裾を止める", () => {
+  const actor = cast.actors[1];
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const wind = { speed: 12, direction: 90, gusts: true };
+  const point = new Vector3();
+  const back = (pose: NewsPose) => {
+    for (let i = 0; i < 5; ++i) actor.update(1 / 30, pose, wind);
+    actor.group.updateMatrixWorld(true);
+    const local = new Matrix4().copy(actor.group.matrixWorld).invert().multiply(skirt.matrixWorld);
+    let z = Infinity;
+    for (let i = 0; i < skirt.geometry.attributes.position.count; ++i) {
+      skirt.getVertexPosition(i, point).applyMatrix4(local);
+      const atEdge = Math.abs(point.x) < 0.12 && point.y >= 0.4 && point.y <= 0.448;
+      if (atEdge) z = Math.min(z, point.z);
+    }
+    return z;
+  };
+  const pose = sampleAction("sit", 4.7);
+  const contact = back(pose);
+  expect(contact).toBeGreaterThan(0.219);
+  expect(contact).toBeLessThan(0.23);
+  expect(back({ ...pose, chair: false })).toBeLessThan(0.21);
+});
+
 it("着座時は布と臀部が座面の丸みに沿い、立ち直ると脚の形と法線が元へ戻る", () => {
   const actor = cast.actors[1];
   const layer = actor.group.getObjectByName("BaseLayer") as SkinnedMesh;

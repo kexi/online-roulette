@@ -49,6 +49,8 @@ export interface DancePose {
 }
 export type NewsPose = typeof neutral & {
   dance?: DancePose;
+  // 立ち座りテストの椅子は演者のローカル原点に固定。本番では離席と同時に椅子が動く。
+  chair?: boolean;
   roll?: number;
   holdCard?: boolean;
   walkOn?: { strideWeight: number; ready: number; first?: NewsPose };
@@ -84,6 +86,7 @@ export function sampleAction(action: NewsAction, time: number, crew = false): Ne
       break;
     }
     case "sit": {
+      pose.chair = true;
       const seconds = time % 5.8;
       const sit = envelope(seconds, 0.48, 2.12, 3.62, 5.36);
       const bend = envelope(seconds, 0.26, 1.21, 1.52, 2.48) + envelope(seconds, 3.24, 4.05, 4.3, 5.56);

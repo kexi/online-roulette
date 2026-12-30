@@ -104,7 +104,7 @@ class Thigh {
 
 export class LapContact {
   private readonly legs: Thigh[];
-  private readonly panels: (() => void)[] = [];
+  private readonly panels: ((hasChair: boolean) => void)[] = [];
 
   constructor(body: Group, role: Person, legs: Leg[]) {
     const crew = role === "AD";
@@ -206,10 +206,10 @@ export class LapContact {
   private readonly rotation = new Quaternion();
   private readonly undo = new Quaternion();
 
-  apply(torso: Bone) {
+  apply(torso: Bone, hasChair = false) {
     this.rotation.copy(torso.quaternion);
     this.undo.copy(torso.quaternion).invert();
     for (const leg of this.legs) leg.pose();
-    for (const apply of this.panels) apply();
+    for (const apply of this.panels) apply(hasChair);
   }
 }
