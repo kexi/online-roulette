@@ -2251,6 +2251,28 @@ it("藤沢は登場を待つ間に横歩きせず、踏み替えでもパンプ�
   actor.dispose();
 });
 
+it("藤沢の入場最後のジャンプは両足とも映像の高さを保ち、パンプスの幅を確保する", async () => {
+  const actor = await buildActor("sub");
+  const joint = (name: string) => actor.group.getObjectByName(name)!.getWorldPosition(new THREE.Vector3());
+  actor.update(0, sampleFrame(dance, 174).actors[1]);
+  const floor = joint("AnkleL").y;
+  const unit = (joint("HipL").distanceTo(joint("KneeL")) + joint("KneeL").distanceTo(joint("AnkleL"))) / 121;
+  for (const frame of [74, 75, 76, 77, 77.75, 78, 78.5, 79, 80, 81]) {
+    const pose = sampleFrame(dance, frame).actors[1];
+    actor.update(1 / dance.fps, pose);
+    const p = pose.dance!.joints;
+    const left = joint("AnkleL");
+    const right = joint("AnkleR");
+    const label = String(frame);
+    expect(right.y - floor, label).toBeCloseTo((275 - p[25]) * unit, 5);
+    expect(left.y - floor, label).toBeCloseTo((275 - p[27]) * unit, 5);
+    const width = (p[26] - p[24]) * unit;
+    expect(left.x - right.x, label).toBeGreaterThan(0.085);
+    expect(left.x - right.x, label).toBeLessThan(Math.max(width, 0.09) + 0.005);
+  }
+  actor.dispose();
+});
+
 it.each(cast)("ダンス中に%sの足が滑らず、腰と両手が独立して動く", async role => {
   const actor = await buildActor(role);
   const index = cast.indexOf(role);

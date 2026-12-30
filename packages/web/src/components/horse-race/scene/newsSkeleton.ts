@@ -146,7 +146,7 @@ const lateral = new THREE.Vector3(1, 0, 0);
 const up = new THREE.Vector3(0, 1, 0);
 const down = new THREE.Vector3(0, -1, 0);
 
-function sidePhase(sign: number, entry: number, trackedLift: number) {
+function sidePhase(sign: number, entry: number, tracked: boolean) {
   const span = 0.63;
   const offset = sign > 0 ? 0.5 : 0;
   const t = entry / span + offset;
@@ -155,12 +155,12 @@ function sidePhase(sign: number, entry: number, trackedLift: number) {
   // 左足だけ、入場の終端が振り上げの頂点に当たる。収録した足首の
   // 高さは保ち、最後の半歩で入場用に加えた高さだけを滑らかに抜く。
   const landing = sign > 0 ? smoothstep(entry, 0, span * 0.25) : 1;
-  // 藤沢は最後の一歩の途中ですでに足を浮かせている。
-  // 映像と同じ足を二度持ち上げず、横の歩幅もその分だけ短くする。
-  const tracked = sign > 0 ? smoothstep(trackedLift, 0.005, 0.024) * (1 - smoothstep(entry, 0, span)) : 0;
+  // 藤沢は画面に入った時点から両足首が映る。横移動用の最後の一歩を
+  // そのまま重ねると、ジャンプする前に開脚し、右足だけ二度持ち上がる。
+  const weight = tracked ? smoothstep(entry, span / 3, span) : 1;
   return {
-    slide: (plant - entry) * (1 - 0.35 * tracked),
-    lift: 0.073 * Math.sin(Math.PI * swing) ** 2 * landing * (1 - tracked),
+    slide: (plant - entry) * weight,
+    lift: 0.073 * Math.sin(Math.PI * swing) ** 2 * landing * weight,
   };
 }
 // 左右で台本を押さえるときの指の曲がり方が異なる。
@@ -309,19 +309,26 @@ class Side {
     // 画面端から入る間だけ足を交互に運ぶ。各歩の接地中は体の移動を相殺する。
     const entering = dance.entry > 0;
     if (entering) {
-      const phase = sidePhase(this.sign, dance.entry, lift);
+      const phase = sidePhase(this.sign, dance.entry, this.skirted);
       // 袖で待機中の藤沢には既に踊りの足位置がある。横移動が始まる前に
       // 半歩を足すと左のパンプスが右足を通り抜ける。
       const progress = this.skirted ? smoothstep(danceEntryDistance - dance.entry, 0, 0.18) : 1;
+      const width = (p[26] - p[24]) * unit;
       let slide = phase.slide;
       const inward = -this.sign * slide;
       const closing = this.skirted && inward > 0;
       if (closing) {
         // 両足の幅を残し、内へ寄せる分だけを左右で分ける。
-        const room = Math.max(0, ((p[26] - p[24]) * unit - 0.132) * 0.5);
+        const room = Math.max(0, (width - 0.132) * 0.5);
         slide = -this.sign * room * Math.tanh(inward / Math.max(0.001, room));
       }
-      leg.goal.x += progress * slide;
+      // 踏み替えで靴先が一瞬隠れると、補間後の足首間隔は靴幅より狭くなる。
+      // 片足ずつ止めず、両足の中点を保ちながら不足分を滑らかに分ける。
+      const gap = width - 0.09;
+      const overlap = Math.max(0, 0.008 - Math.abs(gap));
+      const extra = Math.max(0, -gap) + (overlap * overlap) / (4 * 0.008);
+      const clearance = this.skirted ? 0.5 * extra * smoothstep(dance.entry, 0, 0.04) : 0;
+      leg.goal.x += progress * slide + this.sign * clearance;
       leg.goal.y += progress * phase.lift;
     }
   }
