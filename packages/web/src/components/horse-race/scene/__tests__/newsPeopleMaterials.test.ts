@@ -33,7 +33,7 @@ it("uses a separate cutting pattern for the dress collar and silk knot, without 
   for (const [role, name] of [
     ["AnchorM", "ShirtSleeve"],
     ["AnchorF", "Blouse"],
-    ["AD", "StaffSleeve"],
+    ["AnchorF", "BlouseSleeve"],
   ] as const) {
     const { vertexShader, fragmentShader } = compile(role, name);
     expect(vertexShader, name).not.toContain("_cloth");
@@ -62,7 +62,10 @@ it("matches the sheen across the black tee's sleeves without borrowing the skirt
   const arm = compile("AD", "StaffSleeve");
   expect(torso.vertexShader).toContain("vCut = _cloth");
   expect(torso.fragmentShader).toContain("atan(vCut.x,");
-  expect(arm.fragmentShader).not.toContain("vCut");
+  expect(arm.vertexShader).toContain("vCut = _cloth");
+  expect(arm.fragmentShader).toContain("1000. * abs(vCut.w)");
+  expect(arm.fragmentShader).toContain("hemDepth = gl_FrontFacing");
+  expect(torso.fragmentShader).not.toContain("hemDepth");
   expect(arm.fragmentShader).toContain("float stitches =");
   expect(torso.fragmentShader).not.toContain("float stitches =");
   const skirt = compile("AnchorF", "Skirt");

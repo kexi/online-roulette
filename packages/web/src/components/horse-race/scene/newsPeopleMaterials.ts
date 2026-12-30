@@ -871,10 +871,11 @@ const ribBinding = /* glsl */ `
     }
 `;
 
-// 半袖の二本針縫い。縫い目が画素より細くなったら糸の陰だけを残す。
+// 半袖の二本針縫い。UV は折り返しで表と裏が同じ位置に重なるため、
+// 実際の裁断線からの距離を使う。画素より細くなったら糸の陰だけを残す。
 const knitHem = /* glsl */ `
-    float edgeMm = 313. * (1.-vUv.y);
-    float alongHem = vUv.x * 112.;
+    float edgeMm = 1000. * abs(vCut.w);
+    float alongHem = vCut.x * (112. / .29);
     float fineThread = 1.-smoothstep(.21,.62,fwidth(alongHem));
     float thread = cos(6.2831853*alongHem)*fineThread;
     float spanMm = max(.01,.48*fwidth(edgeMm));
@@ -885,6 +886,13 @@ const knitHem = /* glsl */ `
     float hem = 1.-smoothstep(14.,17.,edgeMm);
     diffuseColor.rgb *= 1.+.05*hem-.19*edge-(.22-.16*thread)*stitches;
     detail.a += .017*hem-.14*edge-(.12-.065*thread)*stitches;
+`;
+
+// 折り返しの裏は腕が照明を遮る。色だけを暗くすると毛羽の反射が
+// 浮くので、袖口から奥へ入るほど入射光を減らす。
+const knitShadow = /* glsl */ `
+  float hemDepth = gl_FrontFacing ? -vCut.w : abs(vCut.w);
+  outgoingLight *= .2 + .8 / (1. + 245. * max(0., hemDepth + .002));
 `;
 
 const fabricLight = (shirt: boolean, silk: boolean, polo: boolean, shortSleeve: boolean) => /* glsl */ `
@@ -968,7 +976,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
     specularIntensity: silk ? 0.67 : cotton ? 0.32 : 0.22,
     side: THREE.DoubleSide,
   });
-  if (shortSleeve) material.defines = { ...material.defines, USE_UV: "" };
+  const hasCut = suit || shirt || silk || polo || shortSleeve;
   // 暗いニットの面を一律に明るくすると袖下の陰影が消える。毛羽の反射は斜面に残す。
   if (crew || skirt) {
     material.sheen = crew ? 0.48 : 0.37;
@@ -992,9 +1000,9 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
     declarations: suit
       ? "varying vec4 vCut; uniform sampler2D uWool,uNap,uWeave,uJacquard;" +
         (skirt ? "varying float vHandPressure;" : fittedJacket ? "varying float vSleeveFold;" : "")
-      : "uniform vec3 uPattern;" + (shirt || silk || polo ? "varying vec4 vCut;" : ""),
+      : "uniform vec3 uPattern;" + (hasCut ? "varying vec4 vCut;" : ""),
     // 主照明の影に加えて、掌と生地の間にはスタジオからの間接光が入らない。
-    lighting: skirt ? "outgoingLight *= 1.-vec3(.235,.28,.31)*vHandPressure;" : undefined,
+    lighting: skirt ? "outgoingLight *= 1.-vec3(.235,.28,.31)*vHandPressure;" : shortSleeve ? knitShadow : undefined,
     color: suit ? suiting(merino) : fabricLight(shirt, silk, polo, shortSleeve),
     roughness: suit
       ? `roughnessFactor=vCut.z<-.5 ? ${merino ? "localRoughness" : ".33"} : clamp(.78+1.28*(localRoughness-.86)+.12*(detail.g-.5),.41,.99);`
@@ -1003,7 +1011,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
         : "roughnessFactor = clamp(roughnessFactor + .24*(detail.g-.5),.3,.98);",
     bump: 0.0002,
   });
-  if (suit || shirt || silk || polo) {
+  if (hasCut) {
     const applyDetail = material.onBeforeCompile;
     material.onBeforeCompile = (shader, renderer) => {
       applyDetail.call(material, shader, renderer);
