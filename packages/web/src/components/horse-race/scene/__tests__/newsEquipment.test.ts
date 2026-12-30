@@ -344,6 +344,39 @@ it("前傾時は名札が垂れ、ストラップと襟のケーブル留めは�
   expect(Math.max(...suspended.map((v, i) => v.distanceTo(paused[i])))).toBeLessThan(0.00001);
 });
 
+it("一時停止したまま前傾から立位や着座へ移ると、名札だけが前に張り出さずカンペとも離れる", () => {
+  const pass = part("Pass", "PassSleeve");
+  const cord = part("Pass", "Lanyard");
+  const book = actor.group.getObjectByName("AD_Card")!;
+  const cover = book.getObjectByName("CueCover") as THREE.Mesh;
+  actor.update(0.12, sampleAction("sit", 1.5, true));
+  for (const time of [0, 1.5, 2.8]) {
+    actor.update(0, { ...sampleAction("sit", time, true), holdCard: true });
+    actor.group.updateMatrixWorld(true);
+    const up = new THREE.Vector3(0, 1, 0).transformDirection(pass.matrixWorld);
+    expect(up.y, String(time)).toBeGreaterThan(0.999);
+    expect(book.visible).toBe(true);
+    const local = book.matrixWorld.clone().invert();
+    const depth = (p: THREE.Vector3) => p.applyMatrix4(local).z;
+    const back = Math.min(...points(cover).map(depth));
+    const front = Math.max(...points(pass).map(depth), ...points(cord).map(depth));
+    expect(back - front, String(time)).toBeGreaterThan(0.04);
+  }
+});
+
+it("揺れる名札をその場で一時停止すると慣性による傾きが保たれる", () => {
+  const pass = part("Pass", "PassCard");
+  actor.update(0.12, sampleAction("sit", 1.7, true));
+  const pose = sampleAction("sit", 1.94, true);
+  actor.update(1 / 30, pose);
+  actor.group.updateMatrixWorld(true);
+  const moving = pass.matrixWorld.clone();
+  expect(new THREE.Vector3(0, 1, 0).transformDirection(moving).y).toBeLessThan(0.999);
+  actor.update(0, pose);
+  actor.group.updateMatrixWorld(true);
+  expect(pass.matrixWorld.elements).toEqual(moving.elements);
+});
+
 it("耳に硬い筐体が触れず、風防は頬と唇から離れて口角の脇にある", () => {
   setPose(neutral);
   const skin = points(part("body", "Face"));

@@ -525,9 +525,9 @@ function suspended(arm: number, low: number, high: number) {
   let angle = 0,
     spin = 0,
     initialized = false;
-  return (dt: number, pivot: THREE.Vector3, frame: THREE.Matrix4, outward: THREE.Vector3) => {
-    const snap = !initialized || dt > 0.1 || pivot.distanceToSquared(previous) > 0.05;
-    const paused = dt <= 0 && initialized;
+  return (dt: number, pivot: THREE.Vector3, frame: THREE.Matrix4, outward: THREE.Vector3, seek = false) => {
+    const snap = seek || !initialized || dt > 0.1 || pivot.distanceToSquared(previous) > 0.05;
+    const paused = dt <= 0 && initialized && !seek;
     if (paused) return angle;
     const step = Math.max(1 / 120, dt);
     if (snap) {
@@ -589,12 +589,17 @@ function bindPass(body: THREE.Group, shirt: THREE.SkinnedMesh) {
     origin = new THREE.Vector3(),
     target = new THREE.Vector3();
   const angle = suspended(0.173, 0, 0.48);
+  const frame = new THREE.Matrix4();
   const normals = clothNormals(strap.geometry);
   const free = Array.from({ length: position.count }, (_, i) => i).filter(i => position.getY(i) < hinge.y + 0.01);
   return (dt: number) => {
     socket.updateWorldMatrix(true, false);
     origin.copy(hinge).applyMatrix4(socket.matrixWorld);
-    const tilt = angle(dt, origin, socket.matrixWorld, out);
+    // 停止中に別の姿勢へシークした場合は、前傾中の振れを直立した胸に持ち越さない。
+    // カメラを回しただけなら、揺れていた名札も同じ位置に留める。
+    const seek = dt <= 0 && !frame.equals(socket.matrixWorld);
+    frame.copy(socket.matrixWorld);
+    const tilt = angle(dt, origin, frame, out, seek);
     strap.userData.tilt = tilt;
     rotate.setFromAxisAngle(axis, -tilt);
     for (const item of hard) {
