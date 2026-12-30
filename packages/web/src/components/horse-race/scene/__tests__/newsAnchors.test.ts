@@ -1191,12 +1191,19 @@ it("601コマの観測と推定を区別し、寄り引きと固定カメラを�
   for (const [i, counts] of [
     [601, 567, 503],
     [506, 490, 361],
-    [159, 149, 105],
+    [159, 149, 108],
   ].entries()) {
     const rows = dance.details.map(frame => frame[i]);
     expect(rows.every(row => row.length === 24 && row.every(Number.isFinite))).toBe(true);
     expect(counts).toEqual([1, 2, 4].map(bit => rows.filter(r => (r[0] & bit) !== 0).length));
   }
+  // 右腕と重なる点と脚の破線は実測に数えず、手の推定は映像と整合する場合だけ残す。
+  for (const frame of [513, 524, 553, 554, 556, 598, 599, 600]) {
+    const [markers] = dance.tracks[frame][3];
+    expect(markers & (1 << 7), String(frame)).toBe(0);
+  }
+  expect(dance.details[514][2][0] & 4).toBe(0);
+  for (const frame of [523, 553, 554, 555]) expect(dance.details[frame][2][0] & 4, String(frame)).toBe(4);
   const observed = [0, 0, 0];
   const camera = new THREE.PerspectiveCamera(30, 8 / 9, 0.05, 60);
   const fovs = dance.tracks.map(([optics, ...people]) => {
