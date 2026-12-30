@@ -522,6 +522,24 @@ it("ADの立ち姿で空いた右小指と前腕がズボンやシャツの脇�
   }
 });
 
+it("ADが歩くときに左右の前腕と指先が腰の服やベルトを突き抜けない", async () => {
+  const walking = await sampleActors();
+  try {
+    const actor = walking.actors[2];
+    for (const time of [0.03, 0.34, 0.4, 0.61, 0.88]) {
+      const skin = skinAt(actor, { ...sampleAction("walk", time, true), holdCard: false });
+      const { uv1 } = skin.geometry.attributes;
+      const lowerArm = (i: number) => uv1.getX(i) !== 0 || uv1.getY(i) > 0.52;
+      for (const name of ["StaffPants", "StaffShirt", "Belt"]) {
+        const garment = actor.group.getObjectByName(name) as SkinnedMesh;
+        expect(piercesCloth(skin, clothSurface(garment), lowerArm), name + " " + time).toBe(false);
+      }
+    }
+  } finally {
+    walking.dispose();
+  }
+});
+
 it("ADが何も持たずに座り、再び立つまで指先が太腿を突き抜けない", () => {
   const actor = cast.actors[2];
   const pants = actor.group.getObjectByName("StaffPants") as SkinnedMesh;

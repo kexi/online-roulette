@@ -509,18 +509,23 @@ class Side {
       gripFingers = this.cardGrip.hold(card, arm.goal, this.grip);
     } else if (standing) {
       // 立位では腕を体側へ下ろし、歩行時は反対脚に合わせて振る。
+      const amplitude = 0.125;
       const swing = pose.walking
-        ? -side * Math.cos(2 * Math.PI * (pose.cycles - 0.028)) * 0.125 * (pose.walkOn?.strideWeight ?? 1)
+        ? -side * Math.cos(2 * Math.PI * (pose.cycles - 0.028)) * amplitude * (pose.walkOn?.strideWeight ?? 1)
         : 0;
       const amount = smoothstep(pose.stand, 0, 0.83);
+      // AD の骨盤中心は胸骨より右へ 4 cm ずれている。手首だけで避けると
+      // 肘が袖山を引くため、腕を振る間は鎖骨から少し持ち上げる。
+      const atSide = crew && !left && !pose.walkOn;
+      const freeStride = atSide && pose.walking;
+      if (freeStride) arm.first.position.y += 0.004;
       this.target.copy(arm.first.position).applyQuaternion(rotation).add(chest);
       // 振り子の中央で指先がスカートの脇をかすめる。前後に振った
       // 手まで常に外へ開くと、肘ごと張った歩き方になる。
       const walking = pose.walkOn?.strideWeight ?? (pose.walking ? 1 : 0);
       const clearance = 0.069 + 0.012 * walking * (1 - smoothstep(Math.abs(swing), 0.04, 0.11));
-      // 立位のADは骨盤より右肩が内側にある。歩行や台紙を持った姿勢では腕を広げない。
-      const atSide = crew && !left && !pose.walkOn && !pose.walking;
-      const offset = this.skirted ? clearance : atSide ? 0.1 : 0.061;
+      const passing = freeStride ? 1 - (swing / amplitude) ** 2 : 0;
+      const offset = this.skirted ? clearance : atSide ? 0.1 + 0.016 * passing : 0.061;
       this.target.x += side * offset;
       if (crew) {
         // 台紙を離した腕は軽く曲げ、前に振り出す側だけ肘をたたむ。
