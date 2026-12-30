@@ -930,6 +930,18 @@ const ribBinding = /* glsl */ `
     }
 `;
 
+// 動く袖と身頃で編み目の大きさを揃える。斜めから見たときは潰れた方向の糸だけを平均化する。
+const jerseyKnit = (sleeve: boolean) => /* glsl */ `
+    vec2 courses = ${sleeve ? "vec2(vCut.x*(360./.29),vCut.y*920.)" : "vec2(atan(p.x,p.z)*(1080./6.2831853),p.y*920.)"};
+    vec2 rate = fwidth(courses);
+    vec2 visible = 1. - smoothstep(vec2(.24),vec2(.49),rate);
+    vec2 phase = 6.2831853 * courses;
+    float yarn = sin(phase.x + .55*visible.y*sin(phase.y));
+    float knitLight = .65*visible.x*yarn + .35*visible.y*cos(phase.y+1.8*yarn*visible.x);
+    diffuseColor.rgb *= 1.+.187*knitLight+.153*(jersey.g-.5);
+    detail.a += .0765*knitLight;
+`;
+
 // 半袖の二本針縫い。UV は折り返しで表と裏が同じ位置に重なるため、
 // 実際の裁断線からの距離を使う。画素より細くなったら糸の陰だけを残す。
 const knitHem = /* glsl */ `
@@ -938,6 +950,23 @@ const knitHem = /* glsl */ `
     float fineThread = 1.-smoothstep(.21,.62,fwidth(alongHem));
     float thread = cos(6.2831853*alongHem)*fineThread;
     float spanMm = max(.01,.48*fwidth(edgeMm));
+    // 袖ぐりの縫い代が受ける光。暗線だけを描くと溝に見える。
+    float armhole = vCut.y * 1000.;
+    float repeatAngle = alongHem * 6.2831853;
+    float feed = .42*sin(repeatAngle*(10./112.))+.58*sin(repeatAngle*(6./112.)+.75);
+    float seamEdge = 1.-smoothstep(.25,1.35+spanMm,armhole);
+    float bead = (armhole-2.5)/2.2;
+    float seamRoll = exp(-bead*bead);
+    float rowWidth = length(vec2(.43,spanMm));
+    float stitchRow = (armhole-4.)/rowWidth;
+    float needle = .43/rowWidth*exp(-stitchRow*stitchRow);
+    float puckering = (1.-smoothstep(1.,12.,armhole))*feed;
+    diffuseColor.rgb *= 1.+.14*seamRoll-.18*seamEdge+.067*puckering+(.13*thread-.18)*needle;
+    detail.a += .11*seamRoll-.074*seamEdge+.063*puckering+(.064*thread-.102)*needle;
+    float turnUp = (edgeMm-1.)/length(vec2(1.,spanMm));
+    float binding = exp(-turnUp*turnUp);
+    diffuseColor.rgb *= 1.+.25*binding;
+    detail.a += .14*binding;
     float seamDistance = abs(abs(edgeMm-13.)-1.75);
     float seamWidth = length(vec2(spanMm,.52));
     float stitches = .52/seamWidth * exp(-pow(seamDistance/seamWidth,2.));
@@ -947,10 +976,20 @@ const knitHem = /* glsl */ `
     detail.a += .017*hem-.14*edge-(.12-.065*thread)*stitches;
 `;
 
+const clothCurvature = /* glsl */ `
+  vec3 clothDx = dFdx(-vViewPosition);
+  vec3 clothDy = dFdy(-vViewPosition);
+  float curvature = (dot(clothDx,dFdx(vNormal))+dot(clothDy,dFdy(vNormal))) /
+                    max(dot(clothDx,clothDx)+dot(clothDy,clothDy),1e-10);
+`;
+
 // 折り返しの裏は腕が照明を遮る。色だけを暗くすると毛羽の反射が
 // 浮くので、袖口から奥へ入るほど入射光を減らす。
 const knitShadow = /* glsl */ `
   float hemDepth = gl_FrontFacing ? -vCut.w : abs(vCut.w);
+  ${clothCurvature}
+  float edgeLight = smoothstep(.012,.032,vCut.w)*smoothstep(.002,.028,vCut.y);
+  outgoingLight *= 1.+.42*edgeLight*(.12*smoothstep(12.,34.,curvature)-.26*smoothstep(3.,33.,-curvature));
   outgoingLight *= .2 + .8 / (1. + 245. * max(0., hemDepth + .002));
 `;
 
@@ -958,10 +997,7 @@ const knitShadow = /* glsl */ `
 // 実際に動いた身頃の曲率で、凹みに入りにくい光と山に当たる光を近似する。
 const skirtShadow = /* glsl */ `
   outgoingLight *= 1.-vec3(.235,.28,.31)*vHandPressure;
-  vec3 clothDx = dFdx(-vViewPosition);
-  vec3 clothDy = dFdy(-vViewPosition);
-  float curvature = (dot(clothDx,dFdx(vNormal))+dot(clothDy,dFdy(vNormal))) /
-                    max(dot(clothDx,clothDx)+dot(clothDy,clothDy),1e-10);
+  ${clothCurvature}
   float bend = smoothstep(.024,.078,length(vRestView+vViewPosition))*smoothstep(.2,.41,vCut.y);
   float clothFacing = abs(dot(normalize(vNormal),normalize(vViewPosition)));
   float relief = .118*smoothstep(5.,22.,curvature)-.395*smoothstep(.65,20.,-curvature);
@@ -978,10 +1014,11 @@ const fabricLight = (shirt: boolean, silk: boolean, polo: boolean, shortSleeve: 
     // 袖が動いても杢糸の色の濃淡は縫製前の位置に残す。
     float roll = exp(-abs(y-.48)*11.) * cos(y*92.+sin(p.x*27.)*4.);
     vec4 jersey = texture(uDetail, vDetailPos*vec3(.83,.27,.71));
-    float marl = .58*(jersey.g-.5)+.22*(jersey.b-.5);
-    diffuseColor.rgb *= 1.39*(1.+marl);
+    float marl = .48*(jersey.g-.5)+.18*(jersey.b-.5);
+    diffuseColor.rgb *= 1.44*(1.+marl);
     diffuseColor.rgb += vec3(.006,.0065,.0066)*(1.+.26*roll);
     detail.a += .33*(jersey.g-.5);
+    ${polo || shortSleeve ? jerseyKnit(shortSleeve) : ""}
     ${polo ? ribBinding : ""}
     ${shortSleeve ? knitHem : ""}
   } else if (uPattern.x < 2.5) {
@@ -1054,7 +1091,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
   if (crew || skirt) {
     material.sheen = crew ? 0.48 : 0.37;
     material.sheenRoughness = crew ? 0.62 : 0.59;
-    material.sheenColor.copy(color).lerp(new THREE.Color("#cfdbed"), crew ? 0.18 : 0.12);
+    material.sheenColor.copy(color).lerp(new THREE.Color("#cfdbed"), crew ? 0.186 : 0.12);
   }
   if (crew) {
     material.roughness = 0.78;

@@ -67,6 +67,10 @@ it("matches the sheen across the black tee's sleeves without borrowing the skirt
   expect(arm.fragmentShader).toContain("hemDepth = gl_FrontFacing");
   expect(torso.fragmentShader).not.toContain("hemDepth");
   expect(arm.fragmentShader).toContain("float stitches =");
+  expect(arm.fragmentShader).toContain("float seamRoll =");
+  expect(torso.fragmentShader).not.toContain("float seamRoll =");
+  expect(arm.fragmentShader).toContain("fwidth(courses)");
+  expect(torso.fragmentShader).toContain("fwidth(courses)");
   expect(torso.fragmentShader).not.toContain("float stitches =");
   const skirt = compile("AnchorF", "Skirt");
   const body = torso.material as THREE.MeshPhysicalMaterial;
@@ -75,6 +79,7 @@ it("matches the sheen across the black tee's sleeves without borrowing the skirt
   expect(sleeve.sheen).toBe(body.sheen);
   expect(sleeve.sheenRoughness).toBe(body.sheenRoughness);
   expect(sleeve.roughness).toBe(body.roughness);
+  expect(skirt.fragmentShader).not.toContain("fwidth(courses)");
   expect(skirt.uniforms.uJacquard.value).toBe(suiting.jacquard);
   expect(skirt.vertexShader).toContain("vHandPressure = handPressure");
   expect(skirt.fragmentShader).toContain("vHandPressure");
