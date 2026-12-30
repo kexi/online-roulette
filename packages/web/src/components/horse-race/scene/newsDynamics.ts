@@ -374,18 +374,28 @@ class Lattice {
       );
       return;
     }
+    // 格子の変位は毎回更新される。頂点ごとに粒子番号を引き直すと
+    // 3人分の布で同じ間接参照が繰り返されるため、変位への参照だけを束ねる。
+    const offsets = Array.from(indices, index => particles[index].offset);
     this.deform.push(() => {
       for (let i = 0, index = 0; i < rest.count; i += step, index += stride) {
         const p = i * 3;
         let x = source[p],
           y = source[p + 1],
           z = source[p + 2];
-        for (let k = index; k < index + stride; k++) {
-          const d = particles[indices[k]].offset,
-            w = weights[k];
-          x += d.x * w;
-          y += d.y * w;
-          z += d.z * w;
+        // 1枚の格子につき4点。袖がつながった身頃では2枚目も同じ加算順で重ねる。
+        for (let k = index; k < index + stride; k += 4) {
+          const a = offsets[k],
+            b = offsets[k + 1],
+            c = offsets[k + 2],
+            d = offsets[k + 3];
+          const s = weights[k],
+            t = weights[k + 1],
+            u = weights[k + 2],
+            v = weights[k + 3];
+          x = x + a.x * s + b.x * t + c.x * u + d.x * v;
+          y = y + a.y * s + b.y * t + c.y * u + d.y * v;
+          z = z + a.z * s + b.z * t + c.z * u + d.z * v;
         }
         // 襟と耳当てで圧縮されたときも、最後に個人の肌の境界を優先する。
         const looseHair = obstacle && coords && coords[i * 2 + 1] > 0;
