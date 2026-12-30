@@ -50,14 +50,19 @@ const faceViews = /* glsl */ `
   }
 `;
 
-// 保持する光源の数・距離減衰・影は標準材質と同一。表皮のすぐ下で
+// 光源の数と距離減衰は標準材質と同一。表皮のすぐ下で
 // 広がる赤い光、毛髪の繊維方向の二次反射だけを各光源に加える。
-const directLight = (material: THREE.MeshPhysicalMaterial, contribution: string) => {
+const directLight = (material: THREE.MeshPhysicalMaterial, contribution: string, shadow = "") => {
   const applyDetail = material.onBeforeCompile;
   const key = material.customProgramCacheKey();
-  material.customProgramCacheKey = () => key + contribution;
+  material.customProgramCacheKey = () => key + contribution + shadow;
   material.onBeforeCompile = (shader, renderer) => {
     applyDetail.call(material, shader, renderer);
+    if (shadow) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <shadowmap_pars_fragment>", "#include <shadowmap_pars_fragment>\n" + shadow)
+        .replace("#include <lights_fragment_begin>", "#include <lights_fragment_begin>\n#undef getShadow");
+    }
     shader.fragmentShader = shader.fragmentShader.replace(
       "#include <lights_physical_pars_fragment>",
       /* glsl */ `#include <lights_physical_pars_fragment>
@@ -73,6 +78,28 @@ const directLight = (material: THREE.MeshPhysicalMaterial, contribution: string)
   };
   return material;
 };
+
+// 肌の寄りでは画素ごとに影の標本を回すと、指や顎の半影に網目が浮く。
+// 光源側の円盤を 3×3 に区切り、各領域の重心で比較して面積比で合成する。
+const skinShadow = /* glsl */ `
+  #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && !defined(USE_REVERSED_DEPTH_BUFFER)
+    float skinPair(sampler2DShadow map, vec3 p, vec2 delta) {
+      return textureLod(map, vec3(p.xy + delta, p.z), 0.) + textureLod(map, vec3(p.xy - delta, p.z), 0.);
+    }
+    float skinShadow(sampler2DShadow map, vec2 size, float strength, float bias, float radius, vec4 coord) {
+      vec3 p = coord.xyz / coord.w;
+      p.z += bias;
+      if (any(lessThan(p.xy, vec2(0.))) || any(greaterThan(p, vec3(1.)))) return 1.;
+      vec2 axis = .657 * radius / size;
+      vec2 diag = .567 * radius / size;
+      float center = textureLod(map, p, 0.);
+      float crossTaps = skinPair(map, p, vec2(axis.x, 0.)) + skinPair(map, p, vec2(0., axis.y));
+      float corners = skinPair(map, p, diag) + skinPair(map, p, vec2(diag.x, -diag.y));
+      return mix(1., .142 * center + .1374 * crossTaps + .0771 * corners, strength);
+    }
+    #define getShadow skinShadow
+  #endif
+`;
 
 const skinLight = /* glsl */ `
   float wrap = saturate((cosine + 0.48) / 1.48) - saturate(cosine);
@@ -1567,7 +1594,8 @@ export function personMaterial(
         roughness: "roughnessFactor += .37*(detail.b-.5) - .238*nail;",
         bump: 0.00026,
       }),
-      skinLight
+      skinLight,
+      skinShadow
     );
     return palmMaterial(material, crew);
   }
@@ -1824,8 +1852,9 @@ export function personMaterial(
       reflected.directSpecular += light.color*gloss;
       reflected.directDiffuse += light.color*surface.diffuseColor*RECIPROCAL_PI
         *(.077*vermilion+.21*edge*(skin+1.6*vermilion))*saturate(cosine+.32);
-    `
+    `,
+      skinShadow
     );
   }
-  return directLight(material, hair ? hairLight : faceLight);
+  return directLight(material, hair ? hairLight : faceLight, face ? skinShadow : "");
 }

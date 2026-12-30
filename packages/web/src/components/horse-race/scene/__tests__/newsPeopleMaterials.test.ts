@@ -126,3 +126,22 @@ it("registers face, iris, hair and measured facial features to the same film cro
     expect(477 - w * 3.17).toBeCloseTo(presenterPoints[right][1]);
   }
 });
+
+it("3人の肌だけ光源側に影の標本を固定し、PCF以外では標準処理を保つ", () => {
+  expect(THREE.ShaderChunk.lights_fragment_begin).toMatch(/\bgetShadow\s*\(/);
+  for (const role of ["AnchorF", "AnchorM", "AD"] as const) {
+    for (const name of ["Face", "Skin"]) {
+      const { fragmentShader } = compile(role, name);
+      const start = fragmentShader.indexOf("#include <shadowmap_pars_fragment>");
+      const end = fragmentShader.indexOf("#include <lights_fragment_begin>");
+      const filter = fragmentShader.slice(start, end);
+      expect(filter).toContain("defined(SHADOWMAP_TYPE_PCF)");
+      expect(filter).toContain("#define getShadow skinShadow");
+      expect(filter).not.toContain("gl_FragCoord");
+      expect(fragmentShader.slice(end)).toContain("#undef getShadow");
+    }
+  }
+  for (const name of ["HairM", "StaffShirt"]) {
+    expect(compile("AD", name).fragmentShader).not.toContain("skinShadow");
+  }
+});
