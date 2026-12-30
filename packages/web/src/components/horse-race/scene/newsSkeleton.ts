@@ -56,6 +56,49 @@ function crewNeckWeight(
   return weight;
 }
 
+// くるぶしを動かすと靴全体が左右へずれる。靴型に当たる甲と
+// 履き口から続く足首の表面だけをバインド時に整える。
+function pumpFit(geometry: THREE.BufferGeometry) {
+  const { position, normal } = geometry.attributes;
+  const form = (p: THREE.Vector3, foot: THREE.Vector3) => {
+    const side = Math.sign(foot.x);
+    const x = side * (p.x - foot.x);
+    const y = p.y;
+    const z = p.z - foot.z;
+    const cuff = smoothstep(y, 0.073, 0.108) * (1 - smoothstep(y, 0.14, 0.216));
+    const bone = 1 - smoothstep(Math.abs(z + 0.004), 0.017, 0.04);
+    const inside = 0.0027 * smoothstep(y, 0.112, 0.161);
+    p.x += side * cuff * bone * (0.00335 * Math.tanh(x / 0.018) - inside);
+    const heel = smoothstep(-z, 0.011, 0.042) * (1 - smoothstep(Math.abs(x), 0.005, 0.03));
+    p.z -= 0.0083 * heel * smoothstep(y, 0.063, 0.11) * (1 - smoothstep(y, 0.117, 0.176));
+    // 一律に足の甲を落とすと靴底を抜ける。親指側だけ革の縁より下に収める。
+    const instep = smoothstep(y, 0.021, 0.041) * (1 - smoothstep(y, 0.051, 0.068));
+    p.y -= 0.0056 * instep * Math.exp(-(((x + 0.016) / 0.018) ** 2 + ((z - 0.079) / 0.016) ** 2));
+    return p;
+  };
+  const at = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const u = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  return (i: number, point: THREE.Vector3, foot: THREE.Vector3) => {
+    form(at.copy(point), foot);
+    const fixed = at.equals(point);
+    if (fixed) return;
+    position.setXYZ(i, at.x, at.y, at.z);
+    // 面法線の再計算だとUVの継ぎ目が浮く。元の接平面を表面と同じ形に曲げる。
+    n.fromBufferAttribute(normal, i).normalize();
+    const upright = Math.abs(n.y) < 0.9;
+    u.set(upright ? 0 : 1, upright ? 1 : 0, 0)
+      .cross(n)
+      .normalize();
+    v.crossVectors(n, u);
+    form(u.multiplyScalar(0.00002).add(point), foot).sub(at);
+    form(v.multiplyScalar(0.00002).add(point), foot).sub(at);
+    n.crossVectors(u, v).normalize();
+    normal.setXYZ(i, n.x, n.y, n.z);
+  };
+}
+
 function bone(parent: THREE.Object3D, name: string, offset: THREE.Vector3) {
   const joint = new THREE.Bone();
   joint.name = name;
@@ -944,6 +987,7 @@ export class NewsSkeleton {
       head = bones.indexOf(this.head);
     const blouse = mesh.name === "StudioBlouse";
     const baseLayer = mesh.name === "BaseLayer";
+    const fitPump = baseLayer && role === "AnchorF" ? pumpFit(mesh.geometry) : undefined;
     const hips = baseLayer ? uv : mesh.geometry.attributes._hip;
     const point = new THREE.Vector3();
     for (let i = 0; i < position.count; i++) {
@@ -1041,6 +1085,7 @@ export class NewsSkeleton {
           // パンプスでは裸足のUVとくるぶしの高さがずれる。脚全体の支点を動かすと
           // 着席時の膝までずれるため、ヒールの分だけ足の回転をすねの下端へ引き継ぐ。
           const pumpLeg = role === "AnchorF" && !shoe;
+          fitPump?.(i, point, side.leg.end);
           const rise = point.y - side.leg.end.y;
           const heel = 0.046;
           const blend = (heel / Math.max(heel, rise)) * (1 - smoothstep(rise, heel, 0.17));

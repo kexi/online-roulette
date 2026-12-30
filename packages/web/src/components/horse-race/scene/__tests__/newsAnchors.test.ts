@@ -279,6 +279,39 @@ function verifyActions(actor: NewsAnchor | NewsCrew) {
   actor.update(1 / 30);
 }
 
+it("藤沢の足首が左右ともパンプスの履き口を満たし、甲が前縁を突き抜けない", async () => {
+  const actor = await buildActor("sub");
+  const skin = mesh(actor.group, "BaseLayer") as THREE.SkinnedMesh;
+  const pump = mesh(actor.group, "Shoes") as THREE.SkinnedMesh;
+  const ray = new THREE.Raycaster();
+  // 本番と同じ両面の革で、縁のすぐ内側を測る。
+  (pump.material as THREE.Material).side = THREE.DoubleSide;
+  for (const frame of [74, 174]) {
+    actor.update(1 / dance.fps, sampleFrame(dance, frame).actors[1]);
+    actor.group.updateMatrixWorld(true);
+    for (const sign of [-1, 1]) {
+      const joint = skin.skeleton.getBoneByName(sign < 0 ? "AnkleR" : "AnkleL")!.matrixWorld;
+      const depth = (target: THREE.Mesh, start: THREE.Vector3Tuple, axis: THREE.Vector3Tuple) => {
+        ray.ray.origin.set(...start).applyMatrix4(joint);
+        ray.ray.direction.set(...axis).transformDirection(joint);
+        return ray.intersectObject(target, false)[0].distance;
+      };
+      const width = 0.14 - depth(skin, [0.07, 0.035, 0], [-1, 0, 0]) - depth(skin, [-0.07, 0.035, 0], [1, 0, 0]);
+      expect(width).toBeGreaterThan(0.052);
+      expect(width).toBeLessThan(0.058);
+      const heel = depth(skin, [0, 0.034, -0.07], [0, 0, 1]);
+      expect(heel).toBeGreaterThan(0.019);
+      expect(heel).toBeLessThan(0.027);
+      const rim: THREE.Vector3Tuple = [-sign * 0.018, 0.02, 0.077];
+      const instep = depth(skin, rim, [0, -1, 0]);
+      const leather = depth(pump, rim, [0, -1, 0]);
+      expect(instep - leather).toBeGreaterThan(0.0005);
+      expect(instep - leather).toBeLessThan(0.004);
+    }
+  }
+  actor.dispose();
+});
+
 it("藤沢のTポーズでパンプスのかかとが寄り、つま先と靴底が重ならない", async () => {
   const actor = await buildActor("sub");
   actor.update(0, sampleAction("tpose", 0));
