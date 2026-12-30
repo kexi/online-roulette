@@ -158,6 +158,8 @@ const baseLayers = studio.scene
   .map(mesh => ({ mesh, dressed: mesh.material }));
 const cueCards = ["AnchorM", "AnchorF", "AD"].map(id => studio.scene.getObjectByName(id + "_Card")!);
 const crewSkin = studio.scene.getObjectByName("AD")!.getObjectByName("Skin") as THREE.SkinnedMesh;
+// AD の原点は両肩の中央。直前に歩いていた場合の腰の揺れを拾わないよう初期位置を使う。
+const crewSeatX = crewSkin.skeleton.getBoneByName("Pelvis")!.position.x;
 const crewHands = crewSkin.material as THREE.MeshPhysicalMaterial;
 // 半袖の境目は三角形の辺に沿う。確認中だけ腕に沿った座標で袖口を決め、
 // 手指の材質と元のスキニングは保ったまま前腕まで肌着で覆う。
@@ -435,7 +437,7 @@ function draw(now: number) {
   if (head && subjectRoot) {
     chair.position.copy(subjectRoot.position);
     chair.rotation.copy(subjectRoot.rotation);
-    if (crew) chair.position.z += 0.36;
+    if (crew) chair.translateX(crewSeatX).translateZ(-0.36);
     grid.position.y = floor.position.y = subjectRoot.position.y;
   }
   const width = canvas.clientWidth,
