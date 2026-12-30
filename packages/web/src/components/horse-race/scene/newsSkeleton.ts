@@ -539,17 +539,19 @@ class Side {
         : 0;
       const amount = smoothstep(pose.stand, 0, 0.83);
       // AD の骨盤中心は胸骨より右へ 4 cm ずれている。手首だけで避けると
-      // 肘が袖山を引くため、腕を振る間は鎖骨から少し持ち上げる。
+      // 肘が袖山を引くため、立位では鎖骨から少し持ち上げる。
       const atSide = crew && !left && !pose.walkOn;
       const freeStride = atSide && pose.walking;
-      if (freeStride) arm.first.position.y += 0.004;
+      if (atSide) arm.first.position.y += 0.004 * smoothstep(pose.stand, 0.66, 1);
       this.target.copy(arm.first.position).applyQuaternion(rotation).add(chest);
       // 振り子の中央で指先がスカートの脇をかすめる。前後に振った
       // 手まで常に外へ開くと、肘ごと張った歩き方になる。
       const walking = pose.walkOn?.strideWeight ?? (pose.walking ? 1 : 0);
       const clearance = 0.069 + 0.012 * walking * (1 - smoothstep(Math.abs(swing), 0.04, 0.11));
       const passing = freeStride ? 1 - (swing / amplitude) ** 2 : 0;
-      const offset = this.skirted ? clearance : atSide ? 0.1 + 0.016 * passing : 0.061;
+      // 立ち止まったときも、風で身頃と一緒に動く腰帯の厚みを残す。
+      const outside = freeStride ? 0.1 + 0.016 * passing : 0.104;
+      const offset = this.skirted ? clearance : atSide ? outside : 0.061;
       this.target.x += side * offset;
       if (crew) {
         // 台紙を離した腕は軽く曲げ、前に振り出す側だけ肘をたたむ。

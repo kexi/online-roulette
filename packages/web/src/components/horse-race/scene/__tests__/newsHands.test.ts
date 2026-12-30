@@ -522,19 +522,25 @@ it("ADの立ち姿で空いた右小指と前腕がズボンやシャツの脇�
   }
 });
 
-it("ADが歩くときに左右の前腕と指先が腰の服やベルトを突き抜けない", async () => {
+it("ADは歩行中も強い横風の中で立っても、両腕と指先が腰の服やベルトを突き抜けない", async () => {
   const walking = await sampleActors();
   try {
     const actor = walking.actors[2];
-    for (const time of [0.03, 0.34, 0.4, 0.61, 0.88]) {
-      const skin = skinAt(actor, { ...sampleAction("walk", time, true), holdCard: false });
+    const clear = (skin: SkinnedMesh, label: string) => {
       const { uv1 } = skin.geometry.attributes;
       const lowerArm = (i: number) => uv1.getX(i) !== 0 || uv1.getY(i) > 0.52;
       for (const name of ["StaffPants", "StaffShirt", "Belt"]) {
         const garment = actor.group.getObjectByName(name) as SkinnedMesh;
-        expect(piercesCloth(skin, clothSurface(garment), lowerArm), name + " " + time).toBe(false);
+        expect(piercesCloth(skin, clothSurface(garment), lowerArm), name + " " + label).toBe(false);
       }
+    };
+    for (const time of [0.03, 0.34, 0.4, 0.61, 0.88]) {
+      clear(skinAt(actor, { ...sampleAction("walk", time, true), holdCard: false }), String(time));
     }
+    const standing = { ...sampleAction("stand", 0, true), holdCard: false };
+    for (let i = 0; i < 8; i++) actor.update(1 / 30, standing, { speed: 12, direction: 180, gusts: true });
+    actor.group.updateMatrixWorld(true);
+    clear(actor.group.getObjectByName("Skin") as SkinnedMesh, "横風");
   } finally {
     walking.dispose();
   }
