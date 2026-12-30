@@ -578,6 +578,37 @@ it("ADが横に腕を上げても袖山が肩から離れず、脇側には布�
   }
 });
 
+it("ADが腕を寄せても、肩甲骨の上で身頃の一辺だけが倍以上に伸びない", () => {
+  const actor = cast.actors[2];
+  const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;
+  const { restPosition: rest, _cloth } = shirt.geometry.attributes;
+  const faces = shirt.geometry.index!.array;
+  const acrossBack = (i: number) =>
+    Math.abs(rest.getX(i)) > 0.106 && rest.getY(i) > 1.35 && rest.getZ(i) < 0.058 && _cloth.getW(i) === 0;
+  const a = new Vector3(),
+    b = new Vector3();
+  const edges = [];
+  for (let i = 0; i < faces.length; i += 3) {
+    for (let j = 0; j < 3; j++) {
+      const first = faces[i + j],
+        last = faces[i + ((j + 1) % 3)];
+      const onPanel = acrossBack(first) && acrossBack(last);
+      if (!onPanel) continue;
+      const length = a.fromBufferAttribute(rest, first).distanceTo(b.fromBufferAttribute(rest, last));
+      edges.push({ first, last, length });
+    }
+  }
+  expect(edges.length).toBeGreaterThan(120);
+  for (const frame of [499, 513]) {
+    skinAt(actor, sampleFrame(dance, frame).actors[2]);
+    const stretch = edges.map(
+      ({ first, last, length }) =>
+        shirt.getVertexPosition(first, a).distanceTo(shirt.getVertexPosition(last, b)) / length
+    );
+    expect(Math.max(...stretch)).toBeLessThan(2);
+  }
+});
+
 it("ADの半袖は腕を下ろしても上げても左右の袖ぐりで身頃と同じ位置・法線を保つ", () => {
   const actor = cast.actors[2];
   const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;

@@ -83,7 +83,7 @@ function shoulderEnvelope(inner: SkinnedMesh, pivot: Vector3, sign: number) {
     }
   }
 
-  function support(point: Vector3, row: number, brace: number, clearance: number) {
+  function support(point: Vector3, row: number, brace: number, clearance: number, flex: number) {
     const x = sign * point.x,
       y = point.y,
       z = point.z;
@@ -91,12 +91,15 @@ function shoulderEnvelope(inner: SkinnedMesh, pivot: Vector3, sign: number) {
     if (outside) return;
     let gap = 1,
       dx = 0,
-      dy = 0;
+      dy = 0,
+      dz = 0;
     for (const { x: nx, y: ny, edge } of planes) {
+      let nz = slopes[0];
       let depth = edge[0] - slopes[0] * z;
       for (let k = 1; k < slopes.length; k++) {
         const next = edge[k] - slopes[k] * z;
         const t = MathUtils.clamp(0.5 + (0.5 * (depth - next)) / 0.002, 0, 1);
+        nz += (slopes[k] - nz) * t;
         depth += (next - depth) * t - 0.002 * t * (1 - t);
       }
       const d = depth - x * nx - y * ny;
@@ -104,11 +107,16 @@ function shoulderEnvelope(inner: SkinnedMesh, pivot: Vector3, sign: number) {
       gap += (d - gap) * t - 0.005 * t * (1 - t);
       dx += (nx - dx) * t;
       dy += (ny - dy) * t;
+      dz += (nz - dz) * t;
     }
     const strength =
       brace * smoothstep(x, -0.027, -0.004) * (1 - smoothstep(-y, 0.039, 0.091)) * (1 - smoothstep(row, 12, outer));
-    const dist = pressureDepth(gap + clearance) * strength * 1.29;
-    return offset.set(dx * dist, dy * dist, 0);
+    // 胸前まで腕を振ると、布の逃げ場は肩幅の方向だけでは足りない。
+    // 前後の勾配の半分を使い、残りは袖の張りで受ける。面までの距離は
+    // 方向ベクトルの長さの二乗で割って同じ深さに保つ。
+    dz *= 0.5 * flex;
+    const dist = (pressureDepth(gap + clearance) * strength * 1.29) / (1 + dz * dz);
+    return offset.set(dx * dist, dy * dist, dz * dist);
   }
   return { measure, support };
 }
@@ -208,7 +216,9 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
       const along = Math.max(0, -site.y);
       const z = site.z - axis.z * along * 0.6 + 0.019;
       const push = sign * (site.x - axis.x * along) + 0.067 - (z * z) / (2 * 0.136);
-      const correction = pressureDepth(push);
+      // 肩より上まで脇の圧力を延長すると、腕を前に出した側の
+      // 肩甲骨の上で身頃がくぼむ。
+      const correction = pressureDepth(push) * smoothstep(-site.y, -0.015, 0.038);
       panel.position.setX(index, p.x - sign * down * pressure * correction);
     }
   }
@@ -237,7 +247,7 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     const flex = crewShoulderReach(axis, sign, down);
     pullUnderarm(down, flex);
     if (brace) envelope.measure(local, shoulder.quaternion);
-    const clearance = 0.006 + 0.003 * smoothstep(axis.z, 0.1, 0.47);
+    const clearance = 0.006 + 0.003 * smoothstep(axis.z, 0.1, 0.47) + 0.0015 * flex;
 
     // 腕を胸へ寄せると袖の外側が張る。直立時と同じ量を絞ると
     // 三角筋の下で急に細くなり、肩だけが球のように見える。
@@ -283,8 +293,8 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
         goal.addScaledVector(front, 0.016 * flex * rear * smoothstep(i, 0, 8) * (1 - smoothstep(i, 10, outer)));
         if (brace) {
           p.subVectors(goal, pivot).applyQuaternion(shoulder.quaternion);
-          const push = envelope.support(p, i, brace, clearance);
-          if (push) goal.addScaledVector(out, push.x).addScaledVector(up, push.y);
+          const push = envelope.support(p, i, brace, clearance, flex);
+          if (push) goal.addScaledVector(out, push.x).addScaledVector(up, push.y).addScaledVector(front, push.z);
         }
         position.setXYZ(id, goal.x, goal.y, goal.z);
       }

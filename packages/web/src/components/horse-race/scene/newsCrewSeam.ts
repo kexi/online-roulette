@@ -123,7 +123,7 @@ export function yokeFairing(
   const { position: panel, restPosition, skinWeight, _cloth } = shirt.geometry.attributes;
   const { position } = sleeve.geometry.attributes;
   const sign = Math.sign(pivot.x);
-  const rows = 6;
+  const rows = 14;
   const n = panel.count;
   const seam = new Map<number, number>();
   const graph = new Map<number, Set<number>>();
@@ -132,7 +132,7 @@ export function yokeFairing(
   const last = columns[anchors.length].ids;
   for (const { root, ids } of columns) {
     seam.set(n + ids[0], root);
-    for (let row = 1; row < rows; row++) falloff[n + ids[row]] = 1 - smoothstep(row, 1, rows);
+    for (let row = 1; row < rows; row++) falloff[n + ids[row]] = 1 - smoothstep(row, 6, rows);
   }
   for (let row = 1; row <= rows; row++) seam.set(n + last[row], n + first[row]);
   for (let i = 0; i < n; i++) {
@@ -172,7 +172,7 @@ export function yokeFairing(
   const active = Array.from(graph, ([id, neighbors]) => ({
     id,
     point: vertex(id),
-    weight: 0.48 * falloff[id],
+    weight: 0.6 * falloff[id],
     links: Array.from(neighbors, vertex),
     before: new Vector3(),
     next: new Vector3(),
@@ -192,7 +192,7 @@ export function yokeFairing(
     for (const { id, point } of panelPoints) shirt.getVertexPosition(id, point).applyMatrix4(local);
     for (const { id, point } of sleevePoints) point.fromBufferAttribute(position, id);
     for (const { point, before } of active) before.copy(point);
-    for (let pass = 0; pass < 7; pass++) {
+    for (let pass = 0; pass < 9; pass++) {
       for (const { point, links, weight, next } of active) {
         next.set(0, 0, 0);
         for (const link of links) next.add(link);
