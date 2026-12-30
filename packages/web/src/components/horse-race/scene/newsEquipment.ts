@@ -399,27 +399,21 @@ export function bindStrapShadow(body: THREE.Group) {
     for (let i = level - 1; i <= level + 1; i++) grid[i].push(position);
   }
   const rest = shirt.geometry.getAttribute("position");
-  const values = new Uint8Array(rest.count * 3);
+  const values = new Uint8Array(rest.count * 2);
   const p = new THREE.Vector3();
   for (let i = 0; i < rest.count; i++) {
     p.fromBufferAttribute(rest, i);
-    // 静止した型紙に折り目の位相だけを固定する。帯が上にずれたら
-    // しわの強さと接触影を、ポロの新しい締め位置まで移す。
+    // 角度は頂点で腰帯の接平面を選ぶためだけに使う。折り目の高さまで
+    // 頂点で決めると、面の境界で勾配が跳ねて三角模様が浮き出る。
     const angle = Math.atan2((p.x + 0.035) / 0.174, (p.z - 0.078) / 0.132);
-    const twist = (p.y - 0.9285) * 59;
-    const gather =
-      Math.sin(angle * 23 + twist) +
-      0.57 * Math.sin(angle * 17 - 0.72 * twist) +
-      0.36 * Math.sin(angle * 39 + 1.3 * twist);
-    values[3 * i + 1] = Math.round(255 * ((angle / (2 * Math.PI) + 1) % 1));
-    values[3 * i + 2] = Math.round(127 + 65 * gather);
+    values[2 * i + 1] = Math.round(255 * ((angle / (2 * Math.PI) + 1) % 1));
     const near = area.containsPoint(p);
     if (!near) continue;
     let distance2 = Infinity;
     for (const q of grid[row(p)]) distance2 = Math.min(distance2, p.distanceToSquared(q));
-    values[3 * i] = Math.round(255 * (1 - THREE.MathUtils.smoothstep(Math.sqrt(distance2), 0.002, 0.014)));
+    values[2 * i] = Math.round(255 * (1 - THREE.MathUtils.smoothstep(Math.sqrt(distance2), 0.002, 0.014)));
   }
-  shirt.geometry.setAttribute("strapShade", new THREE.BufferAttribute(values, 3, true));
+  shirt.geometry.setAttribute("strapShade", new THREE.BufferAttribute(values, 2, true));
   const planes = new Float32Array(8 * beltSections);
   belt.userData.creasePlanes = planes;
   const local = new THREE.Matrix4();
@@ -458,8 +452,8 @@ export function bindStrapShadow(body: THREE.Group) {
       `uniform float uStrapTilt;
       uniform mat4 uWaistLocal;
       uniform vec4 uWaistPlanes[${2 * beltSections}];
-      attribute vec3 strapShade;
-      varying vec4 vStrapShade;\n` +
+      attribute vec2 strapShade;
+      varying vec3 vStrapShade;\n` +
       shader.vertexShader.replace(
         "#include <skinning_vertex>",
         `#include <skinning_vertex>
@@ -470,24 +464,32 @@ export function bindStrapShadow(body: THREE.Group) {
         vec4 beltSpace = uWaistLocal*vec4(transformed,1.);
         vec4 waistPlane = mix(uWaistPlanes[first],uWaistPlanes[next],fract(section));
         vec4 outerPlane = mix(uWaistPlanes[first+1],uWaistPlanes[next+1],fract(section));
-        vStrapShade = vec4(strapShade.x*(1.-release),dot(waistPlane,beltSpace),dot(outerPlane,beltSpace),strapShade.z-.498);`
+        vStrapShade = vec3(strapShade.x*(1.-release),dot(waistPlane,beltSpace),dot(outerPlane,beltSpace));`
       );
     shader.fragmentShader =
-      "uniform float uStrap,uWaist; varying vec4 vStrapShade;\n" +
+      "uniform float uStrap,uWaist; varying vec3 vStrapShade;\n" +
       shader.fragmentShader
         .replace(
           "#include <normal_fragment_maps>",
           `#include <normal_fragment_maps>
           float webEdge = length(vStrapShade.yz)-.019;
           float imprint = (1.-smoothstep(-.005,.011,webEdge))*uWaist;
-          float fold = (1.-smoothstep(.004,.061,webEdge))*vStrapShade.w*uWaist;
+          float fold = 0.;
+          if (webEdge < .061) {
+            vec3 grain = vDetailPos*.037;
+            vec2 offset = (grain.xz-vec2(-.035,.078))/vec2(.174,.132);
+            float phase = atan(offset.x,offset.y);
+            float twist = (grain.y-.9285)*59.;
+            float bunching = sin(phase*23.+twist)+.57*sin(phase*17.-.72*twist)+.36*sin(phase*39.+1.3*twist);
+            fold = (1.-smoothstep(.004,.061,webEdge))*(.255*bunching)*uWaist;
+          }
           float ridge = 1.-smoothstep(0.,.016,abs(webEdge-.009));
-          float gathers = .0056*fold - .0028*imprint + .00125*ridge*uWaist;
+          float gathers = .0046*fold - .0024*imprint + .00125*ridge*uWaist;
           normal = detailBump(-vViewPosition, normal, vec2(dFdx(gathers), dFdy(gathers)),faceDirection);`
         )
         .replace(
           "#include <opaque_fragment>",
-          `outgoingLight *= max(.22,1. - .39 * vStrapShade.x * uStrap - .56 * imprint + .42 * fold);
+          `outgoingLight *= max(.22,1. - .39 * vStrapShade.x * uStrap - .56 * imprint + .34 * fold);
         #include <opaque_fragment>`
         );
   };
