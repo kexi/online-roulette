@@ -227,6 +227,60 @@ def relax_armholes(body, base, rest, turn, region, average, faces):
     return shading
 
 
+def fit_crew_underarm(body, base, turn, seam, average):
+    """Give the inner sleeve room to close around the side of the chest."""
+
+    def ease(x, a, b):
+        t = np.clip((x - a) / (b - a), 0, 1)
+        return t * t * (3 - 2 * t)
+
+    # The fitting layer and exposed arms share a loop. Taper over one extra ring
+    # so the last covered faces don't take the full displacement.
+    free = np.where(seam, 0, np.where(average @ seam > 0, 0.5, 1))
+    shoulder = body.arms[1][8, :3]
+    x, y, z = np.abs(base[:, 0]), base[:, 1] - shoulder[1], base[:, 2] - shoulder[2]
+    flank = ease(x, 0.06, 0.135) * ease(y, -0.22, -0.124) * ease(y, 0.003, -0.068)
+    flank *= ease(turn, 1.51, 0.73) * np.exp(-((z / 0.085) ** 2))
+    fold = ease(x, 0.066, 0.132) * ease(x, 0.204, 0.166) * ease(y, -0.175, -0.106) * ease(y, 0.007, -0.041)
+    sleeve = fold * ease(turn, 1.34, 1.85) * ease(x, 0.184, 0.164)
+    base[:, 0] += np.sign(base[:, 0]) * free * (0.009 * sleeve - 0.015 * flank)
+    # A horizontal gap alone closes again when the deltoid drops below
+    # the upper arm. Round the return at the crest of the skinning blend.
+    base[:, 1] += 0.014 * free * fold * np.exp(-(((turn - 1.33) / 0.45) ** 2))
+
+    # The AD leans on one hip. Keeping the measured lateral offset all the
+    # way to the armhole leaves less room than the thickness of the folded
+    # sleeve on the weight-bearing side. Ease the ribs back towards the spine.
+    x = np.abs(base[:, 0])
+    y = base[:, 1] - shoulder[1]
+    offset = body.form(np.clip(base[:, 1], body.hip, body.shoulder))[:, 0]
+    lean = np.clip(np.sign(base[:, 0]) * offset / 0.0097, 0, 1)
+    ribs = ease(x, 0.052, 0.108) * ease(y, -0.24, -0.13) * ease(y, -0.025, -0.075)
+    base[:, 0] -= np.sign(base[:, 0]) * 0.028 * lean * ribs * ease(turn, 1.27, 0.52) * free
+
+    # Recenter the cap around the joint. A uniform translation would also
+    # move the front fold and the shared skin boundary beyond the cuff.
+    rear = ease(z, 0.025, -0.053)
+    cap = ease(x, 0.055, 0.123) * ease(x, 0.213, 0.175) * ease(y, -0.052, 0.012) * ease(y, 0.09, 0.058)
+    blade = ease(x, 0.063, 0.145) * ease(x, 0.198, 0.16) * ease(y, -0.092, -0.037) * ease(y, 0.058, 0.013)
+    chest = ease(x, 0.056, 0.089) * ease(x, 0.147, 0.119) * ease(y, -0.082, -0.037) * ease(y, 0.06, 0.019)
+    crest = ease(x, 0.042, 0.088) * ease(x, 0.192, 0.152) * ease(y, 0.004, 0.046) * ease(y, 0.087, 0.069)
+    base[:, 1] -= 0.016 * crest * free
+    base[:, 2] += free * (
+        0.026 * cap * (0.4 + 0.6 * rear) + 0.016 * rear * blade - 0.011 * chest * ease(z, 0.025, 0.066)
+    )
+
+    # Taper the front and back into the axillary fold. Scaling the entire
+    # torso to clear the sleeve would also narrow the waist and the neck.
+    x, y, z = np.abs(base[:, 0]), base[:, 1] - shoulder[1], base[:, 2] - shoulder[2]
+    arc = ease(x, 0.035, 0.077) * ease(x, 0.178, 0.134) * ease(turn, 1.35, 1.0)
+    pressure = arc * ease(y, -0.167, -0.084) * ease(y, 0.025, -0.021)
+    depth = ease(x, 0.027, 0.072) * ease(x, 0.182, 0.141) * ease(turn, 1.30, 0.95)
+    depth *= ease(y, -0.145, -0.062) * ease(y, 0.041, -0.011)
+    base[:, 0] -= np.sign(base[:, 0]) * 0.014 * pressure * free
+    base[:, 2] += depth * free * (0.014 * ease(-z, 0.014, 0.082) - 0.010 * ease(z, 0.022, 0.078))
+
+
 def fit_shoulders(body, base, binding, blend, skin):
     # The jacket cutting plane passes through the deltoid. Keep the original
     # shoulder caps up to the base of the neck on the undershirt alone.
@@ -288,6 +342,8 @@ def fit_shoulders(body, base, binding, blend, skin):
     motion = np.where(arm, turn, np.where(sleeve, 1 + previous, 0))
     amount = region**0.6 * transition
     shading = relax_armholes(body, base, rest, motion, amount, average, faces)
+    if body.crew:
+        fit_crew_underarm(body, base, -blend[:, 0], seam, average)
     return faces, shading, amount
 
 

@@ -5,7 +5,7 @@ import { layerContact } from "./newsContact";
 import { deskContact } from "./newsDeskContact";
 import { bindPalms } from "./newsPalm";
 import { fingerFit } from "./newsFingerFit";
-import { crewArm } from "./newsCrewArm";
+import { crewArm, crewShoulderReach } from "./newsCrewArm";
 import { gripCueCard } from "./newsCardGrip";
 import { deskPose } from "./newsHandPose";
 import { SleeveFit } from "./newsSleeves";
@@ -242,6 +242,20 @@ class Side {
   private volume() {
     // 上腕・肘の屈曲と、着席姿勢から膝を伸ばしたときの断面の潰れを抑える。
     this.deltoid.quaternion.identity().slerp(this.arm.first.quaternion, 0.43);
+    if (this.cardGrip.crew) {
+      // 腕を下ろすと三角筋の厚みが肩峰の下に収まる。肩関節を動かすと
+      // 肘やカンペを持つ手までずれるため、筋腹の補助骨にだけ適用する。
+      const axis = this.humerus.copy(this.arm.hinge.position).normalize().applyQuaternion(this.arm.first.quaternion);
+      const down = 1 - smoothstep(axis.y, -0.77, 0.08);
+      const scale = 1 - 0.22 * down;
+      const flex = crewShoulderReach(axis, this.sign, down);
+      this.deltoid.position.copy(this.arm.first.position);
+      this.deltoid.position.y -= 0.022 * down;
+      this.deltoid.position.x += this.sign * (0.002 * down - 0.008 * flex);
+      this.deltoid.position.z += 0.01 * flex;
+      this.deltoid.scale.set(scale, scale, 1);
+      this.deltoid.rotateZ(this.sign * 0.06 * down);
+    }
     this.fold.quaternion.identity().slerp(this.arm.hinge.quaternion, 0.5);
     this.kneeFold?.quaternion.identity().slerp(this.leg.hinge.quaternion, 0.5);
   }

@@ -657,6 +657,29 @@ function piercesCloth(layer: SkinnedMesh, cloth: Octree, include: (index: number
   return false;
 }
 
+it("ADが腕を閉じても、脇の下で上腕内側が胸郭を突き抜けない", () => {
+  const actor = cast.actors[2];
+  const body = actor.group.getObjectByName("BaseLayer") as SkinnedMesh;
+  const { position, uv, uv1 } = body.geometry.attributes;
+  // 上腕と胸郭は連続した面。共有辺の接触を数えず、それぞれの内側を検査する。
+  const flank = (i: number) =>
+    uv1.getX(i) === 0 &&
+    uv.getX(i) > -0.8 &&
+    Math.abs(position.getX(i)) > 0.06 &&
+    position.getY(i) > 1.16 &&
+    position.getY(i) < 1.4;
+  const upper = (i: number) => Math.abs(uv1.getX(i)) === 1 && uv.getX(i) < -1.2;
+  for (const pose of [
+    { ...sampleAction("stand", 0, true), holdCard: false },
+    sampleAction("cue", 1.2, true),
+    sampleAction("raise", 0.48, true),
+    sampleFrame(dance, 513).actors[2],
+  ]) {
+    skinAt(actor, pose);
+    expect(piercesCloth(body, clothSurface(body, flank), upper)).toBe(false);
+  }
+});
+
 function danceAt(index: 0 | 1, frame: number) {
   const actor = cast.actors[index];
   for (let i = frame - 3; i <= frame; i++) actor.update(1 / dance.fps, sampleFrame(dance, i).actors[index], studioAir);
