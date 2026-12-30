@@ -765,10 +765,25 @@ it("ADが左肘を引いたとき、袖と背中の実際の面が縫い目で�
     return [{ body: faceAt(shirt, root, next.root), cap: faceAt(sleeve, ids[0], next.ids[0]) }];
   });
   expect(seam.length).toBeGreaterThan(6);
+  const back = columns.filter(({ front, rise }) => front < -0.8 && Math.abs(rise) < 0.3);
+  const crown = columns.filter(({ rise }) => rise > 0.95);
+  expect(back.length).toBeGreaterThan(0);
+  expect(crown.length).toBeGreaterThan(0);
+  const clavicle = sleeve.skeleton.getBoneByName("ClavicleL")!;
+  const shoulder = sleeve.skeleton.getBoneByName("ShoulderL")!;
   for (const frame of [597, 598, 599]) {
     skinAt(actor, sampleFrame(dance, frame).actors[2]);
     const angles = seam.map(({ body, cap }) => body().angleTo(cap()));
     expect((Math.max(...angles) * 180) / Math.PI, String(frame)).toBeLessThan(10);
+    // 身頃との角度が小さくても、縫い目ごと背中や肩先から浮くことがある。
+    const point = (i: number) => sleeve.getVertexPosition(i, new Vector3()).applyMatrix4(sleeve.matrixWorld);
+    const pivot = shoulder.getWorldPosition(new Vector3());
+    const behind = new Vector3(0, 0, -1).transformDirection(clavicle.matrixWorld);
+    const up = new Vector3(0, 1, 0).transformDirection(clavicle.matrixWorld);
+    const depth = back.map(({ ids }) => point(ids[0]).sub(pivot).dot(behind));
+    const height = crown.map(({ ids }) => point(ids[0]).sub(pivot).dot(up));
+    expect(Math.max(...depth), String(frame)).toBeLessThan(0.077);
+    expect(Math.max(...height), String(frame)).toBeLessThan(0.046);
   }
 });
 

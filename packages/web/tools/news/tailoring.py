@@ -91,7 +91,10 @@ def bodice(body, mesh, material, placed, y, phi, cloth):
         # Press the courses below the ribbing. Extending this through the
         # armholes would flatten the folds that form when the arms rise.
         chest = np.maximum(0, np.cos(phi)) ** 2 * np.clip((y - body.shoulder + 0.16) / 0.082, 0, 1)
-        menswear.press(panel, contact, 0.61 * chest)
+        # The back breaks at the base of the collar. Keep the press narrower
+        # here so the shoulder blades can still move independently.
+        back = np.maximum(0, -np.cos(phi)) ** 3 * np.clip((y - body.shoulder + 0.08) / 0.052, 0, 1)
+        menswear.press(panel, contact, 0.61 * chest + 0.58 * back)
         crew_armholes(mesh, panel, contact, crew_collar(body, panel[-1], phi))
         rim = hem_return(panel, phi, 0.00115)
         cloth = np.zeros((*rim.shape[:2], 4))

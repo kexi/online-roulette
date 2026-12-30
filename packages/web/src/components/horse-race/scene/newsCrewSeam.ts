@@ -45,6 +45,7 @@ export function pattern(shirt: SkinnedMesh, sleeve: SkinnedMesh, sign: number) {
       fold,
       pinchEase: smoothstep(-rise, 0.09, 0.7),
       rear: smoothstep(-front, 0.32, 0.78) * smoothstep(rise, -0.33, 0.26),
+      backEase: smoothstep(-front, 0.43, 0.9) * smoothstep(rise, -0.8, -0.15) * (1 - smoothstep(rise, 0.02, 0.69)),
       front,
       rise,
       wrinkle,
