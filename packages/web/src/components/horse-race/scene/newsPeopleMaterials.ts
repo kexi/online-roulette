@@ -747,18 +747,26 @@ const suiting = (merino: boolean) => /* glsl */ `
     vec2 patternUV = vec2(.5,1.) + panelUV*scale;
     vec2 stitches = vec2(textureSize(uJacquard,0))*panelUV;
     float pitch = max(length(dFdx(stitches)),length(dFdy(stitches)));
-    float filterWidth = mix(.96,1.23,smoothstep(.68,3.8,pitch));
+    // 横から見たときは横方向だけつぶれる。異方性フィルタには両方向を渡し、
+    // 引きの判定にはウエストから裾への方向で測った画素あたりの幅を使う。
+    float warpSpan = length(vec2(dFdx(stitches.y),dFdy(stitches.y)));
+    float farCloth = smoothstep(4.9,8.8,warpSpan);
+    float filterWidth = mix(.79,1.19,smoothstep(.68,4.6,warpSpan));
     vec2 footprint = scale*filterWidth;
     // 糸の浮きを単一の色成分から引くと、色の違いがそのまま凹凸になってしまう。
     vec3 cloth = textureGrad(uJacquard,patternUV,dFdx(panelUV)*footprint,dFdy(panelUV)*footprint).rgb;
     vec3 dyed = clamp(cloth/.22,.39,1.93);
+    // 引きでは織り目より大きい明暗斑だけが残る。寄りでは下の凹凸が
+    // 反射を作るため、色でも同じ凹凸を強調すると輪郭が二重になる。
+    float closeCloth = 1.-smoothstep(1.,3.7,warpSpan);
+    dyed = mix(dyed,vec3(1.),.007+.51*farCloth+.19*closeCloth);
     float motif = dot(dyed,vec3(.299,.587,.114));
     // 背面のベルトには身頃の影が落ちるが、斜めから見た毛羽は
     // 縁に沿って光を拾う。地色だけ明るくすると前中心の柄が白く飛ぶ。
     float facing = abs(dot(normalize(vNormal), normalize(vViewPosition)));
     float grazing = 1.-smoothstep(.05,.91,facing);
     float bodyShade = smoothstep(.04,.36,grain.y);
-    float glimmer = 1.202+1.14*grazing-.031*(1.-bodyShade)-.123*wrap;
+    float glimmer = 1.208+1.13*grazing-.031*(1.-bodyShade)-.123*wrap-farCloth*(.146+.475*grazing);
     // 裾の型紙と同じ山と谷に沿わせる。撮影時の陰を残すとひだの動きと逆になる。
     float angle = vCut.x*side/.152;
     float drape = (.045*cos(9.*angle+.78*panelUV.y)+.024*sin(11.*angle-1.5*panelUV.y))
@@ -766,15 +774,16 @@ const suiting = (merino: boolean) => /* glsl */ `
     float reliefVisible = 1.-smoothstep(.88,3.7,pitch);
     float fuzz = (detail.g-.5)*reliefVisible;
     diffuseColor.rgb *= vec3(.972,.986,.942)*glimmer*mix(.98,1.0/fleece,.91)*dyed*(1.+drape+.16*fuzz);
-    detail.a+=1.7*(motif-1.)*reliefVisible+.16*fuzz;
-    localRoughness+=.19*(1.-motif)+.23*fuzz-.085*(detail.r-.5)+.13*(detail.b-.49);
+    detail.a+=1.94*(motif-1.)*reliefVisible+.16*fuzz;
+    localRoughness+=.18*(1.-motif)+.23*fuzz-.085*(detail.r-.5)+.13*(detail.b-.49);
     float seam=exp(-abs(abs(p.x)-.126)*230.)*smoothstep(.22,.49,p.y);
     float overlap = clamp((vCut.y/.628-.76)/.24,0.,1.);
     float allowance = .012*pow(overlap,1.6)-step(0.,p.x)*.006*sin(3.14159265*overlap);
     float vent = (1.-smoothstep(.0008,.0028,abs(abs(p.x)-allowance)))*wrap;
     float lining = gl_FrontFacing ? 1. : .15;
     float facingHem = 1.-smoothstep(.0001,.003,abs(vCut.w-.0016));
-    diffuseColor.rgb *= lining*(1.-.24*fold-.45*wrap*band-.11*seam-.22*vent+.14*facingHem);
+    float tucked = smoothstep(-.009,.141,-p.z);
+    diffuseColor.rgb *= lining*(1.-.24*fold-.414*tucked*band-.11*seam-.22*vent+.14*facingHem);
     detail.a -= .13*vent;
     detail.a -= .15*fold;
   }
@@ -1127,7 +1136,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
         float density=inversesqrt(max(1e-17,max(dot(warp,warp),dot(weft,weft))));
         vec2 slopes=texture2D(uWeave,clothUV).xy*2.-1.;
         ${merino ? "slopes *= step(-.5,vCut.z);" : ""}
-        normal=normalize(normal+${skirt ? ".59" : ".81"}*faceDirection*density*(warp*slopes.x+weft*slopes.y));
+        normal=normalize(normal+${skirt ? ".645" : ".81"}*faceDirection*density*(warp*slopes.x+weft*slopes.y));
       `
       );
     };

@@ -8,7 +8,9 @@ from jacquard import (
     HEIGHT,
     RADIUS,
     TARGET,
+    VIEWS,
     WIDTH,
+    panel,
     project_panel,
     register,
     samples,
@@ -26,11 +28,15 @@ def test_reject_unrelated_source(tmp_path):
 def test_registration_keeps_shifted_yarn_in_focus_across_the_end_of_the_turn():
     rng = np.random.default_rng(7)
     signal = cv.GaussianBlur(rng.uniform(0, 255, (84, 128)).astype(np.uint8), (5, 5), 1)
-    frames = {j % FRAME_COUNT: np.roll(signal, j, axis=1) for j in range(-RADIUS, RADIUS + 1)}
+    frames = {
+        j % FRAME_COUNT: np.roll(signal, j, axis=1) for j in range(-RADIUS, RADIUS + 1)
+    }
     registered = register(frames, 0)
     core = np.s_[16:-16, 16:-16]
     error = np.abs(registered[core] - signal[core].astype(float)).mean()
-    unaligned = np.abs(np.mean(list(frames.values()), axis=0)[core] - signal[core]).mean()
+    unaligned = np.abs(
+        np.mean(list(frames.values()), axis=0)[core] - signal[core]
+    ).mean()
     assert error < 0.12 * unaligned
 
 
@@ -63,9 +69,32 @@ def test_loom_is_repeatable_and_retains_the_underlying_pattern():
 
 
 def test_lifted_threads_change_direction_with_the_pattern():
-    dark, light = [weave(np.full((128, 128), tone, dtype=np.float32)).astype(float) for tone in (-0.85, 0.85)]
+    dark, light = [
+        weave(np.full((128, 128), tone, dtype=np.float32)).astype(float)
+        for tone in (-0.85, 0.85)
+    ]
     assert np.diff(dark, axis=1).std() < 0.9 * np.diff(dark, axis=0).std()
     assert np.diff(light, axis=0).std() < 0.9 * np.diff(light, axis=1).std()
+
+
+def test_the_filmed_slit_does_not_leave_a_skin_coloured_stripe_on_the_cloth():
+    center = VIEWS[len(VIEWS) // 2]
+    color = np.full((250, 200, 3), (75, 66, 66), np.uint8)
+    color[209:247, 101:108] = (21, 26, 73)
+    gray = cv.cvtColor(color, cv.COLOR_BGR2GRAY)
+    frames = {center + i: gray for i in range(-RADIUS, RADIUS + 1)}
+    relief_and_dye = panel(frames, center, color)
+    vent = relief_and_dye[214:241, 103:106]
+    nearby = relief_and_dye[214:241, 89:92]
+    np.testing.assert_allclose(vent, nearby, atol=0.01)
+
+
+def test_gradual_tone_changes_do_not_draw_false_contours_on_the_cloth():
+    gradient = np.linspace(-1.4, 1.6, 240, dtype=np.float32)
+    woven = weave(np.broadcast_to(gradient, (256, 240)))
+    # Average over many crossings to measure the motif, not the yarn.
+    tone = cv.GaussianBlur(woven.mean(axis=0), (1, 13), 2.1).ravel()
+    assert np.max(np.maximum.accumulate(tone) - tone) < 2
 
 
 def test_uniform_cloth_has_no_dominant_grid_frequency():

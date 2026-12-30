@@ -92,10 +92,29 @@ def project_panel(sector, fraction, v):
 
 def panel(images, center, color):
     merged = register(images, center)
-    # A broad blur across the set, hem and belt seam produces a dark halo.
-    dark = images[center] < 125
+    # Flow can miss part of a narrow motif during the turn. Only the
+    # horizontal detail lost to that motion comes from the centre frame.
+    loss = images[center] - merged
+    merged += 1.19 * (loss - cv.GaussianBlur(loss, (7, 1), 1.35))
+    # Skin and lining are separate surfaces in the rig. Extend the cloth
+    # just above the filmed slit into its allowance, or a second opening
+    # stays on the fabric when the real vent moves.
     rows = np.arange(merged.shape[0])[:, None]
-    cloth = (((rows >= 16) | (rows <= 13)) & (rows <= 247) & dark).astype(np.float32)
+    rear = center == VIEWS[len(VIEWS) // 2]
+    if rear:
+        # In the original crop the opening starts at (104, 174).
+        depth = np.clip((rows - 174) / 74, 0, 1)
+        gap = 2.65 + 5.93 * depth - abs(np.arange(merged.shape[1]) - 104)
+        lining = (np.clip(gap * 0.5 + 1, 0, 1) * np.clip(depth * 16, 0, 1)).astype(
+            np.float32
+        )
+        merged += (np.roll(merged, 89, axis=0) - merged) * lining
+        color = color.astype(np.float32)
+        color += (np.roll(color, 89, axis=0) - color) * lining[..., None]
+    # A broad blur across the set, hem and belt seam produces a dark halo.
+    cloth = (((rows >= 16) | (rows <= 13)) & (rows <= 247) & (merged < 125)).astype(
+        np.float32
+    )
 
     def ground(sx, sy):
         mass = cv.GaussianBlur(cloth, (0, 0), sx, sigmaY=sy)
@@ -108,7 +127,10 @@ def panel(images, center, color):
     contrast = cv.GaussianBlur(np.square(yarn) * cloth, (0, 0), 10)
     backing = ground(24, 17)
     ribs = ground(3.6, 17) - backing
-    relief = (yarn + 1.2 * ribs + 0.44 * (backing - 67)) / np.sqrt(contrast + 62)
+    # Full-height bands are mostly illumination. Keeping all of them
+    # would pin a stripe to the moving cloth as the real folds swing.
+    ribs -= 0.25 * (ground(4, 47) - ground(24, 47))
+    relief = (yarn + 1.51 * ribs + 0.447 * (backing - 67)) / np.sqrt(contrast + 62)
     # The video subsamples chroma. Preserve only broad dye variation and
     # use luminance for the height field to avoid noisy coloured specks.
     tone = cv.GaussianBlur(color.astype(np.float32) * cloth[..., None], (0, 0), 2.25)
@@ -139,7 +161,9 @@ def unwrap(frames):
     # the joins would brighten them twice. Chroma needs no compensation.
     pattern = value[..., 0] / norm**0.31
     dye = value[..., 1:]
-    return pattern - pattern.mean(), dye - dye.mean(axis=(0, 1), dtype=np.float64).astype(np.float32)
+    return pattern - pattern.mean(), dye - dye.mean(
+        axis=(0, 1), dtype=np.float64
+    ).astype(np.float32)
 
 
 def weave(value, dye=None):
@@ -155,22 +179,27 @@ def weave(value, dye=None):
     tension = rng.standard_normal((*value.shape, 2), dtype=np.float32)
     bend = cv.GaussianBlur(tension, (0, 0), 4.2) * 12
     u, v = x + bend[..., 0], y + bend[..., 1]
-    warp = cv.GaussianBlur(fibers, (1, 19), 3.2)
-    weft = cv.GaussianBlur(fibers, (17, 1), 2.9)
+    warp = cv.GaussianBlur(fibers, (1, 21), 3.5)
+    weft = cv.GaussianBlur(fibers, (19, 1), 3.17)
     warp = cv.remap(warp, u, v, cv.INTER_CUBIC, borderMode=cv.BORDER_WRAP)
     weft = cv.remap(weft, u, v, cv.INTER_CUBIC, borderMode=cv.BORDER_WRAP)
-    ridge = value + 1.65 * (value - cv.GaussianBlur(value, (0, 0), 2.35))
-    exposed = 0.5 + 0.45 * np.tanh(ridge)
-    stitch = 3.06 * (warp * exposed + weft * (1 - exposed)) + 0.14 * fibers
+    ridge = value + 1.08 * (value - cv.GaussianBlur(value, (0, 0), 2.35))
+    # Shorter runs across the hips cover fewer source pixels per radian.
+    # Restore horizontal contrast along the side panels only.
+    side = np.sin(2 * np.pi * x / value.shape[1]) ** 2
+    ridge += 1.23 * side * (value - cv.GaussianBlur(value, (19, 1), 3.12))
+    # The lighting of a long fold cannot change which yarn passes above.
+    local = ridge - 0.7 * cv.GaussianBlur(value, (0, 0), 8)
+    exposed = 0.5 + 0.44 * np.tanh(local)
+    stitch = 3.23 * (warp * exposed + weft * (1 - exposed)) + 0.108 * fibers
+    # Recover the thread crossings without outlining the whole motif.
+    stitch += 0.412 * (stitch - cv.GaussianBlur(stitch, (0, 0), 1.15))
     lift = np.tanh(3.6 * ridge + 0.56 * stitch)
     twill = np.cos(np.pi * 0.5 * (u + v) + 0.58 * stitch)
-    # Only the exposed edge catches light. Mirroring the highlight into
-    # each recess turns the pattern into bright and dark dots.
-    edge = np.exp(-np.square((ridge - 0.82 + 0.048 * stitch) / 0.18))
-    raised = 0.63 * ridge + 0.085 * lift + 1.32 * (edge - 0.078) + 0.072 * (ridge**2 - 1.5)
+    raised = 0.668 * ridge + 0.092 * lift + 0.073 * (ridge**2 - 1.5)
     # The sRGB texture stores a relative reflectance. Its linear average
     # is held fixed, so lower mip levels preserve the original dye.
-    reflectance = 1 + 0.335 * raised + 0.145 * stitch + 0.072 * twill * lift
+    reflectance = 1 + 0.335 * raised + 0.14 * stitch + 0.082 * twill * lift
     linear = 0.22 * np.clip(reflectance, 0.21, 2.35)
     has_dye = dye is not None
     if has_dye:
