@@ -401,8 +401,9 @@ const faceColor = /* glsl */ `
   neckRelief += swallow*(.136*exp(-dot(larynx,larynx))-.214*exp(-pow(abs(larynx.y-1.17),2.)-.6*larynx.x*larynx.x));
   #ifdef NEWS_CREW_NAPE
     // ADの首筋は形状自体がくぼみを持つ。色でも谷を描くと顎下の影と重なる。
-    neckRelief *= .53;
-    recess *= .58;
+    albedo *= 1.+.065*jawShade*underside;
+    neckRelief *= .41;
+    recess *= .49;
   #endif
   albedo *= (1.+neckRelief)*(1.-vec3(.44,.53,.57)*rimOcclusion
     -vec3(.215,.265,.32)*recess*(1.-sub*.65+.36*vJaw));
@@ -456,7 +457,7 @@ const faceColor = /* glsl */ `
   float relief = (.48*(skinGrain.b-.496)+.61*(lobule.b-.495))*skinDetail;
   float flushVariation = ((dermis.r-.5)+.74*(detail.r-.5))*(1.-.42*cheek)*(1.+.31*mainAnchor);
   #ifdef NEWS_CREW_NAPE
-    flushVariation *= 1.-.53*neck;
+    flushVariation *= 1.-.64*neck;
   #endif
   float capillary = surfaceMask*(1.-lip)*(cheek+.76*nose)*front;
   diffuseColor.rgb *= vec3(1.) + surfaceMask*vec3(.20,1.04,1.26)*flushVariation
@@ -1738,10 +1739,14 @@ export function personMaterial(
            float fringeShade = (1.-smoothstep(-38.,-10.,p.z))*(1.-earTissue)
              *(1.-smoothstep(-5.,22.,throatHeight-ends+3.*(detail.g-.5)));
            // 直射光を足すと振り向いた時にも顎下が光る。暗い側は間接光で補う。
-           float shade = neck*(1.-earTissue)*smoothstep(-17.,21.,p.z)
-             *(1.-smoothstep(.18,.72,light.r/max(.02,diffuseColor.r)));
-           reflectedLight.indirectDiffuse *= 1.+vec3(.54,.75,.84)*shade;
-           reflectedLight.directSpecular *= (1.-.48*belowHair)*(1.-.75*fringeShade);
+           float shade = max(.84*underside,neck)*(1.-earTissue)*smoothstep(-27.,19.,p.z)
+             *(1.-smoothstep(.17,.66,light.r/max(.02,diffuseColor.r)));
+           reflectedLight.indirectDiffuse *= 1.+vec3(.72,.78,.81)*shade;
+           // 頬の色マスクは額と対称なので、目の下から顎先までの反射に限る。
+           float chinSheen = front*(1.-lip)*(1.-cavity)*smoothstep(9.,23.,throatHeight)*max(cheek,chinPad);
+           reflectedLight.directDiffuse *= 1.-.103*chinSheen*smoothstep(.27,.68,light.r);
+           reflectedLight.indirectSpecular *= 1.-.18*chinSheen;
+           reflectedLight.directSpecular *= (1.-.48*belowHair)*(1.-.75*fringeShade)*(1.-.39*chinSheen);
            reflectedLight.directDiffuse *= 1.-vec3(.18,.34,.49)*cool;
            reflectedLight.indirectDiffuse *= 1.-vec3(.11,.24,.39)*cool;
            reflectedLight.directDiffuse *= 1.-.54*fringeShade;
