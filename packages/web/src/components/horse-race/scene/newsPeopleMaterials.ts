@@ -399,6 +399,11 @@ const faceColor = /* glsl */ `
   vec2 larynx = vec2(p.x+1.2,throatHeight-126.+3.*vJaw)/vec2(12.,8.5);
   float swallow = neck*smoothstep(11.,36.,p.z)*(1.-.77*sub);
   neckRelief += swallow*(.136*exp(-dot(larynx,larynx))-.214*exp(-pow(abs(larynx.y-1.17),2.)-.6*larynx.x*larynx.x));
+  #ifdef NEWS_CREW_NAPE
+    // ADの首筋は形状自体がくぼみを持つ。色でも谷を描くと顎下の影と重なる。
+    neckRelief *= .53;
+    recess *= .58;
+  #endif
   albedo *= (1.+neckRelief)*(1.-vec3(.44,.53,.57)*rimOcclusion
     -vec3(.215,.265,.32)*recess*(1.-sub*.65+.36*vJaw));
   float age = .23+.77*uClose.w;
@@ -450,6 +455,9 @@ const faceColor = /* glsl */ `
   float pore = (1.-smoothstep(.397,.501,detail.g)+.52*follicle)*skinDetail;
   float relief = (.48*(skinGrain.b-.496)+.61*(lobule.b-.495))*skinDetail;
   float flushVariation = ((dermis.r-.5)+.74*(detail.r-.5))*(1.-.42*cheek)*(1.+.31*mainAnchor);
+  #ifdef NEWS_CREW_NAPE
+    flushVariation *= 1.-.53*neck;
+  #endif
   float capillary = surfaceMask*(1.-lip)*(cheek+.76*nose)*front;
   diffuseColor.rgb *= vec3(1.) + surfaceMask*vec3(.20,1.04,1.26)*flushVariation
     + capillary*vec3(.026,-.014,-.015) + skinDetail*((skinGrain.r-.498)+.97*(lobule.r-.499))*vec3(.55,.87,.95)
@@ -1708,6 +1716,7 @@ export function personMaterial(
   });
   if (face) {
     material.defines.USE_UV1 = "";
+    if (crew) material.defines.NEWS_CREW_NAPE = "";
     const applyDetail = material.onBeforeCompile;
     material.onBeforeCompile = (shader, renderer) => {
       applyDetail.call(material, shader, renderer);
@@ -1717,7 +1726,27 @@ export function personMaterial(
          float inEar = earTissue*smoothstep(.006,.183,earCanal);
          reflectedLight.directSpecular *= 1.-.88*inEar;
          reflectedLight.indirectSpecular *= 1.-.77*inEar;
-         reflectedLight.directDiffuse *= 1.-vec3(.12,.237,.36)*inEar;`
+         reflectedLight.directDiffuse *= 1.-vec3(.12,.237,.36)*inEar;
+         #ifdef NEWS_CREW_NAPE
+           // 襟足では逆光の青が強く、顔と同じ肌でも白く抜ける。暖かな主光側は残す。
+           float belowHair = neck*(1.-earTissue)*(1.-smoothstep(-49.,21.,p.z));
+           vec3 light = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+           float cool = belowHair*smoothstep(.235,.525,light.b/max(.02,light.r));
+           // 髪全体の影を増やすと顔も沈む。毛先の下位5%を結ぶ弧から離すほど薄くする。
+           float templeArc = max(0.,abs(p.x)-39.);
+           float ends = 75.8-.003*p.x*p.x-.03*templeArc*templeArc;
+           float fringeShade = (1.-smoothstep(-38.,-10.,p.z))*(1.-earTissue)
+             *(1.-smoothstep(-5.,22.,throatHeight-ends+3.*(detail.g-.5)));
+           // 直射光を足すと振り向いた時にも顎下が光る。暗い側は間接光で補う。
+           float shade = neck*(1.-earTissue)*smoothstep(-17.,21.,p.z)
+             *(1.-smoothstep(.18,.72,light.r/max(.02,diffuseColor.r)));
+           reflectedLight.indirectDiffuse *= 1.+vec3(.54,.75,.84)*shade;
+           reflectedLight.directSpecular *= (1.-.48*belowHair)*(1.-.75*fringeShade);
+           reflectedLight.directDiffuse *= 1.-vec3(.18,.34,.49)*cool;
+           reflectedLight.indirectDiffuse *= 1.-vec3(.11,.24,.39)*cool;
+           reflectedLight.directDiffuse *= 1.-.54*fringeShade;
+           reflectedLight.indirectDiffuse *= 1.-.32*fringeShade;
+         #endif`
       );
       shader.vertexShader =
         "varying vec2 vAnatomy, vLid; varying float vJaw, vLipStretch;\n" +
