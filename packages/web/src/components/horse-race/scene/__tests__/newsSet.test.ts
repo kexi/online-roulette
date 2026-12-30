@@ -6,6 +6,7 @@ import { expandNormals } from "../models";
 import { cameraPose, studioView } from "../newsCameras";
 import { modelBytes } from "./modelBytes";
 import { sampleActors } from "../../../../../tools/newsSampleActors";
+import { previewSeat } from "../../../../../tools/newsSeatView";
 import { sampleAction } from "../newsActions";
 
 let studio: THREE.Group;
@@ -122,6 +123,77 @@ it("椅子の中央は着席時の支持面を保ち、両縁に向かって高�
     expect(height(0)).toBeCloseTo(0.56, 4);
     expect(height(-0.22)).toBeGreaterThan(height(0));
     expect(height(0.22)).toBeGreaterThan(height(0));
+  }
+});
+
+it("試着の座面は腰から前端と側面へたわみが弱まり、立つと元に戻る。放送用の座面は動かない", () => {
+  const live = object("ChairL");
+  const chair = live.clone();
+  chair.position.set(0, 0, 0);
+  chair.updateMatrixWorld(true);
+  const settle = previewSeat(chair);
+  const height = (x: number, z = 0) => down(x, z).intersectObject(chair)[0].point.y;
+  const edge = height(0.22, 0.09);
+  const thigh = height(0.08, 0.175);
+  for (const [subject, sink] of [
+    ["AnchorM", 0.047],
+    ["AD", 0.031],
+    ["AnchorF", 0.007],
+  ] as const) {
+    settle(subject, 0);
+    expect(0.48 - height(0)).toBeCloseTo(sink, 2);
+    const sideDrop = edge - height(0.22, 0.09);
+    const skirt = subject === "AnchorF";
+    if (skirt) {
+      expect(sideDrop).toBeCloseTo(0, 5);
+    } else {
+      const frontDrop = thigh - height(0.08, 0.175);
+      expect(sideDrop).toBeGreaterThan(0.003);
+      expect(sideDrop).toBeLessThan(0.012);
+      expect(frontDrop).toBeGreaterThan(sideDrop);
+      expect(frontDrop).toBeLessThan(sink * 0.6);
+    }
+    settle(subject, 0.08);
+    expect(height(0)).toBeGreaterThan(0.48 - sink);
+    expect(height(0)).toBeLessThan(0.48);
+    settle(subject, 1);
+    expect(height(0)).toBeCloseTo(0.48, 5);
+    expect(height(0.22, 0.09)).toBeCloseTo(edge, 5);
+    expect(height(0.08, 0.175)).toBeCloseTo(thigh, 5);
+  }
+  expect(down(-0.85, -0.55).intersectObject(live)[0].point.y).toBeCloseTo(0.56, 5);
+  const front = new THREE.Raycaster(new THREE.Vector3(-0.85, 0.52, 0), new THREE.Vector3(0, 0, -1));
+  expect(front.intersectObject(live)[0].point.z).toBeCloseTo(-0.31, 4);
+});
+
+it("座る途中と立つ途中に垂れたスカートの裾が座面の前端を横切らない", async () => {
+  const chair = object("ChairL").clone();
+  chair.position.set(0, 0, 0);
+  chair.updateMatrixWorld(true);
+  const settle = previewSeat(chair);
+  const front = new THREE.Raycaster(new THREE.Vector3(0, 0.44, 0.4), new THREE.Vector3(0, 0, -1));
+  const cast = await sampleActors();
+  try {
+    const actor = cast.actors[1];
+    const skirt = actor.group.getObjectByName("Skirt") as THREE.SkinnedMesh;
+    const point = new THREE.Vector3();
+    for (const t of [1.2, 4.6]) {
+      const pose = sampleAction("sit", t);
+      settle("AnchorF", pose.stand);
+      actor.update(0, pose);
+      actor.group.updateMatrixWorld(true);
+      const local = actor.group.matrixWorld.clone().invert().multiply(skirt.matrixWorld);
+      let rearHem = Infinity;
+      for (let i = 0; i < skirt.geometry.attributes.position.count; i++) {
+        skirt.getVertexPosition(i, point).applyMatrix4(local);
+        const nearSeat = point.y >= 0.4 && point.y <= 0.48;
+        if (nearSeat) rearHem = Math.min(rearHem, point.z);
+      }
+      expect(Number.isFinite(rearHem)).toBe(true);
+      expect(rearHem).toBeGreaterThan(front.intersectObject(chair)[0].point.z);
+    }
+  } finally {
+    cast.dispose();
   }
 });
 

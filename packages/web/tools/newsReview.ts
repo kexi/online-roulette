@@ -1,9 +1,10 @@
+import { previewSeat } from "./newsSeatView";
 import { hairInspector } from "./newsHairView";
 import { gazeInspector } from "./newsGazeView";
 import { sampleExpression } from "./newsExpressions";
 import { turntableAngle, turntableHead, turntableTime } from "./newsTurntable";
 import { tissueInspector } from "./newsTissueView";
-import { stride, cycleSeconds, type NewsAction } from "../src/components/horse-race/scene/newsActions";
+import { sampleAction, stride, cycleSeconds, type NewsAction } from "../src/components/horse-race/scene/newsActions";
 import { sampleFrame } from "../src/components/horse-race/scene/newsDance";
 import { loadChoreography } from "../src/components/horse-race/scene/newsEnding";
 import { showPerformer } from "../src/components/horse-race/scene/newsInShot";
@@ -142,6 +143,7 @@ cyclorama.colorSpace = THREE.SRGBColorSpace;
 const backdrop = new THREE.Color("#687380");
 const background = studio.scene.background;
 const chair = studio.scene.getObjectByName("ChairL")!.clone();
+const settleSeat = previewSeat(chair);
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.ShadowMaterial({ opacity: 0.35 }));
 floor.rotation.x = -Math.PI / 2;
 floor.receiveShadow = true;
@@ -438,6 +440,7 @@ function draw(now: number) {
     chair.position.copy(subjectRoot.position);
     chair.rotation.copy(subjectRoot.rotation);
     if (crew) chair.translateX(crewSeatX).translateZ(-0.36);
+    if (chair.visible) settleSeat(subject, sampleAction("sit", actionTime, crew).stand);
     grid.position.y = floor.position.y = subjectRoot.position.y;
   }
   const width = canvas.clientWidth,
