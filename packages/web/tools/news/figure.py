@@ -280,6 +280,13 @@ def fit_crew_underarm(body, base, turn, seam, average):
     base[:, 0] -= np.sign(base[:, 0]) * 0.014 * pressure * free
     base[:, 2] += depth * free * (0.014 * ease(-z, 0.014, 0.082) - 0.010 * ease(z, 0.022, 0.078))
 
+    # Spread the change of curvature over the adjoining rings, or all
+    # the stretch of an abducted arm ends up in the last axillary edge.
+    transition = ease(turn, 0.35, 0.75) * ease(turn, 1.76, 1.32)
+    transition *= ease(y, -0.14, -0.08) * ease(y, 0.012, -0.025) * free
+    for _ in range(6):
+        base += (average @ base - base) * (0.46 * transition[:, None])
+
 
 def fit_shoulders(body, base, binding, blend, skin):
     # The jacket cutting plane passes through the deltoid. Keep the original
