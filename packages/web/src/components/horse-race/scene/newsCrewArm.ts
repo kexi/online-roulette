@@ -72,6 +72,8 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     .projectOnPlane(lower)
     .normalize()
     .applyQuaternion(unbend);
+  const palm = upper.clone().cross(radial).multiplyScalar(Math.sign(arm.start.x));
+  const thenar = radial.clone().multiplyScalar(0.74).addScaledVector(palm, 0.67);
   const inside = lower.clone().projectOnPlane(upper).normalize();
   const crease = lower.clone().sub(upper).normalize();
   const outside = lower.clone().cross(upper).normalize();
@@ -100,9 +102,18 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     const along = folded.dot(upper);
     const r = Math.sqrt(Math.max(0.000001, folded.lengthSq() - along * along));
     const distal = smoothstep(span, 0.24, 0.55) * (1 - smoothstep(span, 0.7, 0.98));
-    const ellipse = (folded.dot(radial) / r) ** 2;
+    const thumb = folded.dot(radial) / r;
+    const ellipse = thumb * thumb;
     const contour = 0.037 - 0.0131 * smoothstep(span, 0.24, 0.91) + 0.0056 * ellipse * smoothstep(span, 0.38, 0.82);
-    const fullness = t > joint ? 0.78 * distal * (contour / r - 1) : 0;
+    // 親指の側面を一様に太らせると、横から見た手関節にこぶができる。
+    // 前腕の橈骨側から母指球に向きを移し、掌の固定点に達する前に補正を抜く。
+    const ridge = smoothstep(span, 0.43, 0.67) * (1 - smoothstep(span, 0.69, 0.89)) * smoothstep(thumb, 0.03, 0.56);
+    const heel =
+      smoothstep(span, 0.69, 0.96) *
+      (1 - smoothstep(span, 0.96, 1.08)) *
+      (1 - smoothstep(weight, 0.82, 1)) *
+      smoothstep(folded.dot(thenar) / r, 0.62, 0.97);
+    const fullness = t > joint ? 0.78 * distal * (contour / r - 1) + 0.064 * ridge + 0.096 * heel : 0;
     const side = Math.sign(t - joint) * smoothstep(Math.abs(t - joint), 0.033, 0.11);
     return {
       weight,

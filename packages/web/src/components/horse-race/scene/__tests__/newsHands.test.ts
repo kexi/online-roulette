@@ -457,6 +457,23 @@ it("ADが肘を深く曲げても、上腕の後ろが二つ目の肘のよう�
   expect(Math.abs(center - ends)).toBeLessThan(0.004);
 });
 
+it("ADが掌を返しても親指側だけが手首の手前で急に細くならない", () => {
+  for (const [frame, side] of [
+    [513, "R"],
+    [585, "L"],
+  ] as const) {
+    const skin = skinAt(cast.actors[2], sampleFrame(dance, frame).actors[2]);
+    const { wrist, lower, hand, joint } = armPose(skin, side);
+    const axis = lower.add(hand).normalize();
+    const radial = joint("Index1").sub(joint("Little1")).projectOnPlane(axis).normalize();
+    const [forearm, base, palm] = [-45, -25, -5].map(armSection(skin)(wrist, axis, radial));
+    const label = frame + side;
+    expect(base, label).toBeGreaterThan(0.0255);
+    expect(base, label).toBeLessThan(0.03);
+    expect(Math.abs((forearm + palm) / 2 - base), label).toBeLessThan(0.002);
+  }
+});
+
 it("ADが右肘を最も深く曲げても、肘の内側で上腕と前腕の表面が交差しない", () => {
   const skin = skinAt(cast.actors[2], sampleFrame(dance, 26).actors[2]);
   const section = armSection(skin);
