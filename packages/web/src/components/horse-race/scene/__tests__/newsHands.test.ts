@@ -476,6 +476,38 @@ it("ADが掌を返しても親指側だけが手首の手前で急に細くな�
   }
 });
 
+it("ADが深く肘を曲げる途中で、折り目の奥に丸い隙間が残らない", async () => {
+  // 共用の役者を進めると、後続の袖と呼吸の位相まで変わる。
+  const dancers = await sampleActors();
+  try {
+    for (const [frame, side] of [
+      [24, "R"],
+      [26, "R"],
+      [596, "L"],
+      [598, "L"],
+      [600, "L"],
+    ] as const) {
+      const skin = skinAt(dancers.actors[2], sampleFrame(dance, frame).actors[2]);
+      const section = armSection(skin);
+      const { elbow, upper, lower } = armPose(skin, side);
+      const inside = lower.clone().sub(upper).normalize();
+      const across = upper.clone().add(lower).normalize();
+      const forearm = section(elbow, inside, across);
+      const biceps = section(elbow, inside, across.clone().negate());
+      const upperGap = biceps(75);
+      const lowerGap = forearm(75);
+      const crease = upperGap + lowerGap;
+      const touching = upper.angleTo(lower) > 2.3;
+      const label = frame + side;
+      expect(Math.min(upperGap, lowerGap), label).toBeGreaterThan(0.0002);
+      expect(crease, label).toBeLessThan(biceps(90) + forearm(90));
+      if (touching) expect(crease, label).toBeLessThan(0.003);
+    }
+  } finally {
+    dancers.dispose();
+  }
+});
+
 it("ADが右肘を最も深く曲げても、肘の内側で上腕と前腕の表面が交差しない", () => {
   const skin = skinAt(cast.actors[2], sampleFrame(dance, 26).actors[2]);
   const section = armSection(skin);

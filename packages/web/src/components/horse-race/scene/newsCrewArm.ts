@@ -37,7 +37,8 @@ function pressFold(
   const overlap = 0.002 - Math.sign(side) * compressed;
   const repel = overlap > 0.005 ? overlap : Math.max(0, overlap + 0.005) ** 2 / 0.02;
   const touch = compressed + side * closed * repel * reach;
-  const force = closed * reach * smoothstep(height, 0.066, 0.082);
+  // 奥の皮膚を残して手前から寄せると、横から見た折り目が袋状に開く。
+  const force = closed * reach * smoothstep(height, 0.061, 0.077);
   const center = 1 - smoothstep(lateralSq, 0.004 ** 2, 0.00042);
   const sealing = 0.88 * center * force * (1 - smoothstep(Math.abs(touch), 0.003, 0.019));
   return touch + (0.00065 * side - touch) * sealing;
@@ -167,7 +168,8 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     // 深く曲げると上腕と前腕が接する。内側まで骨と一緒に回すと
     // 接触する皮膚が突き抜けるため、そこだけ曲げ角の二等分面に沿わせる。
     const compression = Math.max(0, angle - held + 0.21) / Math.max(angle, 1);
-    const closed = smoothstep(angle, 2.19, 2.52);
+    // 最大屈曲まで待つと、前腕を返さない側だけ上腕の肉付きが遅れて戻る。
+    const closed = smoothstep(angle, 2.09, 2.36);
     along.addVectors(upper, forearm).normalize();
     inward.subVectors(forearm, upper).normalize();
     const half = Math.sin(angle / 2);
