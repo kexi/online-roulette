@@ -6,7 +6,7 @@ const { smoothstep } = MathUtils;
 // 同じ高さの肘でも、胸を横切るときだけ肩甲骨が前へ回る。
 // 服と筋肉が別の可動域を使うと、片方だけが早く張り出す。
 export function crewShoulderReach(axis: Vector3, sign: number, down: number) {
-  const across = 1 - smoothstep(axis.x * sign, -0.095, 0.24);
+  const across = 1 - smoothstep(axis.x * sign, 0.08, 0.3);
   return down * smoothstep(axis.z, 0.15, 0.43) * across;
 }
 

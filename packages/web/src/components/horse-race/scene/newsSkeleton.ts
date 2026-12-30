@@ -249,10 +249,12 @@ class Side {
       const down = 1 - smoothstep(axis.y, -0.77, 0.08);
       const scale = 1 - 0.22 * down;
       const flex = crewShoulderReach(axis, this.sign, down);
+      // 胸を横切ると三角筋の前部が縮む。袖だけを詰めると
+      // 腕を引き戻す途中で後部が布を突き抜ける。
       this.deltoid.position.copy(this.arm.first.position);
-      this.deltoid.position.y -= 0.022 * down;
-      this.deltoid.position.x += this.sign * (0.002 * down - 0.008 * flex);
-      this.deltoid.position.z += 0.01 * flex;
+      this.deltoid.position.y -= 0.022 * down - 0.003 * flex;
+      this.deltoid.position.x += this.sign * (0.002 * down - 0.016 * flex);
+      this.deltoid.position.z += 0.012 * flex;
       this.deltoid.scale.set(scale, scale, 1);
       this.deltoid.rotateZ(this.sign * 0.06 * down);
     }

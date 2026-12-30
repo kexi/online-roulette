@@ -591,6 +591,28 @@ it("ADが横に腕を上げても袖山が肩から離れず、脇側には布�
   }
 });
 
+it("ADが腕を胸へ寄せると、鎖骨から斜め上に張り出す袖山が18mm以内に収まる", () => {
+  const actor = cast.actors[2];
+  const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
+  const { restPosition } = sleeve.geometry.attributes;
+  const point = new Vector3();
+  for (const frame of [511, 513, 515]) {
+    const skin = skinAt(actor, sampleFrame(dance, frame).actors[2]);
+    const { shoulder } = armPose(skin, "R");
+    const clavicle = skin.skeleton.getBoneByName("ClavicleR")!;
+    const outward = new Vector3(-1, 1, 0).normalize().transformDirection(clavicle.matrixWorld);
+    let height = -Infinity;
+    for (let i = 0; i < restPosition.count; i++) {
+      const right = restPosition.getX(i) < 0;
+      if (!right) continue;
+      sleeve.getVertexPosition(i, point).applyMatrix4(sleeve.matrixWorld).sub(shoulder);
+      height = Math.max(height, point.dot(outward));
+    }
+    expect(height, String(frame)).toBeGreaterThan(0);
+    expect(height, String(frame)).toBeLessThan(0.018);
+  }
+});
+
 it("ADが腕を寄せても、肩甲骨の上で身頃の一辺だけが倍以上に伸びない", () => {
   const actor = cast.actors[2];
   const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;

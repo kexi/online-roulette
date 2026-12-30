@@ -250,9 +250,11 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     if (brace) envelope.measure(local, shoulder.quaternion);
     const clearance = 0.006 + 0.003 * smoothstep(axis.z, 0.1, 0.47) + 0.0015 * flex;
 
-    // 腕を胸へ寄せると袖の外側が張る。直立時と同じ量を絞ると
-    // 三角筋の下で急に細くなり、肩だけが球のように見える。
-    const taper = (0.008 - 0.006 * flex) * down;
+    // 袖全体を細くすると三角筋の下にくびれが残る。
+    // 腕を内側に寄せたときは袖山の高さと幅を一緒に抑える。
+    const taper = (0.008 - 0.002 * flex) * down;
+    const capWidth = (0.024 - 0.015 * flex - 0.0045 * smoothstep(axis.z, 0.14, 0.46)) * down;
+    const capHeight = (0.0215 - 0.013 * flex) * down + 0.004 * spread + 0.0035 * horizontal;
     const release = 7 + 3 * spread + 1.9 * horizontal;
     for (const { root, front: c, ids, crown, lower, wrinkle, fold, pinchEase, rear } of columns) {
       shirt.getVertexPosition(root, start).applyMatrix4(local);
@@ -264,13 +266,8 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
       const pinch = 1 - smoothstep(span, 0.059, 0.147);
       curve
         .copy(out)
-        .multiplyScalar(
-          (0.024 - 0.006 * flex - 0.0045 * smoothstep(axis.z, 0.14, 0.46)) * crown * down - 0.015 * lower * spread
-        )
-        .addScaledVector(
-          up,
-          (0.0215 * down + 0.004 * spread + 0.0035 * horizontal) * crown + 0.016 * lower * spread + 0.005 * c * c * down
-        )
+        .multiplyScalar(capWidth * crown - 0.015 * lower * spread)
+        .addScaledVector(up, capHeight * crown + 0.016 * lower * spread + 0.005 * c * c * down)
         .addScaledVector(front, (0.004 + 0.0015 * down) * c);
       const contact = smoothstep(axis.z, 0.06, 0.44) * down * smoothstep(c, 0.32, 0.96);
       for (let i = 1; i < outer; i++) {
@@ -286,12 +283,12 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
           const shelf = smoothstep(i, 7.1, 11.3) * (1 - smoothstep(i, 11.3, join));
           goal.addScaledVector(up, 0.00385 * horizontal * crown * shelf);
         } else goal.copy(p);
-        goal.addScaledVector(out, -taper * crown * smoothstep(i, 5, 12) * (1 - smoothstep(i, 12, outer)));
+        goal.addScaledVector(out, -taper * crown * smoothstep(i, 7, 12) * (1 - smoothstep(i, 12, outer)));
         goal.lerp(edge.lerpVectors(start, tipOuter, i / outer), pinch);
         const fullness = smoothstep(i, 0, 5) * (1 - smoothstep(i, 9, outer));
         goal.addScaledVector(front, fullness * (0.009 * contact * pinchEase + 0.0033 * down * c * fold[i]));
         goal.addScaledVector(out, -fullness * 0.002 * contact * pinchEase);
-        goal.addScaledVector(front, 0.016 * flex * rear * smoothstep(i, 0, 8) * (1 - smoothstep(i, 10, outer)));
+        goal.addScaledVector(front, 0.014 * flex * rear * smoothstep(i, 0, 8) * (1 - smoothstep(i, 10, outer)));
         if (brace) {
           p.subVectors(goal, pivot).applyQuaternion(shoulder.quaternion);
           const push = envelope.support(p, i, brace, clearance, flex);
