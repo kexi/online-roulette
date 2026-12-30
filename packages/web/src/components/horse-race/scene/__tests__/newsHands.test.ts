@@ -501,7 +501,14 @@ it("ADが深く肘を曲げる途中で、折り目の奥に丸い隙間が残�
       const label = frame + side;
       expect(Math.min(upperGap, lowerGap), label).toBeGreaterThan(0.0002);
       expect(crease, label).toBeLessThan(biceps(90) + forearm(90));
-      if (touching) expect(crease, label).toBeLessThan(0.003);
+      if (!touching) continue;
+      expect(crease, label).toBeLessThan(0.003);
+      const lateral = upper.clone().cross(lower).normalize();
+      const edge = elbow.clone().addScaledVector(lateral, side === "R" ? 0.022 : -0.022);
+      const upperEdge = section(edge, inside, across.clone().negate())(80);
+      const lowerEdge = section(edge, inside, across)(80);
+      expect(Math.min(upperEdge, lowerEdge), label).toBeGreaterThan(0.0002);
+      expect(upperEdge + lowerEdge, label).toBeLessThan(0.003);
     }
   } finally {
     dancers.dispose();

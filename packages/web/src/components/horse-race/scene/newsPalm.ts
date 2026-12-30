@@ -231,7 +231,9 @@ export const armPattern = /* glsl */ `
     float cap = outside*pad(vec2(x+2.,y-3.),vec2(25.,30.));
     float crook = inside*pad(vec2(x,y+3.),vec2(28.,17.));
     float arc = y+2.-.19*x+.006*x*x+.53*sin(.32*x)+noise;
-    float crease = crook*(groove(arc,1.16)+.59*groove(arc+4.1-.15*x,.63));
+    // 肘窩の外まで同じ濃さで溝を描くと、横から縫い目のように見える。
+    float fold = crook*(1.-smoothstep(13.,32.,abs(x)));
+    float crease = fold*(groove(arc,1.16)+.59*groove(arc+4.1-.15*x,.63));
     float tip = y+.16*x+.013*x*x+noise;
     float crinkle = cap*(groove(tip+4.,.74)+.72*groove(tip-2.4+.08*x,.65)+.56*groove(tip-6.,.53));
     // 肘窩から前腕へ続く静脈と、手首に向かって細くなる伸筋腱。

@@ -22,7 +22,7 @@ interface Arm {
 const joint = 32 / 56;
 
 // 面の交差を防ぐだけでは、肘の内側に黒い隙間が残る。深く曲げるときは
-// 折り目の両側だけを二等分面から0.65mmの位置まで寄せる。
+// 折り目の両側だけを二等分面から約0.5mmの位置まで寄せる。
 function pressFold(
   x: number,
   y: number,
@@ -39,9 +39,9 @@ function pressFold(
   const touch = compressed + side * closed * repel * reach;
   // 奥の皮膚を残して手前から寄せると、横から見た折り目が袋状に開く。
   const force = closed * reach * smoothstep(height, 0.061, 0.077);
-  const center = 1 - smoothstep(lateralSq, 0.004 ** 2, 0.00042);
-  const sealing = 0.88 * center * force * (1 - smoothstep(Math.abs(touch), 0.003, 0.019));
-  return touch + (0.00065 * side - touch) * sealing;
+  const center = 1 - smoothstep(lateralSq, 0.006 ** 2, 0.00062);
+  const sealing = 0.93 * center * force * (1 - smoothstep(Math.abs(touch), 0.003, 0.019));
+  return touch + (0.00049 * side - touch) * sealing;
 }
 
 export function crewArm(mesh: SkinnedMesh, arm: Arm) {
@@ -225,15 +225,28 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
         const pressure = weight * smoothstep(depth, -0.024, 0.013) * smoothstep(y, 0.012, 0.052);
         const volume = pressure * Math.exp(-(((y - 0.071) / 0.042) ** 2));
         const settle = Math.exp(-(((y - 0.05) / 0.044) ** 2) - (x / 0.037) ** 2);
-        if (closed) {
-          // 肘の正面へ一律に厚みを足すと、畳んだ腕の横にくびれが残る。
-          const pad = Math.exp(-(((y - 0.054) / 0.031) ** 2) - (x / 0.027) ** 2);
-          p.addScaledVector(bendAxis, lateral * 0.21 * closed * weight * pad);
-        }
         p.addScaledVector(inward, (relief + ulna) * opening + (0.013 - 0.002 * closed) * pressure * settle);
         // 深く畳んだときも谷底は動かさない。面が向き合った部分だけを寄せる。
         const gather = x - (0.018 + 0.022 * compression) * volume * Math.tanh(x / 0.028);
-        const separation = closed ? pressFold(gather, y, p.dot(inward), lateralSq, volume, closed, sample) : gather;
+        const height = p.dot(inward);
+        const separation = closed ? pressFold(gather, y, height, lateralSq, volume, closed, sample) : gather;
+        // 中央だけを寄せると、横からは上腕と前腕の間が楔形に抜けて見える。
+        // 接触部の両脇に厚みを戻し、二等分面のすぐ近くには折り目を残す。
+        const band = closed * smoothstep(height, 0.029, 0.05) * (1 - smoothstep(height, 0.072, 0.111));
+        if (band) {
+          const flank = Math.abs(lateral);
+          const fold = Math.exp(-((separation / 0.022) ** 2));
+          const tissue = band * sample.reach * fold * smoothstep(flank, 0.001, 0.015);
+          const contact = tissue * (1 - smoothstep(flank, 0.024, 0.039));
+          // 上腕と前腕で太い側が逆になるため、同じ半径で押すとこぶが残る。
+          const slope = 0.003 * Math.tanh(separation / 0.016);
+          const radius = lateral * arm.start.x > 0 ? 0.038 - slope : 0.0295 + slope;
+          const gap = radius - flank;
+          const fill = 0.5 * (gap + Math.sqrt(gap * gap + 0.003 ** 2));
+          p.addScaledVector(inward, 0.006 * contact);
+          p.addScaledVector(along, -0.54 * contact * separation * fold);
+          p.addScaledVector(bendAxis, 0.8 * Math.sign(lateral) * tissue * fill);
+        }
         p.addScaledVector(along, (relief - ulna) * half + separation - x);
       }
       p.toArray(points, 3 * k);
