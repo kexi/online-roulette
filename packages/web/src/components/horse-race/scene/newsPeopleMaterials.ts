@@ -846,10 +846,11 @@ const dressShirt = /* glsl */ `
     detail.a += .074*stitch-.12*hem;
     if(cuff>.5){
       float angle = ${cutAngle};
-      float back = 1.-smoothstep(-.00065,0.,vCut.w);
+      // 裏へ折った縫い代まで表の反射を残すと、腕を上げたとき白い輪に見える。
+      float back = 1.-smoothstep(-.00022,-.000025,vCut.w);
       float edge = exp(-abs(vCut.w)*810.);
       float seam = exp(-abs(vCut.w-.0028)*1800.)*(.55+.45*cos(53.*angle));
-      diffuseColor.rgb *= 1.-.30*back-.12*edge-.16*seam;
+      diffuseColor.rgb *= 1.-.73*back-.12*edge-.16*seam;
       detail.a -= .15*seam+.11*edge;
     }
     if (vCut.z<-.5) {

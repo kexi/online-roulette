@@ -47,8 +47,8 @@ function sleeveTuck(row: number, phi: number, sign: number) {
 
 // 前腕の座標で手首近くの皮膚を計測する。手のひら全体を当たり判定に
 // 含めると、指を曲げるだけで袖口まで膨らむ。
-function wristContact(mesh: SkinnedMesh, arm: Arm, facing?: Vector3[], opening?: Vector3[]) {
-  const shirt = !!opening;
+function wristContact(mesh: SkinnedMesh, fit: Lift, blouse: boolean, shirt: boolean) {
+  const { arm, facing, opening } = fit;
   const { position, skinIndex, skinWeight, uv1, palmMap } = mesh.geometry.attributes;
   const { bones, boneInverses } = mesh.skeleton;
   const end = arm.start.clone().add(arm.hinge.position).add(arm.tip.position);
@@ -76,14 +76,16 @@ function wristContact(mesh: SkinnedMesh, arm: Arm, facing?: Vector3[], opening?:
     const t = uv1.getY(i);
     // ブラウスとメンズの手首では、手のひらへ切り替わる断面が異なる。
     const band = shirt ? t >= 0.949 && t <= 0.972 : t >= 0.848 && t <= 0.86;
-    const underCuff = facing && same && uv1.getX(i) === 0 && band;
+    const underCuff = (shirt || blouse) && same && uv1.getX(i) === 0 && band;
     const contact = same && p.distanceToSquared(end) <= 0.078 ** 2;
-    // 親指を曲げても動かない掌根の帯だけを、カフスの外周の支えにする。
-    const heel = opening && same && Math.abs(uv1.getX(i)) === 1 && palmMap.getY(i) <= 7;
-    const skip = !underCuff && !contact && !heel;
+    // 母指球の先まで拾うと指を曲げただけで白いカフスがジャケットを突き抜ける。
+    // ブラウスの表は返しより手首側にあるため、同じ前腕の断面では支えられない。
+    const heel = shirt && same && Math.abs(uv1.getX(i)) === 1 && palmMap.getY(i) <= (palmMap.getX(i) < -8 ? 23 : 14);
+    const lip = heel || (blouse && same && uv1.getX(i) === 0 && t >= 0.9 && t <= 0.924);
+    const skip = !underCuff && !contact && !lip;
     if (skip) continue;
-    const inset = underCuff || heel ? new Vector3() : undefined;
-    if (inset) (heel ? opening : facing)?.push(inset);
+    const inset = underCuff || lip ? new Vector3() : undefined;
+    if (inset) (lip ? opening : facing).push(inset);
     samples.push({
       original: p.clone(),
       first: transform(skinIndex.getX(i)),
@@ -145,13 +147,7 @@ class Lift {
     blouse = false,
     shirt = false
   ) {
-    if (skin)
-      this.measure = wristContact(
-        skin,
-        arm,
-        blouse || shirt ? this.facing : undefined,
-        shirt ? this.opening : undefined
-      );
+    if (skin) this.measure = wristContact(skin, this, blouse, shirt);
     this.end = arm.start.clone().add(arm.hinge.position).add(arm.tip.position);
     this.axis = arm.tip.position.clone().normalize();
   }
@@ -731,6 +727,8 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       const radius = MathUtils.lerp(shoulder, forearm, smoothstep(i, 11, 33)) - (lining ? 0.0035 : 0) - 0.005 * trim;
       const folds = (0.18 + 0.72 * smoothstep(i, 10, 28)) * (1 - 0.53 * (1 - bend) * Math.exp(-(((i - 32) / 12) ** 2)));
       const band = smoothstep(i, 46, 49);
+      // 腕を横へ張ると布が引かれる。下ろした時と同じ幅で絞ると手首に食い込む。
+      const cuffEase = band * (1 - stretched);
       const { gather, crown } = ring;
       const envelope = smoothstep(i, 0, 8) * (1 - band);
       const taper = smoothstep(i, 31, 49);
@@ -742,7 +740,8 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       const compressionAtDesk = resting ? resting * smoothstep(i, 13, 28) * (1 - smoothstep(i, 35, 49)) : 0;
       const fullness =
         0.036 -
-        0.0035 * band +
+        0.0035 * band -
+        (0.0046 + 0.00085 * smoothstep(i, 49, 54)) * cuffEase +
         envelope * (0.025 - 0.017 * taper + 0.002 * gather - 0.0029 * tension - 0.005 * droop - 0.0035 * pull) -
         0.007 * draw -
         0.013 * compressionAtDesk;
@@ -784,6 +783,10 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       const padding = 0.037 * smoothstep(i, 18, 24) * (1 - smoothstep(i, 41, 46));
       const forearmGap = 0.035 * smoothstep(i, 35, 40) * (1 - smoothstep(i, 46, 49));
       const hangingPleat = lift.tucked * smoothstep(i, 11, 15) * (1 - smoothstep(i, 31, 40));
+      const contactRadius = gathered
+        ? MathUtils.lerp(lift.radius + 0.0022, 0.0268, cuffEase)
+        : lift.radius + (lining ? 0.001 : 0.004);
+      const coverage = crew ? 0 : smoothstep(i, 44, 51);
       const slack = lift.loaded * Math.exp(-(((i - 14) / 6.6) ** 2));
       for (const sample of ring.samples) {
         const { id, c, s, ease, phi, tuck } = sample;
@@ -791,8 +794,6 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
         const movement = wind.fromBufferAttribute(position, id).sub(a.fromBufferAttribute(rest, id));
         const shift = gathered ? 0 : movement.dot(a.fromBufferAttribute(contact, id));
         const outside = MathUtils.clamp(shift + ease * folds, -0.0035, 0.0065);
-        const contactRadius = lift.radius + (lining ? 0.001 : gathered ? 0.0022 : 0.004);
-        const coverage = crew ? 0 : smoothstep(i, 44, 51);
         let size = radius + outside;
         const upperSleeve = suit && i < 34;
         if (upperSleeve) {
@@ -1016,12 +1017,15 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       center.divideScalar(lift.facing.length);
       const rim = rings[end];
       inverse.copy(arm.hinge.quaternion).invert();
+      const horizontal = 1 - smoothstep(Math.abs(lower.dot(lift.gravity)), 0.47, 0.87);
       for (const { id, c, s, tip, edge } of hem) {
-        p.fromBufferAttribute(position, id);
-        position.setXYZ(edge, p.x, p.y, p.z);
+        wind.fromBufferAttribute(position, id);
         radial.copy(rim.seam).multiplyScalar(c).addScaledVector(rim.cross, s).applyQuaternion(inverse);
         let radius = 0;
         for (const sample of lift.facing) radius = Math.max(radius, fold.subVectors(sample, center).dot(radial));
+        let support = 0;
+        for (const sample of lift.opening) support = Math.max(support, sample.dot(radial));
+        const clearance = Math.max(0, 0.025 - support);
         // 前腕の断面は楕円で、接線までの距離は斜めの半径より長い。
         // 手首を曲げたときに返しの奥が開かない分だけ縫い代を取る。
         p.copy(center)
@@ -1031,8 +1035,14 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           .add(elbow)
           .applyMatrix4(intoTorso);
         position.setXYZ(id, p.x, p.y, p.z);
-        fold.fromBufferAttribute(position, edge);
-        fold.addScaledVector(p.sub(fold).normalize(), 0.001);
+        radial.applyQuaternion(arm.hinge.quaternion);
+        // 前腕を寝かせたときの重みは上側だけで受ける。一周絞ると下側が腕に当たる。
+        const upper = smoothstep(-radial.dot(lift.gravity), -0.68, 0.13);
+        const drop = (1 - stretched) * horizontal * upper * Math.min(0.00425, clearance);
+        radial.transformDirection(intoTorso);
+        fold.copy(wind).addScaledVector(radial, -drop);
+        position.setXYZ(edge, fold.x, fold.y, fold.z);
+        fold.addScaledVector(p.sub(fold).normalize(), 0.00055).addScaledVector(radial, -0.00072);
         position.setXYZ(tip, fold.x, fold.y, fold.z);
       }
     }
@@ -1420,6 +1430,18 @@ export class SleeveFit {
           dz: slack * normal.z + 0.006 * crown * Math.tanh(dz * 54),
         });
       }
+      // 法線だけを平均しても、袖口の輪郭には掌根の段差がそのまま残る。
+      const corners = this.arms.flatMap(side => {
+        const edge = cuffs.filter(p => p.fitted && !p.inner && p.depth > -0.001 && p.lift === side);
+        const angle = (i: number) => Math.atan2(cut.getX(i), cut.getY(i));
+        edge.sort((a, b) => angle(a.i) - angle(b.i));
+        return edge.map(({ i }, j) => ({
+          i,
+          left: edge[(j + edge.length - 1) % edge.length].i,
+          right: edge[(j + 1) % edge.length].i,
+          mean: new Vector3(),
+        }));
+      });
       const samples = vertices;
       const occlusion =
         formal || joined || mesh.name === "SleeveM"
@@ -1434,26 +1456,42 @@ export class SleeveFit {
         for (const { i, lift, radial, depth, fitted, inner } of cuffs) {
           // 手首は掌側と小指側で半径が異なる。外接円のまま絞ると、
           // 指を曲げた際に布が乗り上げ、反対側には穴が残る。
+          let retreat = 0;
           let radius = lift.radius + 0.0016;
           if (fitted) {
             const flare = 0.0035 * smoothstep(-depth, 0.007, 0.052);
-            radius = lift.cuffRadius(radial) + (inner ? -0.0006 : 0.0037 + flare);
+            radius = lift.cuffRadius(radial) + (inner ? -0.0035 : 0.0037 + flare);
             // 折り返しとジャケットの下まで広げると、白布が紺の袖を突き抜ける。
             const atOpening = !inner && depth > -0.001;
             if (atOpening) {
               const back = 0.017 * lift.slide - depth;
               for (const p of lift.opening) {
-                const reach = Math.max(0, p.dot(lift.axis) + back);
-                radius = Math.max(radius, p.dot(radial) + 0.0012 - 0.28 * reach);
+                const side = p.dot(radial);
+                const reach = p.dot(lift.axis) + back;
+                radius = Math.max(radius, side + 0.00135 - 0.49 * Math.max(0, reach));
+                // 手首を返すと掌に押された分だけ縁が肘側へ逃げる。半径だけ広げると硬い角になる。
+                retreat = Math.max(retreat, Math.min(0.012, -2 * reach, 1.8 * (side - 0.0295)));
               }
+              // 隣の点と弦で平均する分だけ、円弧の半径が縮む。
+              radius += 0.00027;
+              // 縁が手首に近い側を絞り過ぎず、紺の袖の内側には余裕を残す。
+              const taper = smoothstep(radius - 0.75 * retreat, 0.0305, 0.0318);
+              radius -= (0.66 + 0.09 * taper) * retreat;
             }
           }
           point
             .copy(lift.end)
-            .addScaledVector(lift.axis, depth - 0.017 * lift.slide - (inner ? 0.005 : 0))
+            .addScaledVector(lift.axis, depth - 0.017 * lift.slide - (inner ? 0.012 : retreat))
             .addScaledVector(radial, radius);
           position.setXYZ(i, point.x, point.y, point.z);
         }
+        for (const { i, left, right, mean } of corners)
+          mean
+            .fromBufferAttribute(position, i)
+            .multiplyScalar(0.4)
+            .addScaledVector(point.fromBufferAttribute(position, left), 0.3)
+            .addScaledVector(point.fromBufferAttribute(position, right), 0.3);
+        for (const { i, mean } of corners) position.setXYZ(i, mean.x, mean.y, mean.z);
         // 着席中の小さな腕振りは符号付き8ビットでゼロに丸まる。
         // 明るさが変わらないのに毎フレーム転送しない。
         const pulled = formal && this.arms.some(arm => arm.raised > 1 / 127);

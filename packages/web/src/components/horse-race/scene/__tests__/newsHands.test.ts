@@ -1064,6 +1064,61 @@ it("杉浦が手首を返しても掌の付け根は白いカフスの表地に�
   }
 });
 
+it("杉浦が立ち座りや解説で手首を返しても白いカフスの表地が途切れない", () => {
+  const actor = cast.actors[0];
+  const shirt = actor.group.getObjectByName("Shirt") as SkinnedMesh;
+  const { _cloth: cut } = shirt.geometry.attributes;
+  const outer = (i: number) => cut.getZ(i) === 4 && cut.getW(i) >= 0;
+  for (const [action, time] of [
+    ["stand", 1],
+    ["walk", 0.6],
+    ["sit", 4.9],
+    ["sit", 1.3],
+    ["cue", 2],
+    ["program", 1],
+    ["explain", 2],
+  ] as const) {
+    const skin = skinAt(actor, sampleAction(action, time));
+    expect(
+      piercesCloth(skin, clothSurface(shirt, outer), () => true),
+      action
+    ).toBe(false);
+  }
+});
+
+it("藤沢がカンペを持っても前腕は袖口の表地に突き出ない", () => {
+  const actor = cast.actors[1];
+  const blouse = actor.group.getObjectByName("StudioBlouse") as SkinnedMesh;
+  const { _cloth: cut, uv } = blouse.geometry.attributes;
+  const outer = (i: number) => Math.abs(cut.getY(i)) === 1 && uv.getY(i) > 0.84 && Math.round(56 * uv.getY(i)) <= 54;
+  const skin = skinAt(actor, sampleAction("cue", 2.3));
+  expect(piercesCloth(skin, clothSurface(blouse, outer), () => true)).toBe(false);
+});
+
+it("藤沢の腕を下ろすと袖口が手首に沿って絞られる", () => {
+  const actor = cast.actors[1];
+  const blouse = actor.group.getObjectByName("StudioBlouse") as SkinnedMesh;
+  const { _cloth: cut, uv } = blouse.geometry.attributes;
+  for (const [action, time] of [
+    ["stand", 1],
+    ["walk", 0.6],
+  ] as const) {
+    skinAt(actor, sampleAction(action, time));
+    const points = deformed(blouse);
+    for (const side of ["L", "R"]) {
+      const sign = side === "L" ? 1 : -1;
+      const wrist = blouse.skeleton.getBoneByName("Wrist" + side)!.getWorldPosition(new Vector3());
+      const elbow = blouse.skeleton.getBoneByName("Elbow" + side)!.getWorldPosition(new Vector3());
+      const axis = elbow.sub(wrist).normalize();
+      const rim = points.filter((_, i) => cut.getY(i) === sign && Math.round(56 * uv.getY(i)) === 54);
+      const radii = rim.map(p => p.sub(wrist).projectOnPlane(axis).length());
+      expect(radii.length).toBeGreaterThan(0);
+      expect(Math.min(...radii)).toBeGreaterThan(0.024);
+      expect(Math.max(...radii)).toBeLessThan(0.03);
+    }
+  }
+});
+
 it("踊りで小指がズボンやブラウスを突き抜けない", () => {
   for (const [index, frame] of [
     [0, 187],

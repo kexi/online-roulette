@@ -75,10 +75,14 @@ function cuffFit(mesh: SkinnedMesh, side: string) {
       across.set(axis.z, 0, -axis.x).normalize();
       up.crossVectors(axis, across);
       flat = 1 - smoothstep(Math.abs(axis.y), 0.2, 0.56);
+      // 腕を机から離すと、カンペを持つ向きにかかわらず扁平な跡が消える。
+      flat *= 1 - smoothstep(center.y - top, 0.046, 0.084);
     },
     fit(p: Vector3, t: number, inner: boolean) {
       const cuff = shirt ? flat : flat * t;
-      if (!cuff) return;
+      // 前腕に沿うシャツの縫い代まで楕円に広げると、裏側から奥が透けてしまう。
+      const skip = !cuff || (cotton && inner);
+      if (skip) return;
       radial.subVectors(p, center);
       const x = radial.dot(across),
         y = radial.dot(up);
