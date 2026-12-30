@@ -142,7 +142,6 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
     const point = new Vector3().fromBufferAttribute(position, i);
     return { i, point, a: id < 0 ? wrist : root(id), b: frame[id] ?? wrist, t: uv1.getY(i) };
   });
-  const p = new Vector3();
   // 繰り返しごとに各頂点の隣接配列を辿らず、座標と重みを連続して読む。
   // 指先の接触が0.1mm未満で変わるので、逆変換までは倍精度を使う。
   const current = new Float64Array(samples.length * 3);
@@ -239,6 +238,19 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
         let x = src[offset] * (1 - amount);
         let y = src[offset + 1] * (1 - amount);
         let z = src[offset + 2] * (1 - amount);
+        // 指の頂点は多くが6近傍。3点ずつ読んでループの判定を減らす。
+        // 和を先にまとめると丸めが変わるため、元の点から順に足す。
+        for (; k + 2 < end; k += 3) {
+          const a = indices[k],
+            b = indices[k + 1],
+            c = indices[k + 2];
+          const wa = factors[k],
+            wb = factors[k + 1],
+            wc = factors[k + 2];
+          x = x + src[a] * wa + src[b] * wb + src[c] * wc;
+          y = y + src[a + 1] * wa + src[b + 1] * wb + src[c + 1] * wc;
+          z = z + src[a + 2] * wa + src[b + 2] * wb + src[c + 2] * wc;
+        }
         for (; k < end; ++k) {
           const neighbor = indices[k];
           const w = factors[k];
@@ -261,10 +273,10 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
       const left = a.elements,
         right = b.elements;
       const rest = 1 - t;
-      p.fromArray(current, j * 3);
-      p.x -= left[12] * rest + right[12] * t;
-      p.y -= left[13] * rest + right[13] * t;
-      p.z -= left[14] * rest + right[14] * t;
+      const k = j * 3;
+      const x = current[k] - (left[12] * rest + right[12] * t),
+        y = current[k + 1] - (left[13] * rest + right[13] * t),
+        z = current[k + 2] - (left[14] * rest + right[14] * t);
       inverse.set(
         left[0] * rest + right[0] * t,
         left[4] * rest + right[4] * t,
@@ -276,13 +288,23 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
         left[6] * rest + right[6] * t,
         left[10] * rest + right[10] * t
       );
-      p.applyMatrix3(inverse.invert());
-      const n = v
-        .fromArray(outward, j * 3)
-        .applyMatrix3(inverse)
-        .normalize();
-      position.setXYZ(i, p.x, p.y, p.z);
-      normal.setXYZ(i, n.x, n.y, n.z);
+      // 位置と法線を毎回 Vector3 に転記せず、同じ逆行列の各行を直接掛ける。
+      const e = inverse.invert().elements;
+      position.setXYZ(
+        i,
+        e[0] * x + e[3] * y + e[6] * z,
+        e[1] * x + e[4] * y + e[7] * z,
+        e[2] * x + e[5] * y + e[8] * z
+      );
+      const nx = outward[k],
+        ny = outward[k + 1],
+        nz = outward[k + 2];
+      const dx = e[0] * nx + e[3] * ny + e[6] * nz;
+      const dy = e[1] * nx + e[4] * ny + e[7] * nz;
+      const dz = e[2] * nx + e[5] * ny + e[8] * nz;
+      // Vector3.normalize と同じ加算順・ゼロ長の扱いで指先の陰影を保つ。
+      const scale = 1 / (Math.sqrt(dx * dx + dy * dy + dz * dz) || 1);
+      normal.setXYZ(i, dx * scale, dy * scale, dz * scale);
     }
     position.needsUpdate = normal.needsUpdate = true;
   };
