@@ -478,6 +478,89 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
   };
 }
 
+// 左右の腿を固定した正中面で切ると、一方の膝を上げた時に股下が割れる。
+// 大腿骨への垂線で接触面を決め、前後にずれた分は骨盤側の肉付きを残す。
+function thighContact(mesh: SkinnedMesh, hip: Vector3) {
+  const { skeleton, geometry } = mesh;
+  const { position, normal, uv1 } = geometry.attributes;
+  const pose = new ContactPose(mesh);
+  const legs = ["R", "L"].map(side => ({
+    hip: skeleton.getBoneByName("Hip" + side)!,
+    knee: skeleton.getBoneByName("Knee" + side)!,
+    axis: new Vector3(),
+  }));
+  const samples: { i: number; side: number; weight: number; original: Vector3; normal: Vector3 }[] = [];
+  for (let i = 0; i < position.count; ++i) {
+    const x = position.getX(i) - hip.x,
+      y = position.getY(i) - hip.y,
+      z = position.getZ(i);
+    // 骨盤より上の体幹は NewsTissue が外部編集の差分も含めて保持している。
+    const torso = y > 0 && Math.abs(uv1.getX(i)) < 2;
+    if (torso) continue;
+    const medial = (0.5 + 0.5 * smoothstep(Math.abs(x), 0, 0.004)) * (1 - smoothstep(Math.abs(x), 0.044, 0.073));
+    const along = smoothstep(z, -0.006, 0.035) * (1 - smoothstep(z, 0.194, 0.27));
+    const weight = medial * along * smoothstep(y, -0.173, -0.119) * (1 - smoothstep(y, 0.012, 0.063));
+    if (weight) samples.push({ i, side: Number(x > 0), weight, original: new Vector3(), normal: new Vector3() });
+  }
+  const touched: typeof samples = [];
+  const p = new Vector3(),
+    a = new Vector3(),
+    b = new Vector3(),
+    n = new Vector3();
+  return {
+    prepare() {
+      // 前の押し込みを座面や衣装に受け渡すと、脚を戻しても凹みが蓄積する。
+      for (const { i, original: v, normal: d } of touched) {
+        position.setXYZ(i, v.x, v.y, v.z);
+        normal.setXYZ(i, d.x, d.y, d.z);
+      }
+      if (touched.length) position.needsUpdate = normal.needsUpdate = true;
+      touched.length = 0;
+      for (const leg of legs) leg.axis.copy(leg.knee.position).applyQuaternion(leg.hip.quaternion).normalize();
+      return smoothstep(Math.max(legs[0].axis.x, -legs[1].axis.x), 0.075, 0.16);
+    },
+    press(palette: Matrix4[], approach: number) {
+      for (const sample of samples) {
+        const { i, side, weight, original } = sample;
+        const here = legs[side],
+          other = legs[1 - side];
+        pose.read(p, i, palette).sub(hip);
+        a.subVectors(p, here.hip.position);
+        b.subVectors(p, other.hip.position);
+        const u = a.dot(here.axis),
+          v = b.dot(other.axis);
+        const reach = smoothstep(Math.max(u, v), 0.038, 0.099) * (1 - smoothstep(Math.min(u, v), 0.18, 0.245));
+        if (!reach) continue;
+        a.addScaledVector(here.axis, -u);
+        b.addScaledVector(other.axis, -v);
+        const span = n.subVectors(b, a).length();
+        const coincident = span < 0.01;
+        if (coincident) continue;
+        const padding = (0.17 + 0.18 * smoothstep(-p.y - p.z, -0.04, 0.09)) * (v - u);
+        const depth = (a.lengthSq() - b.lengthSq()) / (2 * span) - padding;
+        const clear = depth <= -0.021;
+        if (clear) continue;
+        const compression = 0.5 * (depth + Math.sqrt(depth * depth + 0.007 ** 2));
+        const push = approach * weight * reach * smoothstep(depth, -0.021, -0.0105) * Math.min(0.018, compression);
+        const inverse = pose.toPattern(i, palette);
+        original.fromBufferAttribute(position, i);
+        sample.normal.fromBufferAttribute(normal, i);
+        touched.push(sample);
+        p.addScaledVector(n, push / span)
+          .add(hip)
+          .applyMatrix4(inverse);
+        position.setXYZ(i, p.x, p.y, p.z);
+        n.negate()
+          .transformDirection(inverse)
+          .lerp(sample.normal, 1 - 0.6 * smoothstep(push, 0, 0.011))
+          .normalize();
+        normal.setXYZ(i, n.x, n.y, n.z);
+      }
+      if (touched.length) position.needsUpdate = normal.needsUpdate = true;
+    },
+  };
+}
+
 export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vector3) {
   const nodes = body.children.filter((m): m is SkinnedMesh => m instanceof SkinnedMesh);
   const skeleton = nodes[0].skeleton;
@@ -515,20 +598,38 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
       palette[i].multiplyMatrices(root, bone.matrixWorld).multiply(skeleton.boneInverses[i])
     );
   };
-  const solve = clothHistory(garments, () => {
+  const thighs =
+    role === "AD"
+      ? undefined
+      : thighContact(
+          nodes.find(n => n.name === "BaseLayer")!,
+          hip
+        );
+  let approach = 0;
+  const updateHipPalette = () => {
     pelvis.updateWorldMatrix(true, true);
     root.makeTranslation(hip.x, hip.y, hip.z).multiply(inverse.copy(pelvis.matrixWorld).invert());
     skeleton.bones.forEach((bone, i) => {
       palette[i].multiplyMatrices(root, bone.matrixWorld).multiply(skeleton.boneInverses[i]);
     });
+  };
+  const solve = clothHistory(garments, () => {
+    updateHipPalette();
     layers.forEach((layer, i) => layer.resolve(center, palette, inputs[i], i === layers.length - 1));
+    if (approach) thighs?.press(palette, approach);
+    approach = 0;
     updateTorsoPalette();
     resolveTorso(palette);
     shoulder?.curve(palette);
     collar?.(palette);
   });
   return (mode: ClothDetail = "full", fit: () => void = () => {}) => {
+    approach = thighs?.prepare() ?? 0;
     solve(mode, fit);
+    if (approach) {
+      updateHipPalette();
+      thighs?.press(palette, approach);
+    }
     // follow は衝突を再計算しない。袖山や内股だけ前のコマの骨で
     // 合わせると、腕を振ったり脚を開いたりする途中で布が引っ掛かる。
     const skippedContact = (knit || inseam) && mode === "follow";

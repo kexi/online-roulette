@@ -1642,3 +1642,36 @@ it("藤沢のTポーズでは両手の親指が掌の下に沿い、4本の指�
     expect(fingers.max.z - fingers.min.z).toBeLessThan(0.064);
   }
 });
+
+it.each(["杉浦", "藤沢"])("%sの内腿が膝の踏み替えで交差せず、直立で元の形と法線に戻る", name => {
+  const i = name === "杉浦" ? 0 : 1;
+  const actor = cast.actors[i];
+  const layer = actor.group.getObjectByName("BaseLayer") as SkinnedMesh;
+  const { uv1, position, normal } = layer.geometry.attributes;
+  const standing = sampleAction("stand", 0);
+  skinAt(actor, standing);
+  // 着衣中の描画範囲に含まれない内腿も、股ぐりの共有辺を除いて検査する。
+  const left = (j: number) => uv1.getX(j) === 2 && uv1.getY(j) < 0.4;
+  const right = (j: number) => uv1.getX(j) === -2 && uv1.getY(j) < 0.4;
+  const thighs = Array.from({ length: position.count }, (_, j) => j).filter(j => left(j) || right(j));
+  expect(thighs.length).toBeGreaterThan(0);
+  const shape = () =>
+    thighs.flatMap(j => [
+      position.getX(j),
+      position.getY(j),
+      position.getZ(j),
+      normal.getX(j),
+      normal.getY(j),
+      normal.getZ(j),
+    ]);
+  const before = shape();
+  let compressed = false;
+  for (const frame of [192, 194, 249, 360.5, 471]) {
+    skinAt(actor, sampleFrame(dance, frame).actors[i]);
+    compressed ||= shape().some((value, k) => value !== before[k]);
+    expect(piercesCloth(layer, clothSurface(layer, left), right), String(frame)).toBe(false);
+  }
+  expect(compressed).toBe(true);
+  skinAt(actor, standing);
+  expect(shape()).toEqual(before);
+});
