@@ -158,7 +158,7 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
 
   const envelope = shoulderEnvelope(inner, pivot, sign);
 
-  function pullUnderarm(down: number, flex: number) {
+  function pullUnderarm(down: number, flex: number, inward: number) {
     const tissue: TissueState | undefined = inner.userData.tissue;
     // 縫い目は肩に接したまま。身頃と三角筋にすき間のある部分だけで
     // 接触を解くと、袖山に伝わるはずの筋収縮が途中で消えてしまう。
@@ -216,7 +216,10 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
         .applyQuaternion(shoulder.quaternion);
       const along = Math.max(0, -site.y);
       const z = site.z - axis.z * along * 0.6 + 0.019;
-      const push = sign * (site.x - axis.x * along) + 0.067 - (z * z) / (2 * 0.136);
+      // 袖口を越えても押し続けると、肘を寄せた側の身頃が胴に食い込む。
+      const below = Math.max(0, along - 0.135);
+      const radius = 0.067 + 0.006 * inward * smoothstep(site.z, 0.012, 0.063);
+      const push = sign * (site.x - axis.x * along) + radius - (z * z + below * below) / (2 * 0.136);
       // 肩より上まで脇の圧力を延長すると、腕を前に出した側の
       // 肩甲骨の上で身頃がくぼむ。
       const correction = pressureDepth(push) * smoothstep(-site.y, -0.015, 0.038);
@@ -246,15 +249,17 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     const height = p.copy(axis).applyQuaternion(shoulder.parent!.quaternion).y;
     const horizontal = spread * (1 - smoothstep(height, 0, 0.23));
     const flex = crewShoulderReach(axis, sign, down);
-    pullUnderarm(down, flex);
+    const inward = flex * smoothstep(-axis.x * sign, 0.015, 0.23);
+    pullUnderarm(down, flex, inward);
     if (brace) envelope.measure(local, shoulder.quaternion);
-    const clearance = 0.006 + 0.003 * smoothstep(axis.z, 0.1, 0.47) + 0.0015 * flex;
+    const clearance = 0.006 + 0.003 * smoothstep(axis.z, 0.1, 0.47) + 0.0015 * flex + 0.0045 * inward;
 
     // 袖全体を細くすると三角筋の下にくびれが残る。
     // 腕を内側に寄せたときは袖山の高さと幅を一緒に抑える。
     const taper = (0.008 - 0.002 * flex) * down;
     const capWidth = (0.024 - 0.015 * flex - 0.0045 * smoothstep(axis.z, 0.14, 0.46)) * down;
     const capHeight = (0.0215 - 0.013 * flex) * down + 0.004 * spread + 0.0035 * horizontal;
+    const drawBack = 0.014 * flex - 0.003 * inward;
     const release = 7 + 3 * spread + 1.9 * horizontal;
     for (const { root, front: c, ids, crown, lower, wrinkle, fold, pinchEase, rear } of columns) {
       shirt.getVertexPosition(root, start).applyMatrix4(local);
@@ -288,7 +293,7 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
         const fullness = smoothstep(i, 0, 5) * (1 - smoothstep(i, 9, outer));
         goal.addScaledVector(front, fullness * (0.009 * contact * pinchEase + 0.0033 * down * c * fold[i]));
         goal.addScaledVector(out, -fullness * 0.002 * contact * pinchEase);
-        goal.addScaledVector(front, 0.014 * flex * rear * smoothstep(i, 0, 8) * (1 - smoothstep(i, 10, outer)));
+        goal.addScaledVector(front, drawBack * rear * smoothstep(i, 0, 8) * (1 - smoothstep(i, 10, outer)));
         if (brace) {
           p.subVectors(goal, pivot).applyQuaternion(shoulder.quaternion);
           const push = envelope.support(p, i, brace, clearance, flex);

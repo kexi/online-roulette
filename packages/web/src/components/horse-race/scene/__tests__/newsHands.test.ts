@@ -608,6 +608,23 @@ it("ADが横に腕を上げても袖山が肩から離れず、脇側には布�
   }
 });
 
+it("ADが胸の前に手を寄せても、正面から見た上腕の傾きが映像と逆にならない", () => {
+  for (const [frame, side] of [
+    [483, "R"],
+    [513, "R"],
+    [552, "L"],
+  ] as const) {
+    const pose = sampleFrame(dance, frame).actors[2];
+    const { upper } = armPose(skinAt(cast.actors[2], pose), side);
+    const p = pose.dance!.joints;
+    const k = side === "R" ? 0 : 2;
+    const expected = Math.atan2(p[8 + k] - p[4 + k], p[9 + k] - p[5 + k]);
+    const actual = Math.atan2(upper.x, -upper.y);
+    expect(actual * expected, frame + side).toBeGreaterThan(0);
+    expect(Math.abs(actual - expected), frame + side).toBeLessThan(Math.PI / 180);
+  }
+});
+
 it("ADが腕を胸へ寄せると、鎖骨から斜め上に張り出す袖山が18mm以内に収まる", () => {
   const actor = cast.actors[2];
   const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;

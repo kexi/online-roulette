@@ -315,8 +315,14 @@ class Side {
     // 奥行きは単眼映像では決まらない。胸の前を横切る手は手前、肘は体側に逃がす。
     const back = Math.sqrt(Math.max(0, upper * upper - elbowX * elbowX - elbowY * elbowY));
     const drive = cross * (0.079 + 0.055 * stretch) - 0.012 - (1 - cross) * back * 0.36;
-    const outside = Math.max(0.018, elbowX * side);
-    arm.pole.set(outside * side, Math.min(-0.075, elbowY), drive).setLength(upper);
+    // 胸の前を横切る肘まで一律に外へ逃がすと、正面から見た傾きが映像と逆になる。
+    // ADの半袖では肘を内側へ戻せた分だけ前に出し、脇の可動域を確保する。
+    const across = this.cardGrip.crew
+      ? cross * smoothstep(stretch, 0.6, 0.91) * smoothstep(-elbowY / upper, 0.68, 0.92)
+      : 0;
+    const outside = Math.max(0.018 - 0.038 * across, elbowX * side);
+    const clearance = 0.4 * Math.max(0, 0.018 - outside);
+    arm.pole.set(outside * side, Math.min(-0.075, elbowY), drive + clearance).setLength(upper);
     const toHand = this.target.set(
       wristX,
       wristY,
