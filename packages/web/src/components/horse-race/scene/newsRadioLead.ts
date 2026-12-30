@@ -56,9 +56,9 @@ export function bindRadioLead(
       .normalize();
     const touch = smoothstep(y, 0.975, 1.023) * (1 - smoothstep(y, 1.343, 1.39));
     // プラグは筐体の外側。アンテナの先へまっすぐ立ち上げず背中側へ回す。
-    const route = 0.019 * smoothstep(y, 0.972, 1.017) * (1 - smoothstep(y, 1.017, 1.12));
-    const backBend = 0.012 * smoothstep(y, 0.981, 1.017) * (1 - smoothstep(y, 1.017, 1.09));
-    const sag = 0.025 * smoothstep(y, 0.972, 1.012) * (1 - smoothstep(y, 1.012, 1.087));
+    const route = 0.016 * smoothstep(y, 0.972, 1.022) * (1 - smoothstep(y, 1.022, 1.12));
+    const backBend = 0.012 * smoothstep(y, 0.975, 1.004) * (1 - smoothstep(y, 1.022, 1.09));
+    const sag = 0.02 * smoothstep(y, 0.972, 1.017) * (1 - smoothstep(y, 1.017, 1.087));
     const span = smoothstep(y, 1.035, 1.171) * (1 - smoothstep(y, 1.171, 1.307));
     const tether = smoothstep(y, 1.325, 1.392);
     const free = smoothstep(y, 0.971, 1.046);
