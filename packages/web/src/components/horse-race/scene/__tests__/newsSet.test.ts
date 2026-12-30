@@ -166,6 +166,56 @@ it("試着の座面は腰から前端と側面へたわみが弱まり、立つ�
   expect(front.intersectObject(live)[0].point.z).toBeCloseTo(-0.31, 4);
 });
 
+it("試着で座ると男性用ジャケットの後ろ裾が左右とも座面に沿い、試着を終えると元に戻る", async () => {
+  const chair = object("ChairL").clone();
+  chair.position.set(0, 0, 0);
+  chair.updateMatrixWorld(true);
+  const settle = previewSeat(chair);
+  const cast = await sampleActors();
+  try {
+    const actor = cast.actors[0];
+    const jacket = actor.group.getObjectByName("SuitM") as THREE.SkinnedMesh;
+    const point = new THREE.Vector3();
+    const pose = sampleAction("sit", 2.8);
+    const withoutChair = { ...pose, chair: false };
+    actor.update(0, withoutChair);
+    const original = jacket.geometry.attributes.position.array.slice();
+    settle("AnchorM", pose.stand);
+    actor.update(0, pose);
+    actor.group.updateMatrixWorld(true);
+    const local = actor.group.matrixWorld.clone().invert().multiply(jacket.matrixWorld);
+    const nearest = [Infinity, Infinity, Infinity];
+    const cut = jacket.geometry.getAttribute("restPosition");
+    const folds = [Infinity, Infinity];
+    for (let i = 0; i < jacket.geometry.attributes.position.count; ++i) {
+      jacket.getVertexPosition(i, point).applyMatrix4(local);
+      const rear = point.y < 0.51 && point.z < -0.09 && Math.abs(point.x) < 0.16;
+      const flank = Math.abs(cut.getX(i)) > 0.16 && cut.getZ(i) < -0.044 && cut.getZ(i) > -0.075;
+      const fold = flank && cut.getY(i) > 0.504 && cut.getY(i) < 0.508;
+      const touching = rear || fold;
+      if (!touching) continue;
+      const region = Math.abs(point.x) < 0.06 ? 1 : point.x < 0 ? 0 : 2;
+      const seat = down(point.x, point.z).intersectObject(chair)[0].point.y;
+      const side = point.x < 0 ? 0 : 1;
+      if (fold) folds[side] = Math.min(folds[side], point.y - seat);
+      if (rear) nearest[region] = Math.min(nearest[region], point.y - seat);
+    }
+    // 脇の折り返しの上まで座面に押し潰されない。
+    for (const gap of folds) {
+      expect(gap).toBeGreaterThan(0.006);
+      expect(gap).toBeLessThan(0.014);
+    }
+    for (const gap of nearest) {
+      expect(gap).toBeGreaterThan(0);
+      expect(gap).toBeLessThan(0.005);
+    }
+    actor.update(0, withoutChair);
+    expect(jacket.geometry.attributes.position.array).toEqual(original);
+  } finally {
+    cast.dispose();
+  }
+});
+
 it("座る途中と立つ途中に垂れたスカートの裾が座面の前端を横切らない", async () => {
   const chair = object("ChairL").clone();
   chair.position.set(0, 0, 0);

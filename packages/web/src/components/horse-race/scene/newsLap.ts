@@ -102,6 +102,48 @@ class Thigh {
   }
 }
 
+// 前裾も一緒に下げると、腿の上で離した身頃が再びズボンを横切る。
+// 試着の椅子に近い背面だけを扱い、本番で引く椅子には追従させない。
+function jacketTail(mesh: SkinnedMesh, hip: Vector3) {
+  const { position, restPosition: rest } = mesh.geometry.attributes;
+  const pelvis = mesh.skeleton.getBoneByName("Pelvis")!;
+  const samples = [];
+  for (let i = 0; i < rest.count; ++i) {
+    const x = rest.getX(i);
+    const y = rest.getY(i) - hip.y + 0.063;
+    const z = rest.getZ(i);
+    const rear = y < 0.154 && z < 0.016;
+    if (!rear) continue;
+    const back = smoothstep(-z, 0.044, 0.101);
+    const lower = smoothstep(-z, -0.005, 0.097) * (1 - smoothstep(y, 0, 0.154));
+    const flank = smoothstep(-z, -0.016, 0.038) * (1 - smoothstep(-z, 0.082, 0.139));
+    const roll = flank * smoothstep(y, 0.001, 0.02);
+    // 試着の座面は荷重中心が5mmずれている。両脇を同じ高さにすると一方だけ浮く。
+    const depth = (x < 0 ? 0.0038 : 0.0024) * smoothstep(Math.abs(x), 0.086, 0.149);
+    const pressed = depth + 0.0014 * (1 - smoothstep(-z, 0.029, 0.062));
+    const drop = lower * (0.016 + pressed);
+    // 接点だけを支えると次の頂点列まで座面に潰れる。余る丈を脇へ返し、折れの上まで支える。
+    const lip = flank * (1 - smoothstep(y, 0.001, 0.017));
+    const support = 0.48 - pressed + Math.min(y, 0.048) - 0.004 * smoothstep(y, 0.001, 0.024) + 0.0009 * lip;
+    // まっすぐ下に伸ばすだけでは裾が板状になる。脇に余る丈を斜めの折れに逃がす。
+    const edge = y + 0.42 * (z + 0.041) + 0.004 * Math.sin(x * 57);
+    const fold = Math.exp(-(((edge - 0.026) / 0.015) ** 2)) - 0.78 * Math.exp(-(((edge - 0.047) / 0.017) ** 2));
+    const gather = back * 0.006 * (1 - smoothstep(y, 0.008, 0.062)) - 0.0028 * roll * fold - 0.0038 * lip;
+    samples.push({ i, drop, support, dx: -gather * (x / 0.179), dz: -gather * (z / 0.15) });
+  }
+  const vertices = samples;
+  return (hasChair: boolean) => {
+    if (!hasChair) return;
+    const load = 1 - smoothstep(pelvis.position.y - hip.y, 0, 0.048);
+    if (!load) return;
+    for (const { i, drop, support, dx, dz } of vertices) {
+      const y = position.getY(i);
+      const fall = Math.min(drop, y - support);
+      position.setXYZ(i, position.getX(i) + load * dx, y - load * fall, position.getZ(i) + load * dz);
+    }
+  };
+}
+
 export class LapContact {
   private readonly legs: Thigh[];
   private readonly panels: ((hasChair: boolean) => void)[] = [];
@@ -201,6 +243,7 @@ export class LapContact {
         }
         position.needsUpdate = true;
       });
+      if (split) this.panels.push(jacketTail(mesh, hip));
     }
   }
   private readonly rotation = new Quaternion();
