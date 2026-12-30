@@ -10,7 +10,7 @@ import numpy as np
 from auricle import fit_ears
 from geometry import Mesh, cubic_midpoints, normals, split_patch, unit
 from mouth import fit_mouth
-from scipy.interpolate import PchipInterpolator
+from scipy.interpolate import CubicSpline, PchipInterpolator
 from scipy.spatial import cKDTree
 from video_landmarks import CENTRE, PIXELS_PER_MM
 
@@ -612,6 +612,23 @@ def shape_neck(vertices, role, collar, radius, groups, eye):
     span = ease((h - 0.055) / 0.039) * ease((y - collar - 0.006) / 0.045) * outside
     ridge = np.exp(-(((z - 0.024 + 0.52 * (y - collar)) / 0.015) ** 2))
     x *= 1 + 0.046 * span * ridge * ease((np.abs(x) - 0.029) / 0.018)
+
+    if crew:
+        # 首の付け根を円にそろえると、うなじの断面が一度太くなって
+        # 再度くびれる。襟元と後頭部を固定し、側面から背面までを一つの弧で結ぶ。
+        depth = z + 0.003
+        length = np.maximum(0.001, np.hypot(x, depth))
+        back = ease(-depth / length)
+        t = np.clip(y, -0.045, 0.050)
+        levels = [-0.045, -0.024, -0.006, 0.010, 0.024, 0.036, 0.050]
+        side = CubicSpline(levels, [54.15, 52.9, 51.7, 51.65, 53.15, 56.5, 61.0])(t)
+        nape = CubicSpline(levels, [54.15, 53.45, 51.6, 49.9, 48.95, 49.5, 54.2])(t)
+        fitted_radius = (side + back * (nape - side)) * 0.001
+        join = ease((y + 0.044) / 0.023) * ease((0.034 - y) / 0.012) * outside
+        join *= ease((0.029 - depth) / 0.032)
+        scale = join * (fitted_radius / length - 1)
+        x += x * scale
+        z += depth * scale
 
 
 def eyelid_rows(vertices, faces, groups, blink):

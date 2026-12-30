@@ -2749,6 +2749,31 @@ it.each(["main", "AD"] as const)(
   }
 );
 
+it("ADのうなじは襟から後頭部まで滑らかに細まり、横帯を作る法線の急変がない", async () => {
+  const actor = await buildActor("AD");
+  const { position, normal } = mesh(actor.group, "Face").geometry.attributes;
+  // 顎側は喉仏や腱がある。後頭部の下だけを5mmごとの断面で比べる。
+  const rows = Array.from({ length: 11 }, () => ({ radius: 0, tilt: 0, count: 0 }));
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i);
+    const z = position.getZ(i);
+    const band = rows[Math.floor((position.getY(i) + 0.03) / 0.005)];
+    const nape = band && Math.abs(x) < 0.032 && z < -0.036;
+    if (!nape) continue;
+    band.radius += Math.hypot(x, z + 0.003);
+    band.tilt += normal.getY(i);
+    band.count++;
+  }
+  for (const [i, band] of rows.entries()) {
+    expect(band.count).toBeGreaterThan(10);
+    const previous = rows[i - 1];
+    if (!previous) continue;
+    expect(band.radius / band.count).toBeLessThan(previous.radius / previous.count);
+    expect(Math.abs(band.tilt / band.count - previous.tilt / previous.count)).toBeLessThan(0.09);
+  }
+  actor.dispose();
+});
+
 it("ADのリブ襟は立位・俯き・ダンスで首を包み、輪の内側が開かない", async () => {
   const actor = await buildActor("AD");
   const face = mesh(actor.group, "Face") as THREE.SkinnedMesh;
