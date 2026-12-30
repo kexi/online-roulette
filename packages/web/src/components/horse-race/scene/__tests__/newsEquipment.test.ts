@@ -44,9 +44,9 @@ function setPose(pose: NewsPose) {
   actor.group.updateMatrixWorld(true);
 }
 
-function part(layer: string, name: string) {
+function part(layer: string, name: string, crew = actor) {
   let found: THREE.Mesh | undefined;
-  actor.group.traverse(node => {
+  crew.group.traverse(node => {
     const match =
       node instanceof THREE.Mesh && node.name === name && (node.userData.garment ?? node.userData.layer) === layer;
     if (match) found = node;
@@ -134,6 +134,65 @@ function clearance(surface: THREE.Mesh) {
     return gap;
   };
 }
+
+it("突風の中で腰をひねっても、コードが長いアンテナの途中を横切らない", ({ onTestFinished }) => {
+  const ad = new NewsCrew(files, () => material);
+  onTestFinished(() => ad.dispose());
+  const wire = part("Radio", "Headset", ad);
+  const sockets = part("Radio", "EarPad", ad);
+  let closest = Infinity;
+  for (const frame of [455, 456, 457]) {
+    ad.update(1 / 30, sampleFrame(dance, frame).actors[2], { speed: 12, direction: (frame - 455) * 15, gusts: true });
+    ad.group.updateMatrixWorld(true);
+    // 軸は縦長の面で上下の頂点から離れたまま貫通し得る。根元のプラグだけは接触が必要。
+    const gap = clearance(sockets);
+    const loop = points(wire).filter((_, i) => {
+      const y = wire.geometry.attributes.restPosition.getY(i);
+      return y > 0.989 && y < 1.024;
+    });
+    expect(loop.length).toBeGreaterThan(50);
+    for (const p of loop) closest = Math.min(closest, Math.abs(gap(p)));
+  }
+  expect(closest).toBeGreaterThan(0.005);
+});
+
+it("正面の突風でポロが膨らんでも、無線機のコードは折れずにシャツの外を通る", ({ onTestFinished }) => {
+  const ad = new NewsCrew(files, () => material);
+  onTestFinished(() => ad.dispose());
+  const wire = part("Radio", "Headset", ad);
+  const pose = sampleFrame(dance, 28).actors[2];
+  const gust = { speed: 12, direction: 90, gusts: true };
+  for (let frame = 0; frame < 24; frame++) ad.update(1 / 30, pose, gust);
+  ad.group.updateMatrixWorld(true);
+
+  const gap = clearance(part("Polo", "StaffShirt", ad));
+  const { restPosition } = wire.geometry.attributes;
+  const vertices = points(wire);
+  const centers: THREE.Vector3[] = [];
+  const gaps: number[] = [];
+  for (let i = 0; i < vertices.length; i += 8) {
+    const y = restPosition.getY(i);
+    const aboveClip = y > 1.392;
+    if (aboveClip) break;
+    const center = vertices
+      .slice(i, i + 8)
+      .reduce((sum, p) => sum.add(p), new THREE.Vector3())
+      .divideScalar(8);
+    centers.push(center);
+    const nearCloth = y > 1.018 && y < 1.36;
+    if (nearCloth) gaps.push(gap(center));
+  }
+  expect(gaps.length).toBeGreaterThan(30);
+  expect(Math.min(...gaps)).toBeGreaterThan(0.00165);
+  expect(Math.max(...gaps)).toBeLessThan(0.012);
+  for (let i = 1; i < centers.length - 1; i++) {
+    const before = new THREE.Vector3().subVectors(centers[i], centers[i - 1]);
+    const after = new THREE.Vector3().subVectors(centers[i + 1], centers[i]);
+    expect(before.angleTo(after)).toBeLessThan(THREE.MathUtils.degToRad(16));
+  }
+  expect(nearest(vertices, points(part("Pass", "CableClip", ad)))).toBeLessThan(0.002);
+  expect(nearest(vertices.slice(0, 8), points(part("Radio", "EarPad", ad)))).toBeLessThan(0.002);
+});
 
 it("腰をひねってもベルトがシャツの外周に沿い、無線機は取付部から離れない", () => {
   const belt = part("Radio", "Belt");

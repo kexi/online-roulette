@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { bindHeadsetLead } from "./newsHeadsetLead";
+import { bindRadioLead } from "./newsRadioLead";
 import { strapContact } from "./newsLanyard";
 import { clothNormals } from "./newsClothNormals";
 import { addDetail } from "./newsMaterials";
@@ -880,25 +881,6 @@ export function bindRadioContact(body: THREE.Group) {
   const clasp = flexGear(buckle);
   const lead = flexGear(cable);
   const shirtPosition = shirt.geometry.getAttribute("position");
-  const bindings = Array.from({ length: 45 }, (_, i) => {
-    const y = 0.96 + i * 0.01;
-    const near = new THREE.Vector3();
-    let count = 0,
-      nearest = Infinity;
-    for (let j = 0; j < lead.rest.count; j++) {
-      const delta = Math.abs(lead.rest.getY(j) - y);
-      const closer = delta < nearest;
-      if (closer) nearest = delta;
-    }
-    for (let j = 0; j < lead.rest.count; j++) {
-      const inside = Math.abs(lead.rest.getY(j) - y) < nearest + 0.004;
-      if (!inside) continue;
-      near.add(point.fromBufferAttribute(lead.rest, j));
-      count++;
-    }
-    const match = pin(near.divideScalar(count).setY(y));
-    return { ...match, delta: new THREE.Vector3() };
-  });
   const relative = new THREE.Matrix4();
   const offset = new THREE.Vector3();
   const hinge = new THREE.Vector3(0.1266322, 0.93678112, -0.0026944);
@@ -930,6 +912,7 @@ export function bindRadioContact(body: THREE.Group) {
     : (p: WaistPoint) => shirt.getVertexPosition(p.index, p.position).applyMatrix4(relative);
   const collar = hook.parent!;
   const upper = bindHeadsetLead(cable, collar, lead.rest, lead.fitted);
+  const lower = bindRadioLead(shirt, collar, lead.rest, lead.fitted, upper.startIndex);
   return (dt: number) => {
     pass?.(dt);
     socket.updateWorldMatrix(true, false);
@@ -976,30 +959,7 @@ export function bindRadioContact(body: THREE.Group) {
     relative.copy(collar.matrixWorld).invert().multiply(socket.matrixWorld);
     matrix.compose(offset, turn, one).premultiply(relative);
     tether.fromBufferAttribute(anchor, 0).sub(reference);
-    for (const { delta, index, rest } of bindings) delta.fromBufferAttribute(shirtPosition, index).sub(rest);
-    const { smoothstep } = THREE.MathUtils;
-    for (let i = 0; i < upper.startIndex; i++) {
-      point.fromBufferAttribute(lead.rest, i);
-      const y = point.y;
-      const free = smoothstep(y, 0.971, 1.046);
-      const lift = smoothstep(y, 0.971, 1.056 + 0.264 * belt.userData.folding);
-      tangent.copy(point).applyMatrix4(matrix).sub(point);
-      tangent.x *= 1 - free;
-      tangent.z *= 1 - free;
-      tangent.y *= 1 - lift;
-      tangent.add(point);
-      const travel = THREE.MathUtils.clamp((y - 0.96) * 100, 0, bindings.length - 1.01);
-      const index = Math.floor(travel);
-      const surface = smoothstep(y, 0.973, 1.008) * (1 - smoothstep(y, 1.29, 1.392));
-      tangent.addScaledVector(bindings[index].delta, surface * (1 - travel + index));
-      tangent.addScaledVector(bindings[index + 1].delta, surface * (travel - index));
-      const span = smoothstep(y, 1.035, 1.171) * (1 - smoothstep(y, 1.171, 1.307));
-      tangent.y -= span * 0.008;
-      tangent.z -= span * (0.004 + 0.016 * swing);
-      const atClip = smoothstep(y, 1.29, 1.392);
-      tangent.addScaledVector(tether, atClip);
-      lead.fitted.setXYZ(i, tangent.x, tangent.y, tangent.z);
-    }
+    lower(matrix, tether, swing, belt.userData.folding);
     upper.update(tether);
     lead.finish();
   };
