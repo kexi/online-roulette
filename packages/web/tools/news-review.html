@@ -222,11 +222,15 @@
         display: flex;
         align-items: center;
         gap: 6px;
-        min-width: 220px;
+        min-width: min(255px, 100%);
         flex: 1;
       }
       #danceControl label {
+        min-width: 0;
         flex: 1;
+      }
+      #danceNumber {
+        width: 7.5ch;
       }
       input[type="range"] {
         flex: 1;
@@ -301,6 +305,8 @@
         <option value="full">全身</option>
         <option value="collar">襟元</option>
         <option value="hands">左手・指</option>
+        <option value="handsR">右手・指</option>
+        <option value="handsBoth">両手・指の交差</option>
         <option value="lap">腰・上着の裾</option>
         <option value="trousers">パンツ</option>
         <option value="shoes">靴</option>
@@ -323,8 +329,8 @@
       </select>
       <div id="danceControl" hidden>
         <button type="button" id="prevFrame" aria-label="前のコマ">−1</button>
-        <label
-          >コマ <input id="danceFrame" type="range" min="0" step="1" value="0" /><output
+        <label title="スライダーを選択して左右キーで1/8コマずつ移動">
+          コマ <input id="danceFrame" type="range" min="0" step="0.125" value="0" /><output
             id="danceNumber"
             for="danceFrame"
           ></output

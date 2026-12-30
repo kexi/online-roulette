@@ -343,7 +343,7 @@ if (dance) {
     ["nextFrame", 1],
   ] as const) {
     field(button).onclick = () => {
-      danceFrame.stepUp(step);
+      danceFrame.valueAsNumber += step;
       seek();
       redraw();
     };
@@ -353,17 +353,17 @@ let orbitTime = actionTime;
 let lastOrbitAngle = params.has("azimuth") ? undefined : 0;
 let lastAction = "";
 const followsArm = (crop: string) => crop === "armL" || crop === "armR";
+const followsHand = (crop: string) => crop === "hands" || crop === "handsR" || crop === "handsBoth";
 function onAction() {
   field("motion").checked = true;
   const action = field("action").value;
   const crop = field("crop").value;
+  const limb = followsArm(crop) || followsHand(crop);
   const fullBody =
-    !followsArm(crop) &&
-    crop !== "shoulder" &&
-    ["tpose", "stand", "walk", "sit", "sequence", "raise", "dance"].includes(action);
+    !limb && crop !== "shoulder" && ["tpose", "stand", "walk", "sit", "sequence", "raise", "dance"].includes(action);
   if (fullBody) field("crop").value = "full";
   if (action === "cue") {
-    if (!followsArm(crop)) field("crop").value = "bust";
+    if (!limb) field("crop").value = "bust";
     field("equipment").checked = true;
     field("clothes").checked = true;
   }
@@ -531,7 +531,8 @@ function draw(now: number) {
   document.getElementById("danceControl")!.hidden = action !== "dance";
   if (action === "dance" && dance) {
     const at = (actionTime * dance.fps) % dance.tracks.length;
-    danceFrame.value = String(Math.floor(at + 1e-7));
+    // 再生中はコマ番号を読みやすく保つ。停止中は目盛りの間の補間姿勢も選べる。
+    danceFrame.valueAsNumber = moving ? Math.floor(at + 1e-7) : at;
     field("danceNumber").value = danceFrame.value;
     const { actors } = sampleFrame(dance, at);
     // 本番のカメラでは登場前や見切れた腕を確認できない。元の立ち位置で選んだ人だけを動かす。
@@ -592,7 +593,8 @@ function draw(now: number) {
     const lap = crop === "lap";
     const pants = crop === "trousers";
     const shoes = crop === "shoes";
-    const hands = crop === "hands";
+    const hands = followsHand(crop);
+    let handHeight = 0.305;
     const collar = crop === "collar";
     const shoulder = crop === "shoulder";
     const arm = followsArm(crop);
@@ -612,7 +614,16 @@ function draw(now: number) {
         target.copy(position("AnkleL")).lerp(position("AnkleR"), 0.5);
         target.z += crew ? -0.052 : 0.052;
       }
-      if (hands) target.copy(position("Middle1L"));
+      if (hands) {
+        target.copy(position(crop === "handsR" ? "Middle1R" : "Middle1L"));
+        const both = crop === "handsBoth";
+        if (both) {
+          // 一方の手だけを追うと、交差の直前にもう一方の指先が見切れる。
+          const right = position("Middle1R");
+          handHeight += target.distanceTo(right);
+          target.lerp(right, 0.5);
+        }
+      }
       if (arm) {
         const side = crop === "armL" ? "L" : "R";
         target.copy(position("Shoulder" + side)).lerp(position("Wrist" + side), 0.63);
@@ -657,7 +668,7 @@ function draw(now: number) {
               : pants
                 ? 0.685
                 : hands
-                  ? 0.305
+                  ? handHeight
                   : shoes
                     ? action === "walk"
                       ? 0.79
