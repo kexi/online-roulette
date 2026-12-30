@@ -18,6 +18,7 @@ import { Octree } from "three/examples/jsm/math/Octree.js";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { sampleFrame, type Choreography } from "../newsDance";
 import { pattern } from "../newsCrewSeam";
+import { walkOnPose } from "../newsWalkOn";
 import { studioAir } from "../newsWind";
 import { handCloth } from "../newsHandCloth";
 import { scriptPads } from "../newsDeskShading";
@@ -1341,6 +1342,24 @@ it("片膝を上げたとき、軸脚の膝下で同じ布が縦に引き延ば�
     const stretch = length(position) / length(restPosition);
     expect(stretch).toBeGreaterThan(0.75);
     expect(stretch).toBeLessThan(1.25);
+  }
+});
+
+it("入場の踏み替えで前裾が急にしぼんで跳ね返らない", () => {
+  const actor = cast.actors[1];
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const { position, uv, _cloth: seam } = skirt.geometry.attributes;
+  const hem = Array.from({ length: uv.count }, (_, i) => i).filter(i => seam.getW(i) === 0);
+  const front: number[] = [];
+  for (let frame = 76; frame <= 86; frame++) {
+    actor.update(1 / dance.fps, walkOnPose(1, frame / dance.fps).pose, studioAir);
+    front.push(Math.max(...hem.map(i => position.getZ(i))));
+  }
+  // 急な折れが減っても、脚を揃えたときに裾が膨らんだままにならない。
+  expect(front[4] - front[8]).toBeGreaterThan(0.07);
+  for (let j = 1; j + 1 < front.length; ++j) {
+    const change = front[j - 1] - 2 * front[j] + front[j + 1];
+    expect(Math.abs(change)).toBeLessThan(0.034);
   }
 });
 

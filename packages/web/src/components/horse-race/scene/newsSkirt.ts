@@ -368,6 +368,13 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const drag = 0.035 * (left.knee.y - right.knee.y);
     const flex = smoothstep(kneeReach, 0.122, 0.243) * smoothstep(open, 0.012, 0.087) * upright;
     const swingBias = left.knee.z - right.knee.z;
+    // 膝が前後にすれ違う瞬間だけ、脚の間で布が急に閉じて反転するのを抑える。
+    // 脛が平行な立ち座りや、横へ踏み出すときに同じゆとりを足すと裾が膨らむ。
+    const passing =
+      upright *
+      (1 - smoothstep(sideways, 0.027, 0.059)) *
+      smoothstep(Math.abs(left.calf.z - right.calf.z), 0.1, 0.35) *
+      (1 - smoothstep(Math.abs(swingBias), 0.11, 0.195));
     const raisedLeft = swingBias > 0;
     const tug = flex * smoothstep(Math.abs(swingBias), 0.012, 0.089);
     const line = raisedLeft ? lineL : lineR;
@@ -382,11 +389,15 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
       const nearL = left.knee.z * u + below * left.calf.z;
       const sx = lerp(right.knee.x * u + below * right.calf.x, left.knee.x * u + below * left.calf.x, piece.side);
       const swingZ = (nearR + nearL) * 0.5;
-      const spread = Math.abs(nearR - nearL) * 0.5;
+      const difference = (nearL - nearR) * 0.5;
+      const gap = Math.abs(difference);
+      const blend = passing * u;
+      const spread = blend
+        ? Math.sqrt(gap * gap + (0.007 * blend) ** 2) + (0.0015 - 0.0068 * smoothstep(gap, 0.014, 0.043)) * blend
+        : gap;
       p.copy(panel);
       p.x += sx * piece.drift;
-      p.z +=
-        unpinned * (swingZ * piece.forward + spread * (piece.sideBias * Math.sign(nearL - nearR) + piece.frontBias));
+      p.z += unpinned * (swingZ * piece.forward + difference * piece.sideBias + spread * piece.frontBias);
       p.y += (length - height) * u * 0.64 + spread * piece.rise;
       // 弧長を膝頭で下に回す。座面と膝裏の間では、後ろ裾は座面に沿わせる。
       if (seated) {
