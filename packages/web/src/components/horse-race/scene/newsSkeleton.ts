@@ -156,6 +156,28 @@ function sidePhase(sign: number, entry: number) {
 }
 // 左右で台本を押さえるときの指の曲がり方が異なる。
 const restingHand = { L: [0.39, 0.095, 0.36, 0.48, 0.49], R: [0.52, 0, 0.2, 0.48, 0.52] };
+// カンペを握るときの指の曲げを残すと、指先だけが接して掌が浮く。
+// 腿の奥行きと回転は左右別で、指の伸ばし方は親指から小指の順。
+const crewLap = {
+  L: {
+    reach: 0.55,
+    offset: 0.035,
+    pitch: 0.357,
+    roll: 0.322,
+    yaw: -0.037,
+    thumb: 0.197,
+    fingers: [0.97, 0.909, 0.98, 0.98, 0.934],
+  },
+  R: {
+    reach: 0.68,
+    offset: 0.022,
+    pitch: 0.334,
+    roll: 0.21,
+    yaw: 0.064,
+    thumb: 0.24,
+    fingers: [0.86, 0.872, 0.945, 0.98, 0.972],
+  },
+};
 // 正面の靴間隔と側面の重心線を同じ脚長で満たす。足首の間隔だけを
 // 狭めると余った長さで膝が前に出て、スカートまで前に引っ張られる。
 const heelInset = 0.064;
@@ -487,6 +509,8 @@ class Side {
     this.cardGrip.pressure = card && !pose.tpose ? 1 - smoothstep(release, 0, 0.055) : 0;
     const standing = pose.stand >= 0;
     const crew = this.cardGrip.crew;
+    const lap = crew && standing && !card && !pose.walkOn && !pose.tpose && pose.stand < 1;
+    const support = left ? crewLap.L : crewLap.R;
     let gripFingers: THREE.Quaternion[] | undefined;
     let elbow = crew ? -0.031 : 0.048;
     if (pose.tpose) {
@@ -535,7 +559,6 @@ class Side {
         this.target.y -= Math.sqrt(reachSq - offset ** 2 - (swing + 0.029) ** 2);
       } else this.target.y -= Math.sqrt(Math.max(0.02, arm.total ** 2 - swing ** 2)) - 0.026;
       this.target.z += swing + 0.029;
-      const lap = crew && !pose.walkOn && pose.stand < 1;
       let slope: number;
       if (lap) {
         // AD の型紙は立位。そこから腿の勾配を延ばすと手の目標が床下へ落ちる。
@@ -543,12 +566,9 @@ class Side {
         const hip = this.leg.first;
         const thigh = arm.goal.copy(this.leg.hinge.position).applyQuaternion(hip.quaternion);
         slope = Math.min(0.32, Math.atan2(-thigh.y, thigh.z));
-        arm.goal
-          .multiplyScalar(left ? 0.505 : 0.58)
-          .add(hip.position)
-          .add(hip.parent!.position);
-        arm.goal.x += side * 0.045;
-        arm.goal.y += left ? 0.117 : 0.12;
+        arm.goal.multiplyScalar(support.reach).add(hip.position).add(hip.parent!.position);
+        arm.goal.x += side * support.offset;
+        arm.goal.y += 0.1175;
       } else {
         arm.goal.z = 0.221;
         // 太ももの傾きが二人で違うため、手首の高さも脚に合わせる。
@@ -579,10 +599,10 @@ class Side {
       this.turn.setFromAxisAngle(forward, Math.PI).multiply(this.palm);
       this.grip.setFromAxisAngle(up, -(crew ? 1.21 : 1.33) * side).multiply(this.turn);
       if (crew) this.grip.premultiply(this.rest.setFromAxisAngle(lateral, -0.092 - swing * 1.23));
-      const incline = lap ? -0.177 : (left ? 0.008 : 0.058) + (this.skirted ? 0 : 0.089);
+      const incline = lap ? support.pitch : (left ? 0.008 : 0.058) + (this.skirted ? 0 : 0.089);
       this.turn.setFromAxisAngle(lateral, Math.PI * 0.5 + slope + incline).multiply(this.palm);
-      this.turn.premultiply(this.rest.setFromAxisAngle(forward, -side * 0.405));
-      this.turn.premultiply(this.rest.setFromAxisAngle(up, -side * 0.19));
+      this.turn.premultiply(this.rest.setFromAxisAngle(forward, -side * (lap ? support.roll : 0.405)));
+      this.turn.premultiply(this.rest.setFromAxisAngle(up, -side * (lap ? support.yaw : 0.19)));
       if (pose.walkOn) {
         if (this.desk) {
           this.turn.copy(this.desk.wrist);
@@ -642,14 +662,15 @@ class Side {
     this.distributeTwist();
     this.volume();
     const seated = standing && !card ? 1 - smoothstep(pose.stand, 0, 0.83) : 0;
-    const hand = left ? restingHand.L : restingHand.R;
+    const hand = lap ? support.fingers : left ? restingHand.L : restingHand.R;
     for (const [i, joint] of this.fingers.entries()) {
       const digit = Math.floor(i / 3);
       const delay = (4 - digit) * 0.023 + (i % 3) * 0.013;
       const extend = smoothstep(raise, 0.09 + delay, 0.8 + delay);
       const loose = crew ? 0.77 - 0.066 * digit : 0.28 - 0.038 * digit;
       const relax = standing && !card ? lerp(loose, pose.walkOn ? 0 : hand[digit], seated) : 0;
-      const motion = gripFingers ? 0 : (0.004 + 0.001 * digit) * breath;
+      // 腿に預けた指は息を吸っても布から浮かせない。
+      const motion = gripFingers ? 0 : (0.004 + 0.001 * digit) * breath * (lap ? 1 - seated : 1);
       const amount = pose.tpose ? 0.98 : extend + gesture * (0.61 - 0.085 * digit) + relax + motion;
       if (gripFingers) joint.quaternion.identity().slerp(gripFingers[i], pose.walkOn ? seated : 1);
       else joint.quaternion.identity();
@@ -679,12 +700,24 @@ class Side {
       const thumb = i === 0 && seated > 0 && !pose.walkOn;
       if (thumb) {
         const axis = this.target.copy(forward).applyQuaternion(this.turn.copy(this.grip).invert());
-        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, -side * seated * (this.skirted ? 0.1 : 0.08)));
+        const roll = lap ? 0.13 : this.skirted ? 0.1 : 0.08;
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, -side * seated * roll));
+      }
+      // 手の甲の傾きを末節まで与えると指先が布を突き抜ける。
+      // 各指の付け根から緩めて、母指球と指腹を腿の丸みに沿わせる。
+      const onThigh = lap && seated > 0 && i % 3 === 0;
+      if (onThigh) {
+        const axis = this.target.copy(lateral).applyQuaternion(this.turn.copy(this.grip).invert());
+        const lift = digit === 0 ? support.thumb : 0.24;
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, -seated * lift));
+        axis.copy(up).applyQuaternion(this.turn);
+        const inward = digit === 0 ? 0.325 : (2.5 - digit) * 0.072;
+        joint.quaternion.premultiply(this.rest.setFromAxisAngle(axis, side * seated * inward));
       }
     }
     const atPaper = this.desk?.thumbRoll ?? 0;
     const resting = pose.walkOn ? lerp(0.64, atPaper, seated) : 0.64;
-    const handRoll = standing ? resting : atPaper;
+    const handRoll = lap ? lerp(resting, 0.46, seated) : standing ? resting : atPaper;
     const free = pose.tpose ? 1.04 : lerp(handRoll, 1.17, smoothstep(release, 0.2, 0.88));
     // 台紙の端から離れるまでは裏表紙に沿って指を滑らせる。
     const sliding = card && !pose.tpose;

@@ -540,18 +540,40 @@ it("ADが歩くときに左右の前腕と指先が腰の服やベルトを突�
   }
 });
 
-it("ADが何も持たずに座り、再び立つまで指先が太腿を突き抜けない", () => {
+it("ADは座って両掌と全ての指腹を太腿に預け、立ち座りでズボンを突き抜けない", () => {
   const actor = cast.actors[2];
   const pants = actor.group.getObjectByName("StaffPants") as SkinnedMesh;
   for (const time of [1.2, 1.5, 1.8, 2.8, 4.3, 4.6]) {
     const skin = skinAt(actor, { ...sampleAction("sit", time, true), holdCard: false });
     const { uv1 } = skin.geometry.attributes;
     const hand = (i: number) => uv1.getX(i) !== 0;
-    expect(piercesCloth(skin, clothSurface(pants), hand), String(time)).toBe(false);
+    const cloth = clothSurface(pants);
+    expect(piercesCloth(skin, cloth, hand), String(time)).toBe(false);
+    const seated = time === 2.8;
     for (const side of ["L", "R"]) {
-      const { upper, lower } = armPose(skin, side);
+      const { upper, lower, hand: palm } = armPose(skin, side);
       expect(upper.angleTo(lower)).toBeGreaterThan(0.65);
+      if (seated) expect(lower.angleTo(palm)).toBeLessThan(0.35);
     }
+    if (!seated) continue;
+    const { palmMap } = skin.geometry.attributes;
+    const down = new Ray(new Vector3(), new Vector3(0, -1, 0));
+    const gap = Array<number>(14).fill(Infinity);
+    for (let i = 0; i < uv1.count; i++) {
+      const pad = hand(i) && palmMap.getZ(i) > 0.1;
+      if (!pad) continue;
+      const id = uv1.getX(i);
+      const digit = Math.ceil(Math.abs(id) / 3) - 1;
+      const phase = palmMap.getW(i);
+      const part = phase > 1.8 ? digit + 2 : phase < 0.2 ? (palmMap.getY(i) < 50 ? 0 : 1) : -1;
+      const between = part < 0;
+      if (between) continue;
+      skin.getVertexPosition(i, down.origin).applyMatrix4(skin.matrixWorld);
+      const hit = cloth.rayIntersect(down);
+      const index = (id > 0 ? 7 : 0) + part;
+      if (hit) gap[index] = Math.min(gap[index], hit.distance);
+    }
+    expect(Math.max(...gap)).toBeLessThan(0.006);
   }
 });
 
