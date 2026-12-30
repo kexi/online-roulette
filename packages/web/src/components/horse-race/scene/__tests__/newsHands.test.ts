@@ -990,6 +990,17 @@ it("腰の前で手を返す瞬間とその前後も左右の指が互いを突�
   }
 });
 
+it("藤沢が左手を肩まで上げても掌の付け根が袖山に潜らない", () => {
+  for (const frame of [372.875, 373, 373.125, 373.25, 373.375]) {
+    const mesh = danceAt(1, frame);
+    const hand = mesh("Skin");
+    const blouse = mesh("StudioBlouse");
+    const left = (i: number) => hand.geometry.attributes.uv1.getX(i) > 0;
+    const sleeve = (i: number) => blouse.geometry.attributes._cloth.getY(i) > 0;
+    expect(piercesCloth(hand, clothSurface(blouse, sleeve), left), String(frame)).toBe(false);
+  }
+});
+
 it("踊りで小指がズボンやブラウスを突き抜けない", () => {
   for (const [index, frame] of [
     [0, 187],

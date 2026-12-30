@@ -349,8 +349,10 @@ class Side {
       const thigh = (1 - smoothstep(high, -0.034, 0.04)) * (1 - smoothstep(front, 0.115, 0.174));
       const shoulder = smoothstep(high, 0.29, 0.37) * (1 - smoothstep(high, 0.51, 0.59));
       const reach = 1 - smoothstep(Math.abs(arm.goal.x - chest.x), 0.19, 0.284);
+      // 掌の根元が袖山の前まで戻ると、身頃を避ける分だけではギャザーに届く。
+      const sleeveDepth = 0.041 + 0.014 * (1 - smoothstep(front, 0.08, 0.115));
       arm.goal.z += this.skirted
-        ? 0.041 * shoulder * reach * (1 - smoothstep(front, 0.106, 0.186))
+        ? sleeveDepth * shoulder * reach * (1 - smoothstep(front, 0.106, 0.186))
         : 0.027 * thigh * smoothstep(Math.abs(arm.goal.x - pelvis.position.x), 0.193, 0.262);
     }
     if (rightWrist) {
