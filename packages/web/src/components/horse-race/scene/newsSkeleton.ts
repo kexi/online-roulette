@@ -352,6 +352,21 @@ class Side {
     }
     leg.solve(pelvis.position, pelvis.quaternion);
     leg.tip.rotateY(side * 0.088);
+    const lift = leg.goal.y - leg.end.y;
+    const swing = smoothstep(lift, 0, this.skirted ? 0.073 : 0.098);
+    if (swing) {
+      // 膝を上げても靴底を水平に保つと足首だけが反る。つま先を下げ、
+      // 遊脚時だけすねの傾きを返す。横歩きのADは蹴り出しが小さい。
+      const shin = this.target
+        .copy(leg.tip.position)
+        .normalize()
+        .negate()
+        .applyQuaternion(this.turn.copy(leg.tip.quaternion).invert());
+      const pitch = this.skirted ? 1 : this.cardGrip.crew ? 0.47 : 0.79;
+      const roll = this.skirted ? 0.35 : 0.2;
+      leg.tip.rotateX(swing * pitch * (0.14 + 0.45 * shin.z));
+      leg.tip.rotateZ(-roll * swing * shin.x);
+    }
 
     arm.deskRest = 0;
     // 肩と骨盤の傾きを独立させる。鎖骨の可動範囲で肩の高さの差を吸収する。

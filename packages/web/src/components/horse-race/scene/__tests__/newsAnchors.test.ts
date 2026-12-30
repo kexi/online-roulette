@@ -2273,6 +2273,50 @@ it("藤沢の入場最後のジャンプは両足とも映像の高さを保ち�
   actor.dispose();
 });
 
+it.each([
+  ["main", 13, "R"],
+  ["sub", 85, "L"],
+  ["AD", 397, "R"],
+] as const)("%s の踊りで浮かせたつま先は下を向き、着地すると靴底が水平に戻る", async (role, frame, side) => {
+  const actor = await buildActor(role);
+  const shoe = mesh(actor.group, role === "AD" ? "Rubber" : "Outsole") as THREE.SkinnedMesh;
+  const parts = role === "sub" ? [shoe, mesh(actor.group, "Shoes") as THREE.SkinnedMesh] : [shoe];
+  const ankle = shoe.skeleton.getBoneByName("Ankle" + side)!;
+  const sign = side === "L" ? 1 : -1;
+  const point = new THREE.Vector3();
+  const clearance = (f: number) => {
+    actor.update(1 / dance.fps, sampleFrame(dance, f).actors[cast.indexOf(role)]);
+    actor.group.updateMatrixWorld(true);
+    const origin = ankle.getWorldPosition(new THREE.Vector3());
+    let heel = Infinity,
+      toe = Infinity,
+      floor = Infinity;
+    for (const part of parts) {
+      const { position } = part.geometry.attributes;
+      for (let i = 0; i < position.count; ++i) {
+        const other = sign * position.getX(i) <= 0;
+        if (other) continue;
+        part.getVertexPosition(i, point).applyMatrix4(part.matrixWorld);
+        floor = Math.min(floor, point.y);
+        const back = point.z < origin.z + 0.005;
+        const front = point.z > origin.z + 0.045;
+        if (back) heel = Math.min(heel, point.y);
+        if (front) toe = Math.min(toe, point.y);
+      }
+    }
+    return { floor: floor - actor.group.position.y, heel, toe };
+  };
+  const up = clearance(frame);
+  expect(up.floor).toBeGreaterThan(0.02);
+  expect(up.heel - up.toe).toBeGreaterThan(0.006);
+  const step = role === "AD";
+  expect(up.heel - up.toe).toBeLessThan(step ? 0.023 : 0.065);
+  const down = clearance(410);
+  expect(down.floor).toBeCloseTo(0, 5);
+  expect(down.heel).toBeCloseTo(down.toe, 5);
+  actor.dispose();
+});
+
 it.each(cast)("ダンス中に%sの足が滑らず、腰と両手が独立して動く", async role => {
   const actor = await buildActor(role);
   const index = cast.indexOf(role);
