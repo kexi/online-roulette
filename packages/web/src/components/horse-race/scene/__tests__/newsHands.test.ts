@@ -320,7 +320,7 @@ it("ADが左手を離す途中でカンペに指がめり込まず、右手は�
   }
 });
 
-it("着席、カンペ、挙手、水平挙上で親指の付け根とADの肘に鋭い折り返しがない", () => {
+it("着席、カンペ、挙手、水平挙上で親指の付け根とADの上腕や肘に鋭い折り返しがない", () => {
   for (const actor of cast.actors) {
     for (const action of ["program", "cue", "raise", "tpose"] as const) {
       const skin = skinAt(actor, sampleAction(action, 1.34, actor.group.name === "AD"));
@@ -329,6 +329,8 @@ it("着席、カンペ、挙手、水平挙上で親指の付け根とADの肘�
       const points = Array.from({ length: uv1.count }, (_, i) => skin.getVertexPosition(i, new Vector3()));
       const edges = new Map<number, Vector3>();
       let worst = 1;
+      let biceps = Infinity;
+      const raised = actor.group.name === "AD" && action === "raise";
       for (let k = 0; k < faces.length; k += 3) {
         const a = faces[k],
           b = faces[k + 1],
@@ -339,11 +341,22 @@ it("着席、カンペ、挙手、水平挙上で親指の付け根とADの肘�
             q = faces[k + ((j + 1) % 3)];
           const key = Math.min(p, q) * uv1.count + Math.max(p, q);
           const other = edges.get(key);
-          if (other) worst = Math.min(worst, normal.dot(other));
-          else edges.set(key, normal);
+          const first = !other;
+          if (first) {
+            edges.set(key, normal);
+            continue;
+          }
+          const cosine = normal.dot(other);
+          worst = Math.min(worst, cosine);
+          const arm = raised && uv1.getX(p) === 0 && uv1.getX(q) === 0;
+          if (!arm) continue;
+          const t = (uv1.getY(p) + uv1.getY(q)) / 2;
+          const aboveElbow = t > 0.39 && t < 0.475;
+          if (aboveElbow) biceps = Math.min(biceps, cosine);
         }
       }
       expect(worst, actor.group.name + action).toBeGreaterThan(-0.25);
+      if (raised) expect((Math.acos(biceps) * 180) / Math.PI).toBeLessThan(20);
     }
   }
 });

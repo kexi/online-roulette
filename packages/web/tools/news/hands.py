@@ -315,9 +315,10 @@ def fit_forearms(body, points, binding, fingers, average):
     for _ in range(12):
         points += (average @ points - points) * ease[:, None]
 
-    # Straight averaging here collapses the wrist. A reverse pass preserves
-    # its cross-section while rounding the change of curvature at the seam.
-    band = np.maximum(area, wrist_band)
+    # Stopping at the elbow crease leaves a ridge on the raised biceps.
+    # A reverse pass keeps the wrist and upper arm from losing volume.
+    biceps = (abs(binding[:, 0]) == 1) * np.exp(-(((t - 0.457) / 0.064) ** 2))
+    band = np.maximum.reduce([area, wrist_band, biceps])
     for _ in range(14):
         points += (average @ points - points) * (0.67 * band)[:, None]
         points -= (average @ points - points) * (0.44 * band)[:, None]
@@ -331,7 +332,7 @@ def add_exposed_skin(body, points, faces, masks, joints, shading, extension=None
     # would also change the grip and the height of the hand on the desk.
     distal = (masks[:, 0] > 0.005) & (joints[:, 0] != 0) & (joints[:, 0] % 3 == 0)
     t = joints[:, 1]
-    exposed = (joints[:, 0] == 0) & (((0.475 < t) & (t < 0.68)) | ((0.891 < t) & (t < 0.985)))
+    exposed = (joints[:, 0] == 0) & (((0.37 < t) & (t < 0.68)) | ((0.891 < t) & (t < 0.985)))
     active = distal | (body.crew & exposed)
     surface, edges = split_patch(faces, active)
     vertices = np.vstack([points, cubic_midpoints(points, edges, shading)])
