@@ -297,6 +297,7 @@ field("cueText").value = Array.from(params.get("cueText") ?? "")
   .join("");
 const holder = params.get("holder");
 if (holder === "main" || holder === "sub") field("holder").value = holder;
+field("holdCard").checked = params.get("card") === "1";
 field("orbit").checked = params.has("orbit");
 field("tracking").checked = params.get("tracking") !== "0";
 field("joints").checked = params.has("joints");
@@ -457,11 +458,15 @@ function draw(now: number) {
   const showEquipment = accessories && field("equipment").checked;
   crewSkin.material = clothes ? crewHands : crewSleeves;
   const broadcast = !head && subject !== "wall";
+  const optionalCard = crew && (action === "stand" || action === "walk" || action === "sit");
+  const holding = optionalCard && showEquipment && field("holdCard").checked;
+  document.getElementById("gripControl")!.hidden = !optionalCard;
+  field("holdCard").disabled = !showEquipment;
   document.getElementById("holderControl")!.hidden = !broadcast;
-  document.getElementById("cueControl")!.hidden = !broadcast && action !== "cue";
+  document.getElementById("cueControl")!.hidden = !broadcast && action !== "cue" && !holding;
+  // 紙だけを隠すと座っても両手が空中のカンペを握り続ける。小物と別に握りまで切り替える。
   for (const card of cueCards) {
-    card.userData.releaseGrip =
-      !showEquipment && (action === "stand" || action === "walk" || action === "cue" || broadcast);
+    card.userData.releaseGrip = optionalCard ? !holding : !showEquipment && (action === "cue" || broadcast);
   }
   const jacket = field("jacket").checked && clothes;
   const inspectionMaterial = head ? (tissue.overlay() ?? inner) : inner;

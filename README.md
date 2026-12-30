@@ -81,6 +81,8 @@ pnpm --filter @tainakanchu/roulette-web exec tsx tools/checkModels.ts
 
 `pnpm dev` で表示された URL の末尾に `/tools/news-review.html` を付けると、開発用の全周プレビューを開けます。ドラッグで視点を変え、「関節」「衣装」「上着」「髪」「マイク」「小物」で重なりを確認できます。被写体の選択で本番カメラにも切り替えられます。
 
+森下の「立ち姿」「歩く」「椅子に座る・立つ」は手ぶらで始まります。「カンペを持つ」を切り替えると、ヘッドセットや名札を残したまま両腕の動きを比べられます。`?subject=AD&action=sit&time=1.5&paused=1&azimuth=55` で腰を下ろす途中を表示し、`&card=1` を付けると同じ姿勢でカンペを持ちます。
+
 「衣装」を外すとインナー全体が見えます（`?subject=AnchorF&clothes=0`）。藤沢を選び、「衣装」をオン、「上着」をオフにして「衣装メッシュ」をオンにすると、ブラウスとスカートに変形中の三角形の辺を重ねて表示します（`?subject=AnchorF&jacket=0&clothWire=1`）。
 
 「筋肉・皮下脂肪」では両方の変形を個別に切り替えられます。`?subject=AnchorF&action=raise&crop=collar&azimuth=327&play=1&tissueMap=1` で、骨格の動きに加わる変位をインナー上に色で示します。紺が0 mm、緑が1.5 mm、黄が3 mm、赤が4.5 mm以上です。各部の最大値と合成変位の最大値は別の頂点に現れることがあります。`tissue=1` で衣装を着たまま数値を表示し、`muscle=0` と `fat=0` でそれぞれの初期状態をオフにできます。
