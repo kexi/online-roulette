@@ -844,14 +844,20 @@ const dressShirt = /* glsl */ `
     float quarter = (1.-smoothstep(.801,.872,p.y))*(.62+.38*smoothstep(.588,.734,p.y));
     diffuseColor.rgb *= 1.-.78*front*quarter;
     detail.a += .074*stitch-.12*hem;
+    float cuffThread = 1.-smoothstep(.022,.058,length(fwidth(vCut.xy)));
     if(cuff>.5){
       float angle = ${cutAngle};
       // 裏へ折った縫い代まで表の反射を残すと、腕を上げたとき白い輪に見える。
-      float back = 1.-smoothstep(-.00022,-.000025,vCut.w);
-      float edge = exp(-abs(vCut.w)*810.);
-      float seam = exp(-abs(vCut.w-.0028)*1800.)*(.55+.45*cos(53.*angle));
-      diffuseColor.rgb *= 1.-.73*back-.12*edge-.16*seam;
-      detail.a -= .15*seam+.11*edge;
+      float back = 1.-smoothstep(-.000145,-.000020,vCut.w);
+      float edge = exp(-abs(vCut.w-.00056)*2460.);
+      float seam = exp(-abs(vCut.w-.0028)*1970.)*(.43+.57*cos(69.*angle)*cuffThread);
+      float overhang = smoothstep(.0017,.014,vCut.w);
+      // 小指側の布の重なりを左右で鏡映する。仕立て前の座標なら、腕を交差しても向きは変わらない。
+      float flap = vCut.y-.4-.048*(1.-smoothstep(0.,.0026,vCut.w));
+      float placket = exp(-abs(flap)*17.)*smoothstep(.17,.58,-sign(p.x)*vCut.x);
+      float catchLight = placket*smoothstep(-.005,.013,flap);
+      diffuseColor.rgb *= (1.-.74*back-.15*edge-.46*seam)*(1.-.53*overhang-.36*placket+.45*catchLight);
+      detail.a += .126*edge-.34*placket+.46*catchLight-.23*seam;
     }
     if (vCut.z<-.5) {
       float holes = 1.-smoothstep(.00024,.00061,length(abs(vCut.xy)-.00092));
@@ -1097,6 +1103,9 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
             float side = panel * smoothstep(.085,.145,abs(p.x))*smoothstep(.8,.935,p.y);
             float floorFacing = smoothstep(.025,.84,-dot(geometryNormal,viewMatrix[1].xyz));
             irradiance *= 1.+2.82*(cap+side)*floorFacing;
+            // 白いシャツからの反射が届く袖端だけ、内側の布を持ち上げる。
+            float lining = sleeve*(1.-smoothstep(-.0015,.0001, gl_FrontFacing ? vCut.w : -abs(vCut.w)));
+            irradiance += lining*(1.-smoothstep(.008,.034,abs(vCut.w)))*vec3(1.8,1.98,2.21);
             ${fittedJacket ? "irradiance *= 1.+.46*vSleeveFold; reflectedLight.directDiffuse *= 1.+.26*min(0.,vSleeveFold);" : ""}
           #endif
           #include <lights_fragment_end>`
@@ -1251,6 +1260,12 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       float yarn = .082*glint+.074*crossYarn+.72*(detail.a-.5);
       detail.a = .5+(1.-.55*sleeve)*yarn+.78*mix(.22*stand,.15*tuck,sleeve)
                  +.41*ripple+.31*ribs-.14*underSeam+.096*welt+.27*fuzz+.23*seam.y-.10*seam.x;
+      float edgeCloth = sleeve*smoothstep(53.74,53.98,ring);
+      float edgeWear = 1.-smoothstep(.04,.93,ring-54.);
+      float cuffRow = cuffYarn*exp(-abs(ring-53.75)*35.)*(1.-smoothstep(.06,.21,fwidth(ring)));
+      float edgeThread = smoothstep(-.72,.04,cos(67.*phi));
+      diffuseColor.rgb *= (1.-edgeCloth*(.25-.37*edgeWear)) * (1.-cuffRow*(.22-.36*edgeThread));
+      detail.a += .166*edgeCloth*edgeWear-.21*cuffRow*(1.-edgeThread);
       float elbow = sleeve*(1.-smoothstep(3.,11.,abs(ring-32.)));`,
     roughness: `roughnessFactor = clamp(roughnessFactor+.049*sleeve+.078*back-.056*gather-.067*ripple
                   +.042*elbow-.029*cuff+.052*dome*(1.-smoothstep(6.,14.,ring))-.094*ribs-.22*warp+.27*fuzz+.48*dye,.32,.73);`,
@@ -1548,7 +1563,7 @@ export function personMaterial(
           ...imageUniforms(role, portrait),
           uPalmVariation: { value: role === "AnchorF" ? -1 : role === "AD" ? 1 : 0 },
         },
-        declarations: faceViews + palmPattern + (crew ? armPattern : ""),
+        declarations: faceViews + palmPattern + (crew ? armPattern : "varying float vSleeveReach;"),
         color: `
         float nail = nailPlate(vUv.x);
         float palm = smoothstep(.035,.59,vPalm.z)*smoothstep(-14.,7.,vPalm.y)*(1.-nail);
@@ -1608,6 +1623,8 @@ export function personMaterial(
         float contact = (1.-step(110.,uEyeHeight))*(1.-smoothstep(.741,.778,p.y));
         contact *= 1.-smoothstep(.005,.048,abs(vHandHeight-p.y));
         shadow *= 1.-.61*contact;
+        // 制服の袖丈に合わせて肘側は前腕の距離、手の甲側は手首からの距離を使う。
+        ${crew ? "" : "shadow *= mix(.79+.21*smoothstep(0.,24.,vPalm.y),.68+.32*smoothstep(.912,.948,vSleeveReach),-uPalmVariation);"}
         shadeNail(hand,detail,nail,vUv.x);
         diffuseColor.rgb = hand*shadow;`,
         roughness: "roughnessFactor += .37*(detail.b-.5) - .238*nail;",

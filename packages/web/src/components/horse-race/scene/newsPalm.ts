@@ -69,8 +69,14 @@ export function palmMaterial(material: THREE.MeshPhysicalMaterial, crew: boolean
   const compile = material.onBeforeCompile;
   material.onBeforeCompile = (shader, renderer) => {
     compile.call(material, shader, renderer);
-    const armAttribute = crew ? "attribute vec3 armMap; varying vec3 vArm;" : "";
-    const armPosition = crew ? "vArm = armMap * vec3(80., 300., 80.);" : "";
+    const armAttribute = crew
+      ? "attribute vec3 armMap; varying vec3 vArm;"
+      : `
+#ifndef USE_UV1
+attribute vec2 uv1;
+#endif
+varying float vSleeveReach;`;
+    const armPosition = crew ? "vArm = armMap * vec3(80., 300., 80.);" : "vSleeveReach = uv1.x == 0. ? uv1.y : 1.;";
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",

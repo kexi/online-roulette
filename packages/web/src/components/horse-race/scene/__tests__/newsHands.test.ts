@@ -1141,7 +1141,7 @@ it("藤沢がカンペを持っても前腕は袖口の表地に突き出ない"
   expect(piercesCloth(skin, clothSurface(blouse, outer), () => true)).toBe(false);
 });
 
-it("藤沢の腕を下ろすと袖口が手首に沿って絞られる", () => {
+it("藤沢の腕を下ろすと袖口は折り返しの厚みを保って手首に沿う", () => {
   const actor = cast.actors[1];
   const blouse = actor.group.getObjectByName("StudioBlouse") as SkinnedMesh;
   const { _cloth: cut, uv } = blouse.geometry.attributes;
@@ -1157,6 +1157,10 @@ it("藤沢の腕を下ろすと袖口が手首に沿って絞られる", () => {
       const elbow = blouse.skeleton.getBoneByName("Elbow" + side)!.getWorldPosition(new Vector3());
       const axis = elbow.sub(wrist).normalize();
       const rim = points.filter((_, i) => cut.getY(i) === sign && Math.round(56 * uv.getY(i)) === 54);
+      const turn = points.filter((_, i) => cut.getY(i) === sign && Math.round(56 * uv.getY(i)) === 55);
+      const thickness = rim.map(p => Math.min(...turn.map(q => q.distanceTo(p))));
+      expect(Math.min(...thickness)).toBeGreaterThan(0.0011);
+      expect(Math.max(...thickness)).toBeLessThan(0.0016);
       const radii = rim.map(p => p.sub(wrist).projectOnPlane(axis).length());
       expect(radii.length).toBeGreaterThan(0);
       expect(Math.min(...radii)).toBeGreaterThan(0.024);

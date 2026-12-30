@@ -1036,13 +1036,13 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           .applyMatrix4(intoTorso);
         position.setXYZ(id, p.x, p.y, p.z);
         radial.applyQuaternion(arm.hinge.quaternion);
-        // 前腕を寝かせたときの重みは上側だけで受ける。一周絞ると下側が腕に当たる。
+        // 腕を下ろすと縁は全周が少しすぼむ。前腕を寝かせたときは上側だけに重みを掛ける。
         const upper = smoothstep(-radial.dot(lift.gravity), -0.68, 0.13);
-        const drop = (1 - stretched) * horizontal * upper * Math.min(0.00425, clearance);
+        const drop = (1 - stretched) * MathUtils.lerp(0.42, upper, horizontal) * Math.min(0.00425, clearance);
         radial.transformDirection(intoTorso);
         fold.copy(wind).addScaledVector(radial, -drop);
         position.setXYZ(edge, fold.x, fold.y, fold.z);
-        fold.addScaledVector(p.sub(fold).normalize(), 0.00055).addScaledVector(radial, -0.00072);
+        fold.addScaledVector(p.sub(fold).normalize(), 0.00046).addScaledVector(radial, -0.0011);
         position.setXYZ(tip, fold.x, fold.y, fold.z);
       }
     }

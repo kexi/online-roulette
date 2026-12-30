@@ -64,8 +64,8 @@ function cuffFit(mesh: SkinnedMesh, side: string) {
   const blouse = mesh.name === "StudioBlouse";
   const left = side === "L";
   const cotton = mesh.name === "Shirt";
-  const width = blouse ? 0.0257 : cotton ? 0.0328 : shirt ? 0.0315 : 0.036;
-  const height = blouse ? (left ? 0.0218 : 0.0228) : cotton ? 0.0268 : shirt ? 0.0254 : 0.0312;
+  const width = blouse ? 0.0257 : cotton ? 0.0328 : shirt ? 0.0315 : 0.0354;
+  const height = blouse ? (left ? 0.0218 : 0.0228) : cotton ? 0.0268 : shirt ? 0.0254 : 0.03045;
   const drop = blouse ? (left ? 0.0008 : 0.0016) : 0.002;
   let flat = 0;
   return {
@@ -91,7 +91,7 @@ function cuffFit(mesh: SkinnedMesh, side: string) {
       const taper = blouse ? smoothstep(radial.dot(axis), 0.05, 0.092) * 0.003 : 0;
       p.addScaledVector(across, cuff * x * ((width + taper - turn) / r - 1));
       p.addScaledVector(up, cuff * (y * ((height + taper - turn) / r - 1) - drop));
-      if (shirt) p.addScaledVector(axis, cuff * (0.0036 + 1.5 * turn));
+      if (shirt) p.addScaledVector(axis, cuff * (cotton ? 0.00465 : 0.0036 + 1.5 * turn));
     },
   };
 }
