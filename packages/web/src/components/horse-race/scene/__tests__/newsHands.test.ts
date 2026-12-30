@@ -12,6 +12,7 @@ import {
   SkinnedMesh,
   Triangle,
   Vector3,
+  Vector4,
 } from "three";
 import { Octree } from "three/examples/jsm/math/Octree.js";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -853,6 +854,29 @@ it("膝上の指の接触は両手ごとに変化し、離した後や机の前�
 const dance: Choreography = JSON.parse(
   readFileSync(new URL("../../../../../public/models/news/dance.json", import.meta.url), "utf8")
 );
+
+it("ADが手のひらを返しても母指球から手首までの陰影が変形後の面に沿う", () => {
+  const skin = skinAt(cast.actors[2], sampleFrame(dance, 585).actors[2]);
+  const { normal, uv1, palmMap } = skin.geometry.attributes;
+  const surface = skin.geometry.clone();
+  const p = new Vector3();
+  for (let i = 0; i < uv1.count; i++) {
+    skin.getVertexPosition(i, p);
+    surface.attributes.position.setXYZ(i, p.x, p.y, p.z);
+  }
+  surface.computeVertexNormals();
+  const angles: number[] = [];
+  for (let i = 0; i < uv1.count; i++) {
+    const thumb = Math.abs(uv1.getX(i)) === 1 && palmMap.getX(i) > 12 && palmMap.getY(i) < 18 && palmMap.getZ(i) > 0;
+    if (!thumb) continue;
+    const n = skin.applyBoneTransform(i, new Vector4(normal.getX(i), normal.getY(i), normal.getZ(i), 0));
+    const expected = p.fromBufferAttribute(surface.attributes.normal, i);
+    angles.push(new Vector3(n.x, n.y, n.z).angleTo(expected));
+  }
+  surface.dispose();
+  expect(angles.length).toBeGreaterThan(0);
+  expect((Math.max(...angles) * 180) / Math.PI).toBeLessThan(4);
+});
 
 function deformed(mesh: SkinnedMesh) {
   return Array.from({ length: mesh.geometry.attributes.position.count }, (_, i) =>

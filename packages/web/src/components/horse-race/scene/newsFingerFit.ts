@@ -12,12 +12,13 @@ interface Hand {
 }
 
 const { smoothstep } = MathUtils;
+const thumbBase = 11; // mm
 
 // 掌側から親指へ重みが切り替わる水かきと、拳を曲げた内側だけを緩める。
 // 指腹まで均すと紙を押さえる指先が浮く。距離は伸ばした掌のmm座標。
 function mobility(x: number, y: number) {
   const base = 84 - Math.max(0, -x) * 0.4;
-  const thumb = smoothstep(x, 8, 27) * smoothstep(y, 11, 36) * (1 - smoothstep(y, 53, 69));
+  const thumb = smoothstep(x, 8, 27) * smoothstep(y, thumbBase, 36) * (1 - smoothstep(y, 53, 69));
   const knuckle =
     smoothstep(y, base - 29, base - 10) * (1 - smoothstep(y, base + 31, base + 45)) * (1 - smoothstep(x, 33, 49));
   return 0.64 * Math.max(thumb, knuckle);
@@ -126,7 +127,10 @@ export function fingerFit(geometry: BufferGeometry, hand: Hand) {
     // 強く握った時だけ関節の内側を緩める。常時ならすと机や紙に触れる指腹まで浮く。
     const crease = Math.min(Math.abs(phase - 1), Math.abs(phase - 2));
     const fold = finger === 0 ? 0 : 0.57 * smoothstep(face, 0.05, 0.8) * (1 - smoothstep(crease, 0.06, 0.34));
-    const active = amount > 0 || fold > 0 || pressing;
+    // 母指球の下端は固定でも、隣接する面は親指の曲げで傾く。
+    // 変位を与えずに面法線だけ追従させ、手首側との照りの段差を避ける。
+    const thenar = hand.cardGrip.crew && finger === 0 && palmMap.getY(i) <= thumbBase && uv1.getY(i) > 0;
+    const active = amount > 0 || fold > 0 || pressing || thenar;
     if (!active) return false;
     if (pressing) pads.push({ index: movable.length, finger, distal, web });
     movable.push({ base: amount, fold: Math.max(0, fold - amount), finger });
