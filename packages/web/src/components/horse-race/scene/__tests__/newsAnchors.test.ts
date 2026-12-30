@@ -12,6 +12,7 @@ import { HairContact } from "../newsHairContact";
 import { blinkWeight, NewsHead } from "../newsHead";
 import { reelSeconds, sampleExpression } from "../../../../../tools/newsExpressions";
 import { NewsAnchor } from "../newsAnchors";
+import { studioAir } from "../newsWind";
 import { NewsCrew } from "../newsCrew";
 import { NewsDynamics } from "../newsDynamics";
 import { expandNormals } from "../models";
@@ -2807,7 +2808,8 @@ it("ADのうなじは襟から後頭部まで滑らかに細まり、横帯を�
   actor.dispose();
 });
 
-it("ADのリブ襟は立位・俯き・ダンスで首を包み、輪の内側が開かない", async () => {
+it.each(["full", "follow"] as const)("ADのリブ襟が首を包み、輪の内側が開かない（%s）", async detail => {
+  const follow = detail === "follow";
   const actor = await buildActor("AD");
   const face = mesh(actor.group, "Face") as THREE.SkinnedMesh;
   const shirt = mesh(actor.group, "StaffShirt");
@@ -2819,9 +2821,11 @@ it("ADのリブ襟は立位・俯き・ダンスで首を包み、輪の内側�
       z = Math.abs(cut.getY(i));
     const meridian = Math.min(x, z, Math.abs(x - z)) < 0.001;
     const folded = cut.getW(i) > 0.99 && cut.getZ(i) === 1;
-    if (meridian && folded) rim.push(i);
+    const check = folded && (follow || meridian);
+    if (check) rim.push(i);
   }
-  expect(rim.length).toBeGreaterThanOrEqual(8);
+  if (follow) expect(rim).toHaveLength(400);
+  else expect(rim.length).toBeGreaterThanOrEqual(8);
   const shell = new THREE.BufferGeometry();
   const sample = new THREE.Vector3(),
     ray = new THREE.Raycaster();
@@ -2829,13 +2833,24 @@ it("ADのリブ襟は立位・俯き・ダンスで首を包み、輪の内側�
   shell.setAttribute("position", positions);
   shell.setIndex(face.geometry.index);
   const surface = new THREE.Mesh(shell, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
-  for (const pose of [
-    sampleAction("stand", 1.3, true),
-    sampleAction("bow", 1.3, true),
-    sampleFrame(dance, 525).actors[2],
-    sampleFrame(dance, 568).actors[2],
-  ]) {
-    actor.update(1 / 30, pose);
+  const poses = follow
+    ? [sampleFrame(dance, 525).actors[2]]
+    : [
+        sampleAction("stand", 1.3, true),
+        sampleAction("bow", 1.3, true),
+        sampleFrame(dance, 525).actors[2],
+        sampleFrame(dance, 568).actors[2],
+      ];
+  if (follow) {
+    actor.update(1 / 30, sampleFrame(dance, 523).actors[2], studioAir);
+    actor.clothClock.requested = "sample";
+    actor.update(1 / 30, sampleFrame(dance, 524).actors[2], studioAir);
+    expect(actor.clothClock.detail).toBe("sample");
+    actor.clothClock.requested = "follow";
+  }
+  for (const pose of poses) {
+    actor.update(1 / 30, pose, follow ? studioAir : undefined);
+    expect(actor.clothClock.detail).toBe(detail);
     actor.group.updateMatrixWorld(true);
     const relative = torso.matrixWorld.clone().invert();
     const head = relative.clone().multiply(face.matrixWorld);
@@ -2845,15 +2860,15 @@ it("ADのリブ襟は立位・俯き・ダンスで首を包み、輪の内側�
       positions.setXYZ(i, sample.x, sample.y, sample.z);
     }
     shell.computeBoundingSphere();
-    for (const i of rim) {
+    const gaps = rim.map(i => {
       shirt.getVertexPosition(i, sample).applyMatrix4(top);
       ray.ray.origin.set(0, sample.y, -0.002);
       ray.ray.direction.subVectors(sample, ray.ray.origin).normalize();
       const neck = ray.intersectObject(surface, false)[0]?.distance ?? NaN;
-      const clearance = sample.distanceTo(ray.ray.origin) - neck;
-      expect(clearance).toBeGreaterThan(0.0004);
-      expect(clearance).toBeLessThan(0.0058);
-    }
+      return sample.distanceTo(ray.ray.origin) - neck;
+    });
+    expect(Math.min(...gaps)).toBeGreaterThan(0.0004);
+    expect(Math.max(...gaps)).toBeLessThan(0.0058);
   }
   surface.material.dispose();
   shell.dispose();

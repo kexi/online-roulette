@@ -621,7 +621,6 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
     updateTorsoPalette();
     resolveTorso(palette);
     shoulder?.curve(palette);
-    collar?.(palette);
   });
   return (mode: ClothDetail = "full", fit: () => void = () => {}) => {
     approach = thighs?.prepare() ?? 0;
@@ -630,13 +629,13 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
       updateHipPalette();
       thighs?.press(palette, approach);
     }
-    // follow は衝突を再計算しない。袖山や内股だけ前のコマの骨で
-    // 合わせると、腕を振ったり脚を開いたりする途中で布が引っ掛かる。
-    const skippedContact = (knit || inseam) && mode === "follow";
+    // 襟・袖山・内股まで前の姿勢で合わせると、首や手足を振ったときに肌が布を突き抜ける。
+    const skippedContact = (collar || knit || inseam) && mode === "follow";
     if (skippedContact) {
       pelvis.updateWorldMatrix(true, true);
       updateTorsoPalette();
     }
+    collar?.(palette);
     knit?.drape();
     for (const update of finish) update();
     inseam?.(palette);
