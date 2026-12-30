@@ -40,16 +40,23 @@ export function pattern(shirt: SkinnedMesh, sleeve: SkinnedMesh, sign: number) {
       const line = rise - 0.083 * row;
       return Math.exp(-(((line + 0.69) / 0.192) ** 2)) - 0.72 * Math.exp(-(((line + 0.49) / 0.23) ** 2));
     });
+    // 肘を引いても袖山から脇まで同じ距離を送ると、背中に布がたまる。
+    // 袖ぐりの前後と脇底で余る分を型紙の列ごとに決める。
+    const back = smoothstep(-front, 0.43, 0.9) * smoothstep(rise, -0.8, -0.15) * (1 - smoothstep(rise, 0.02, 0.69));
+    const under = smoothstep(-front, 0.55, 0.93) * smoothstep(-rise, 0.05, 0.45);
+    const chest = smoothstep(front, 0.04, 0.67) * (1 - smoothstep(rise, -0.19, 0.38));
+    const crown = smoothstep(rise, -0.42, 0.92);
     return {
       root: anchors[i % n],
       fold,
       pinchEase: smoothstep(-rise, 0.09, 0.7),
       rear: smoothstep(-front, 0.32, 0.78) * smoothstep(rise, -0.33, 0.26),
-      backEase: smoothstep(-front, 0.43, 0.9) * smoothstep(rise, -0.8, -0.15) * (1 - smoothstep(rise, 0.02, 0.69)),
+      seamDrop: 0.005 * crown + 0.022 * smoothstep(-rise, 0, 1),
+      seamAdvance: 0.018 * (back + chest) + 0.01 * under,
       front,
       rise,
       wrinkle,
-      crown: smoothstep(rise, -0.42, 0.92),
+      crown,
       lower: smoothstep(-rise, 0.05, 0.9),
       tension: 0.74 * (1 - smoothstep(rise, -0.47, 0.46)),
       ids: new Int32Array(outer + 1).fill(-1),

@@ -1,5 +1,5 @@
 import { MathUtils, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
-import { crewShoulderReach } from "./newsCrewArm";
+import { crewShoulderReach, crewShoulderRetraction } from "./newsCrewArm";
 import { join, outer, pattern, smoothRings, stitch, underarmWeight, yokeFairing } from "./newsCrewSeam";
 import type { TissueState } from "./newsTissue";
 
@@ -188,7 +188,7 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     cross.fromBufferAttribute(position, outerColumn.ids[outer]).sub(pivot).projectOnPlane(upper).normalize();
     across.crossVectors(cross, upper).multiplyScalar(-sign);
     for (let j = 0; j < anchors.length; j++) {
-      const { root, front: c, rise, tension, crown, backEase } = columns[j];
+      const { root, front: c, rise, tension, crown, seamDrop, seamAdvance } = columns[j];
       shirt.getVertexPosition(root, start).applyMatrix4(local);
       const shift = shifts[j]
         .copy(pivot)
@@ -199,8 +199,8 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
         .sub(start)
         .multiplyScalar(tension * down)
         // 肘を後ろへ引くと袖ぐりの背側だけ布が余る。肩先まで引くと三角筋に刺さる。
-        .addScaledVector(up, (lift - 0.005 * rearward) * crown)
-        .addScaledVector(front, 0.024 * rearward * backEase)
+        .addScaledVector(up, lift * crown - rearward * seamDrop)
+        .addScaledVector(front, rearward * seamAdvance)
         .addScaledVector(front, 0.005 * (1 - down) * smoothstep(c, 0.31, 0.92))
         .addScaledVector(
           front,
@@ -230,7 +230,8 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
       for (const { weight, shift } of links) p.addScaledVector(shift, weight);
       const tension = 0.022 * blade * flex;
       p.x += sign * tension * 0.63;
-      p.z -= tension * 0.8;
+      // 後ろへ振った腕を袖だけで包むと、肩甲骨の外縁で背中に段差が出る。
+      p.z -= tension * 0.8 + 0.005 * rearward * blade;
       panel.position.setXYZ(index, p.x, p.y, p.z);
       if (!pressure) continue;
       const site = shirt
@@ -286,7 +287,7 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     const relaxedCap = down * (1 - flex);
     // 後ろに引いた側も背中と袖を一緒にならす。縮む分のゆとりを
     // 先に確保しないと、三角筋の上で袖の内側に肌が出る。
-    const rearward = smoothstep(-axis.z, 0.01, 0.36) * relaxedCap;
+    const rearward = crewShoulderRetraction(axis, down);
     pullUnderarm(down, flex, inward, rearward);
     if (brace) envelope.measure(local, shoulder.quaternion);
     const clearance =
@@ -300,9 +301,10 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     // 袖全体を細くすると三角筋の下にくびれが残る。
     // 腕を内側に寄せたときは袖山の高さと幅を一緒に抑える。
     const taper = (0.002 + 0.004 * flex) * down;
-    const capWidth = (0.024 - 0.015 * flex - 0.0045 * smoothstep(axis.z, 0.14, 0.46)) * down;
-    const capHeight = (0.0215 - 0.013 * flex) * down + 0.004 * spread + 0.0035 * horizontal - 0.006 * rearward;
-    const drawBack = 0.014 * flex - 0.003 * inward;
+    const capWidth = (0.024 - 0.012 * rearward - 0.015 * flex - 0.0045 * smoothstep(axis.z, 0.14, 0.46)) * down;
+    const capHeight =
+      (0.0215 - 0.011 * rearward - 0.013 * flex) * down + 0.004 * spread + 0.0025 * horizontal - 0.006 * rearward;
+    const drawBack = 0.014 * flex - 0.003 * inward - 0.006 * rearward;
     const release = 7 + 3 * spread + 1.9 * horizontal;
     for (const { root, front: c, ids, crown, lower, wrinkle, fold, pinchEase, rear } of columns) {
       shirt.getVertexPosition(root, start).applyMatrix4(local);
@@ -317,6 +319,7 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
         .multiplyScalar(capWidth * crown - 0.015 * lower * spread)
         .addScaledVector(up, capHeight * crown + 0.016 * lower * spread + 0.005 * c * c * down)
         .addScaledVector(front, (0.004 + 0.0015 * down) * c);
+      const atFront = 0.006 * rearward * smoothstep(c, 0.18, 0.77);
       const contact = smoothstep(axis.z, 0.06, 0.44) * down * smoothstep(c, 0.32, 0.96);
       for (let i = 1; i < outer; i++) {
         const id = ids[i],
@@ -331,10 +334,13 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
           const shelf = smoothstep(i, 7.1, 11.3) * (1 - smoothstep(i, 11.3, join));
           goal.addScaledVector(up, 0.00385 * horizontal * crown * shelf);
         } else goal.copy(p);
-        goal.addScaledVector(out, -taper * crown * smoothstep(i, 7, 12) * (1 - smoothstep(i, 12, outer)));
+        // 袖口を狭くすると折り返しが腕に刺さる。三角筋から上腕に沿う部分だけを絞る。
+        const taperAtRow = taper * smoothstep(i, 7, 12) * (1 - smoothstep(i, 12, outer));
+        const tuck = 0.005 * rearward * smoothstep(i, 6, 13) * (1 - smoothstep(i, 14, outer));
+        goal.addScaledVector(out, -(taperAtRow + tuck) * crown);
         goal.lerp(edge.lerpVectors(start, tipOuter, i / outer), pinch);
         const fullness = smoothstep(i, 0, 5) * (1 - smoothstep(i, 9, outer));
-        goal.addScaledVector(front, fullness * (0.009 * contact * pinchEase + 0.0033 * down * c * fold[i]));
+        goal.addScaledVector(front, fullness * (atFront + 0.009 * contact * pinchEase + 0.0033 * down * c * fold[i]));
         goal.addScaledVector(out, -fullness * 0.002 * contact * pinchEase);
         goal.addScaledVector(front, drawBack * rear * smoothstep(i, 0, 8) * (1 - smoothstep(i, 10, outer)));
         if (brace) {

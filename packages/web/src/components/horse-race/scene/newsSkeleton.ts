@@ -5,7 +5,7 @@ import { layerContact } from "./newsContact";
 import { deskContact } from "./newsDeskContact";
 import { bindPalms } from "./newsPalm";
 import { fingerFit } from "./newsFingerFit";
-import { crewArm, crewShoulderReach } from "./newsCrewArm";
+import { crewArm, crewShoulderReach, crewShoulderRetraction } from "./newsCrewArm";
 import { gripCueCard } from "./newsCardGrip";
 import { deskPose } from "./newsHandPose";
 import { SleeveFit } from "./newsSleeves";
@@ -279,18 +279,19 @@ class Side {
     // 上腕・肘の屈曲と、着席姿勢から膝を伸ばしたときの断面の潰れを抑える。
     this.deltoid.quaternion.identity().slerp(this.arm.first.quaternion, 0.43);
     if (this.cardGrip.crew) {
-      // 腕を下ろすと三角筋の厚みが肩峰の下に収まる。肩関節を動かすと
-      // 肘やカンペを持つ手までずれるため、筋腹の補助骨にだけ適用する。
+      // 関節で三角筋の厚みを調整すると、肘やカンペを持つ手までずれる。
+      // 腕を下ろすときは筋腹の補助骨だけを肩峰の下に収める。
       const axis = this.humerus.copy(this.arm.hinge.position).normalize().applyQuaternion(this.arm.first.quaternion);
       const down = 1 - smoothstep(axis.y, -0.77, 0.08);
       const scale = 1 - 0.22 * down;
       const flex = crewShoulderReach(axis, this.sign, down);
-      // 胸を横切ると三角筋の前部が縮む。袖だけを詰めると
-      // 腕を引き戻す途中で後部が布を突き抜ける。
+      const rearward = crewShoulderRetraction(axis, down);
+      // 袖だけを詰めると後部が布を突き抜ける。後ろに引くときは
+      // 上腕骨を覆う厚みを残し、筋腹を下げずに肩甲骨側へ戻す。
       this.deltoid.position.copy(this.arm.first.position);
-      this.deltoid.position.y -= 0.022 * down - 0.003 * flex;
-      this.deltoid.position.x += this.sign * (0.002 * down - 0.016 * flex);
-      this.deltoid.position.z += 0.012 * flex;
+      this.deltoid.position.y -= 0.022 * down - 0.003 * flex - 0.004 * rearward;
+      this.deltoid.position.x += this.sign * (0.002 * down - 0.016 * flex - 0.02 * rearward);
+      this.deltoid.position.z += 0.012 * flex + 0.001 * rearward;
       this.deltoid.scale.set(scale, scale, 1);
       this.deltoid.rotateZ(this.sign * 0.06 * down);
     }
@@ -389,9 +390,8 @@ class Side {
     const drive = cross * (0.079 + 0.055 * stretch) - 0.012 - (1 - cross) * back * 0.36;
     // 胸の前を横切る肘まで一律に外へ逃がすと、正面から見た傾きが映像と逆になる。
     // ADの半袖では肘を内側へ戻せた分だけ前に出し、脇の可動域を確保する。
-    const across = this.cardGrip.crew
-      ? cross * smoothstep(stretch, 0.6, 0.91) * smoothstep(-elbowY / upper, 0.68, 0.92)
-      : 0;
+    const crew = this.cardGrip.crew;
+    const across = crew ? cross * smoothstep(stretch, 0.6, 0.91) * smoothstep(-elbowY / upper, 0.68, 0.92) : 0;
     const outside = Math.max(0.018 - 0.038 * across, elbowX * side);
     const clearance = 0.4 * Math.max(0, 0.018 - outside);
     arm.pole.set(outside * side, Math.min(-0.075, elbowY), drive + clearance).setLength(upper);
@@ -402,6 +402,22 @@ class Side {
     );
     toHand.setLength(lower);
     arm.goal.add(arm.pole).add(toHand);
+    if (crew) {
+      // 肩を前に残して上腕だけ引くと、胸の前に袖山が突き出す。
+      // 手の目標はそのまま、肘の向きに応じて鎖骨を胸骨のまわりに戻す。
+      const axis = this.humerus.copy(arm.pole).normalize().applyQuaternion(this.turn.copy(this.shoulderFrame).invert());
+      const close = 1 - smoothstep(Math.abs(arm.pole.x / upper), 0.13, 0.43);
+      const pull = close * smoothstep(-axis.z, 0.115, 0.34) * (1 - smoothstep(axis.y, -0.77, -0.24));
+      if (pull) {
+        arm.first.position.applyQuaternion(this.clavicle.quaternion).add(this.clavicle.position);
+        arm.first.position.z -= 0.016 * pull;
+        arm.first.position.y -= 0.004 * pull;
+        this.socket(chest, rotation);
+        // 鎖骨が引けた分だけ体側に余裕ができ、肘を肩幅の外まで逃がす必要がなくなる。
+        const excess = outside - elbowX * side;
+        arm.pole.x -= side * pull * Math.min(0.016, 0.004 + 0.72 * excess);
+      }
+    }
     const presenter = this.desk !== undefined;
     if (presenter) {
       // 画面上の手首の位置を保ち、袖を押し潰す時だけ肘の向きを外へ振る。

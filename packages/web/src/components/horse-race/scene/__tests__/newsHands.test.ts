@@ -631,12 +631,13 @@ it("ADがカンペを下げても両手首が反り返らない", () => {
   }
 });
 
-it("ADの立位・歩行・腕を前に出した姿勢で三角筋が袖山に収まる", () => {
+it("ADの立位・歩行・腕を前後に振る姿勢で三角筋が袖山に収まる", () => {
   const actor = cast.actors[2];
   const poses = [
     { pose: { ...sampleAction("stand", 0, true), holdCard: false }, sides: ["R", "L"] },
     { pose: { ...sampleAction("walk", 0.49, true), holdCard: false }, sides: ["R", "L"] },
     { pose: sampleFrame(dance, 513).actors[2], sides: ["R"] },
+    ...[596, 597, 598, 599].map(frame => ({ pose: sampleFrame(dance, frame).actors[2], sides: ["L"] })),
   ];
   for (const { pose, sides } of poses) {
     const skin = skinAt(actor, pose);
@@ -670,7 +671,7 @@ it("ADの軽量描画で衝突判定を間引いたコマも、半袖は現在�
     position.getY(i) > 1.17 && position.getY(i) < 1.42 && Math.abs(position.getX(i)) > 0.065;
   const requested = clothClock.requested;
   try {
-    for (const frame of [5, 183, 377, 513]) {
+    for (const frame of [5, 183, 377, 513, 597, 598]) {
       clothClock.requested = "sample";
       skinAt(actor, sampleFrame(dance, frame - 2).actors[2]);
       skinAt(actor, sampleFrame(dance, frame - 1).actors[2]);
@@ -690,6 +691,8 @@ it("ADの軽量描画で衝突判定を間引いたコマも、半袖は現在�
 
 it("ADが横に腕を上げても袖山が肩から離れず、脇側には布のゆとりがある", () => {
   const actor = cast.actors[2];
+  // 肘を後ろへ引いた状態から挙げても、前の袖の張りが肩先に残らない。
+  for (const frame of [596, 597, 598]) skinAt(actor, sampleFrame(dance, frame).actors[2]);
   for (const action of ["raise", "tpose"] as const) {
     const skin = skinAt(actor, sampleAction(action, 1.4, true));
     const sleeve = armSection(actor.group.getObjectByName("StaffSleeve") as SkinnedMesh);
@@ -738,6 +741,21 @@ it("ADが胸の前に手を寄せても、正面から見た上腕の傾きが�
     const actual = Math.atan2(upper.x, -upper.y);
     expect(actual * expected, frame + side).toBeGreaterThan(0);
     expect(Math.abs(actual - expected), frame + side).toBeLessThan(Math.PI / 180);
+  }
+});
+
+it("ADが肘を引くと鎖骨も後ろへ回り、正面から見た左上腕が外へ開きすぎない", () => {
+  for (const frame of [597, 598]) {
+    const pose = sampleFrame(dance, frame).actors[2];
+    const skin = skinAt(cast.actors[2], pose);
+    const { shoulder, upper } = armPose(skin, "L");
+    const clavicle = skin.skeleton.getBoneByName("ClavicleL")!;
+    const socket = clavicle.parent!.worldToLocal(shoulder).sub(clavicle.position);
+    const p = pose.dance!.joints;
+    const tracked = Math.atan2(p[10] - p[6], p[11] - p[7]);
+    const angle = Math.atan2(upper.x, -upper.y);
+    expect(socket.z, String(frame)).toBeLessThan(-0.033);
+    expect(Math.abs(angle - tracked), String(frame)).toBeLessThan((4.5 * Math.PI) / 180);
   }
 });
 
