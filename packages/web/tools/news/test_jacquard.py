@@ -3,8 +3,17 @@
 import cv2 as cv
 import numpy as np
 import pytest
-
-from jacquard import FRAME_COUNT, HEIGHT, RADIUS, TARGET, WIDTH, register, samples, weave
+from jacquard import (
+    FRAME_COUNT,
+    HEIGHT,
+    RADIUS,
+    TARGET,
+    WIDTH,
+    project_panel,
+    register,
+    samples,
+    weave,
+)
 
 
 def test_reject_unrelated_source(tmp_path):
@@ -23,6 +32,24 @@ def test_registration_keeps_shifted_yarn_in_focus_across_the_end_of_the_turn():
     error = np.abs(registered[core] - signal[core].astype(float)).mean()
     unaligned = np.abs(np.mean(list(frames.values()), axis=0)[core] - signal[core]).mean()
     assert error < 0.12 * unaligned
+
+
+def test_waistband_and_body_land_on_opposite_sides_of_the_filmed_seam():
+    v = np.array([[0], [0.079], [0.080], [1]], np.float32)
+    _, y = project_panel(0, np.array([0]), v)
+    assert 0 <= y[0, 0] < y[1, 0] < 13
+    assert 15 <= y[2, 0] < 17
+    assert 247 <= y[3, 0] < 249
+
+
+def test_side_views_keep_the_hip_offset_and_do_not_reverse_the_pattern():
+    v = np.array([[0.18], [0.95]], np.float32)
+    left, _ = project_panel(2, np.array([0.24, 0.25, 0.26]), v)
+    right, _ = project_panel(6, np.array([-0.26, -0.25, -0.24]), v)
+    assert left[0, 1] < left[1, 1] < right[0, 1]
+    assert right[0, 1] > right[1, 1] > left[0, 1]
+    assert np.all(np.diff(left, axis=1) > 0)
+    assert np.all(np.diff(right, axis=1) > 0)
 
 
 def test_loom_is_repeatable_and_retains_the_underlying_pattern():
@@ -59,3 +86,11 @@ def test_delivered_texture_holds_the_dye_when_minified_and_has_a_distinct_back()
     assert np.mean(abs(motif - motif[:, ::-1])) > 0.03
     assert np.mean(abs(motif - np.roll(motif, WIDTH // 2, axis=1))) > 0.03
     assert np.mean(abs(motif[:, 0] - motif[:, -1])) < 0.024
+
+
+def test_delivered_dye_varies_over_motifs_without_single_pixel_colour_noise():
+    image = cv.imread(str(TARGET))
+    chroma = cv.cvtColor(image, cv.COLOR_BGR2YCrCb)[..., 1:].astype(np.float32) - 128
+    smooth = cv.GaussianBlur(chroma, (9, 9), 1.8)
+    assert np.all(smooth.std(axis=(0, 1)) > 0.8)
+    assert (chroma - smooth).std() < 0.35 * smooth.std()

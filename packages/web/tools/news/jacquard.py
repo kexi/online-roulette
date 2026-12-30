@@ -13,7 +13,6 @@ from pathlib import Path
 
 import cv2 as cv
 import numpy as np
-
 from video_landmarks import FRAME_COUNT, VIDEO_SHA256
 
 # Nearest frames to the eight compass points in newsTurntable.ts.
@@ -43,7 +42,7 @@ def samples(path):
             corrupt_frame = not ok
             if corrupt_frame:
                 raise ValueError(f"Cannot decode frame {index}")
-            images[index] = cv.cvtColor(frame[270:515, 540:740], cv.COLOR_BGR2GRAY)
+            images[index] = frame[270:520, 540:740].copy()
     finally:
         capture.release()
     return images
@@ -70,48 +69,80 @@ def register(images, center):
     return color / weight
 
 
-def panel(images, sector, fraction, y):
-    merged = register(images, VIEWS[sector])
-    dark = images[VIEWS[sector]] < 125
-    left = np.argmax(dark, axis=1)
-    right = dark.shape[1] - 1 - np.argmax(dark[:, ::-1], axis=1)
-    edges = cv.GaussianBlur(np.column_stack((left, right)).astype(np.float32), (1, 15), 2.4)
-    # The projected half width depends on yaw. The centre ray intersects an
-    # elliptical skirt at a different pattern coordinate than a cylinder.
-    yaw = sector * np.pi / 4
-    facing = np.arctan2(0.75 * np.sin(yaw), np.cos(yaw))
-    x = np.sin(2 * np.pi * fraction - facing)
-    lo, hi = [np.interp(y[:, 0], np.arange(len(col)), col)[:, None] for col in edges.T]
-    px = 0.5 * (hi + lo + x * (hi - lo))
-    # Remove the studio's broad lighting before shading the garment in 3D.
-    relief = merged - cv.GaussianBlur(merged, (0, 0), 5.5)
-    contrast = cv.GaussianBlur(relief**2, (0, 0), 10)
-    relief /= np.sqrt(contrast + 45)
-    return cv.remap(relief, px.astype(np.float32), np.broadcast_to(y, px.shape), cv.INTER_CUBIC)
+def project_panel(sector, fraction, v):
+    # The belt occupies rows 0–12 and the skirt starts below its seam in
+    # the 200×250 crop. Borrowing another strip would repeat a body motif.
+    y = np.where(v < 0.08, 0.5 + 145 * v, 15.8 + 230 * (v - 0.08) / 0.92)
+    # Half widths, depths and centre offsets in pixels, measured at the
+    # corresponding rows of the fitted turntable. An outline alone misses
+    # the horizontal shift at the hips between front and oblique views.
+    knots = (16, 28, 41, 56, 76, 106, 135, 189, 245)
+    width = np.interp(y, knots, (48, 55, 60, 63, 66, 69, 70, 76, 82))
+    depth = np.interp(y, knots, (37, 42, 45, 47, 50, 52, 53, 56, 60))
+    axis = np.interp(y, knots, (5, 5, 5, 3, 1.5, 0, -0.5, -0.75, -1))
+    yaw = 2 * np.pi * sector / len(VIEWS)
+    arc = 2 * np.pi * fraction
+    x = width * np.sin(arc)
+    z = depth * np.cos(arc) + axis
+    px = 99.5 + x * np.cos(yaw) - z * np.sin(yaw)
+    # At the front and back the flare projects slightly lower.
+    py = y + 2.3 * (y / 246) ** 2 * np.cos(arc) ** 2
+    return px.astype(np.float32), py.astype(np.float32)
 
 
-def unwrap(images):
+def panel(images, center, color):
+    merged = register(images, center)
+    # A broad blur across the set, hem and belt seam produces a dark halo.
+    dark = images[center] < 125
+    rows = np.arange(merged.shape[0])[:, None]
+    cloth = (((rows >= 16) | (rows <= 13)) & (rows <= 247) & dark).astype(np.float32)
+
+    def ground(sx, sy):
+        mass = cv.GaussianBlur(cloth, (0, 0), sx, sigmaY=sy)
+        signal = cv.GaussianBlur(merged * cloth, (0, 0), sx, sigmaY=sy)
+        return signal / np.maximum(mass, 1e-5)
+
+    # Isotropic high-pass filtering also removes long vertical runs of
+    # warp. Retain those runs but attenuate the broad studio lighting.
+    yarn = merged - ground(5.1, 5.1)
+    contrast = cv.GaussianBlur(np.square(yarn) * cloth, (0, 0), 10)
+    backing = ground(24, 17)
+    ribs = ground(3.6, 17) - backing
+    relief = (yarn + 1.2 * ribs + 0.44 * (backing - 67)) / np.sqrt(contrast + 62)
+    # The video subsamples chroma. Preserve only broad dye variation and
+    # use luminance for the height field to avoid noisy coloured specks.
+    tone = cv.GaussianBlur(color.astype(np.float32) * cloth[..., None], (0, 0), 2.25)
+    gray = cv.cvtColor(tone, cv.COLOR_BGR2GRAY)
+    dye = tone / np.maximum(gray[..., None], 2) - 1
+    return np.dstack((relief, np.clip(dye, -0.18, 0.26)))
+
+
+def unwrap(frames):
+    images = {i: cv.cvtColor(frame, cv.COLOR_BGR2GRAY) for i, frame in frames.items()}
     # Keep the centre of each view. A full-width crossfade would superpose
     # two different parts of the pattern wherever the silhouette departs
     # from the ellipse. The last join wraps across the centre-back vent.
     u = (np.arange(WIDTH, dtype=np.float32) + 0.5) / WIDTH - 0.5
     v = (np.arange(HEIGHT, dtype=np.float32)[:, None] + 0.5) / HEIGHT
-    # Exclude the belt shadow and hem edge. The narrow belt uses a separate
-    # strip of the same cloth, with the seam modelled by the garment.
-    y = np.where(v < 0.08, 64 + 240 * v, 22 + 215 * (v - 0.08) / 0.92)
-    value = np.zeros((HEIGHT, WIDTH), np.float32)
+    value = np.zeros((HEIGHT, WIDTH, 4), np.float32)
     norm = np.zeros(WIDTH, np.float32)
-    for sector in range(len(VIEWS)):
+    for sector, center in enumerate(VIEWS):
         distance = np.abs((u - sector / len(VIEWS) + 0.5) % 1 - 0.5) * len(VIEWS)
-        use = distance < 0.61
-        t = np.clip((0.61 - distance[use]) / 0.22, 0, 1)
+        use = distance < 0.84
+        t = np.clip((0.84 - distance[use]) / 0.68, 0, 1)
         w = t * t * (3 - 2 * t)
-        value[:, use] += panel(images, sector, u[use], y) * w
+        px, py = project_panel(sector, u[use], v)
+        source = panel(images, center, frames[center])
+        value[:, use] += cv.remap(source, px, py, cv.INTER_CUBIC) * w[:, None]
         norm[use] += w * w
-    return value / np.sqrt(norm)
+    # Neighbouring views share the folds. Full variance compensation at
+    # the joins would brighten them twice. Chroma needs no compensation.
+    pattern = value[..., 0] / norm**0.31
+    dye = value[..., 1:]
+    return pattern - pattern.mean(), dye - dye.mean(axis=(0, 1), dtype=np.float64).astype(np.float32)
 
 
-def weave(value):
+def weave(value, dye=None):
     # The source resolves the motif, not individual threads. Reconstruct
     # crossings on a fixed loom so the raised parts follow its contours.
     rng = np.random.default_rng(20261228)
@@ -128,17 +159,22 @@ def weave(value):
     weft = cv.GaussianBlur(fibers, (17, 1), 2.9)
     warp = cv.remap(warp, u, v, cv.INTER_CUBIC, borderMode=cv.BORDER_WRAP)
     weft = cv.remap(weft, u, v, cv.INTER_CUBIC, borderMode=cv.BORDER_WRAP)
-    ridge = value + 1.6 * (value - cv.GaussianBlur(value, (0, 0), 2.4))
+    ridge = value + 1.65 * (value - cv.GaussianBlur(value, (0, 0), 2.35))
     exposed = 0.5 + 0.45 * np.tanh(ridge)
-    stitch = 2.36 * (warp * exposed + weft * (1 - exposed)) + 0.49 * fibers
+    stitch = 3.06 * (warp * exposed + weft * (1 - exposed)) + 0.14 * fibers
     lift = np.tanh(3.6 * ridge + 0.56 * stitch)
     twill = np.cos(np.pi * 0.5 * (u + v) + 0.58 * stitch)
-    edge = np.exp(-np.square((abs(ridge) - 0.52 + 0.048 * stitch) / 0.19))
-    raised = 0.49 * ridge + 0.27 * lift + 0.73 * (edge - 0.20)
+    # Only the exposed edge catches light. Mirroring the highlight into
+    # each recess turns the pattern into bright and dark dots.
+    edge = np.exp(-np.square((ridge - 0.82 + 0.048 * stitch) / 0.18))
+    raised = 0.63 * ridge + 0.085 * lift + 1.32 * (edge - 0.078) + 0.072 * (ridge**2 - 1.5)
     # The sRGB texture stores a relative reflectance. Its linear average
     # is held fixed, so lower mip levels preserve the original dye.
-    reflectance = 1 + 0.305 * raised + 0.14 * stitch + 0.075 * twill * lift
+    reflectance = 1 + 0.335 * raised + 0.145 * stitch + 0.072 * twill * lift
     linear = 0.22 * np.clip(reflectance, 0.21, 2.35)
+    has_dye = dye is not None
+    if has_dye:
+        linear = linear[..., None] * np.clip(1 + 1.8 * dye, 0.74, 1.26)
     return np.rint(255 * (1.055 * linear ** (1 / 2.4) - 0.055)).astype(np.uint8)
 
 
@@ -147,7 +183,8 @@ def main():
     parser.add_argument("video", type=Path)
     parser.add_argument("--output", type=Path, default=TARGET)
     args = parser.parse_args()
-    result = weave(unwrap(samples(args.video)))
+    pattern, dye = unwrap(samples(args.video))
+    result = weave(pattern, dye)
     saved = cv.imwrite(str(args.output), result, [cv.IMWRITE_WEBP_QUALITY, 85])
     if not saved:
         raise OSError(args.output)
