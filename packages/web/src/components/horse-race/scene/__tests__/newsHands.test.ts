@@ -638,19 +638,23 @@ it("ADの左腕が画面端で隠れても、反対の腕や太ももへ1コマ�
   }
 });
 
-it("ADが胸の前で腕を返すとき、袖山から上腕の後ろに角が立たない", () => {
+it.each([
+  { motion: "右腕を胸に寄せる", sign: -1, frames: [511, 513, 515], limit: 17, rear: true },
+  { motion: "右腕を外へ開く", sign: -1, frames: [551, 552, 553], limit: 14, rear: false },
+  { motion: "左腕を後ろに引く", sign: 1, frames: [597, 598, 599], limit: 14, rear: false },
+])("ADの袖山から上腕に角が立たない（$motion）", ({ frames, sign, limit, rear }) => {
   const actor = cast.actors[2];
   const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
   const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;
-  const { columns } = pattern(shirt, sleeve, -1)!;
-  const rear = columns.filter(({ front, rise }) => front < -0.1 && rise > 0.1);
-  expect(rear.length).toBeGreaterThan(0);
+  const { columns } = pattern(shirt, sleeve, sign)!;
+  const cap = columns.filter(({ front, rise }) => (rear ? front < -0.1 && rise > 0.1 : rise > 0.76));
+  expect(cap.length).toBeGreaterThan(0);
   const point = (i: number) => sleeve.getVertexPosition(i, new Vector3());
-  for (const frame of [511, 513, 515]) {
+  for (const frame of frames) {
     skinAt(actor, sampleFrame(dance, frame).actors[2]);
     let peak = 0;
-    for (const { ids } of rear) {
-      for (let row = 7; row <= 15; row++) {
+    for (const { ids } of cap) {
+      for (let row = rear ? 7 : 3; row <= 15; row++) {
         const start = point(ids[row - 1]),
           middle = point(ids[row]),
           end = point(ids[row + 1]);
@@ -658,7 +662,7 @@ it("ADが胸の前で腕を返すとき、袖山から上腕の後ろに角が�
         peak = Math.max(peak, angle);
       }
     }
-    expect((peak * 180) / Math.PI, String(frame)).toBeLessThan(17);
+    expect((peak * 180) / Math.PI, String(frame)).toBeLessThan(limit);
   }
 });
 

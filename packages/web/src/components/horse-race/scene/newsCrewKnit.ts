@@ -257,6 +257,9 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
 
   const fair = yokeFairing(shirt, sleeve, cut, pivot, shoulder);
 
+  const row = Array.from({ length: outer + 1 }, () => new Vector3());
+  const arc = row.map((_, i) => 0.115 * smoothstep(i, 2, 5) * (1 - smoothstep(i, 12, outer - 3)));
+
   function drape() {
     smooth(0, 3);
     // 身頃を上腕の型紙座標に戻し、脇から袖先に向かって曲面を張る。
@@ -280,13 +283,16 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     const inward = flex * smoothstep(-axis.x * sign, 0.015, 0.23);
     pullUnderarm(down, flex, inward);
     if (brace) envelope.measure(local, shoulder.quaternion);
-    const clearance = 0.006 + 0.003 * smoothstep(axis.z, 0.1, 0.47) + 0.0015 * flex + 0.0045 * inward;
+    const relaxedCap = down * (1 - flex);
+    const clearance =
+      0.006 + 0.003 * smoothstep(axis.z, 0.1, 0.47) + 0.0015 * flex + 0.0045 * inward + 0.004 * relaxedCap;
 
     // 袖全体を細くすると三角筋の下にくびれが残る。
     // 腕を内側に寄せたときは袖山の高さと幅を一緒に抑える。
-    const taper = (0.008 - 0.002 * flex) * down;
+    const taper = (0.002 + 0.004 * flex) * down;
+    const rearward = smoothstep(-axis.z, 0.01, 0.36) * relaxedCap;
     const capWidth = (0.024 - 0.015 * flex - 0.0045 * smoothstep(axis.z, 0.14, 0.46)) * down;
-    const capHeight = (0.0215 - 0.013 * flex) * down + 0.004 * spread + 0.0035 * horizontal;
+    const capHeight = (0.0215 - 0.013 * flex) * down + 0.004 * spread + 0.0035 * horizontal - 0.005 * rearward;
     const drawBack = 0.014 * flex - 0.003 * inward;
     const release = 7 + 3 * spread + 1.9 * horizontal;
     for (const { root, front: c, ids, crown, lower, wrinkle, fold, pinchEase, rear } of columns) {
@@ -332,18 +338,21 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
       position.setXYZ(ids[0], start.x, start.y, start.z);
     }
     // 縫い線と袖口を固定したまま、縦の各列をならしてから周方向の張力を伝える。
-    for (const { ids } of columns) {
+    for (const { ids, crown } of columns) {
       for (let pass = 0; pass < 2; pass++) {
-        start.fromBufferAttribute(position, ids[0]);
+        for (let i = 0; i <= outer; i++) row[i].fromBufferAttribute(position, ids[i]);
         for (let i = 1; i < outer; i++) {
-          goal.fromBufferAttribute(position, ids[i]);
-          edge
-            .fromBufferAttribute(position, ids[i + 1])
-            .add(start)
-            .multiplyScalar(0.5)
-            .lerp(goal, 1 - 0.45 * down);
-          position.setXYZ(ids[i], edge.x, edge.y, edge.z);
-          start.copy(goal);
+          goal.copy(row[i]);
+          edge.addVectors(row[i - 1], row[i + 1]).addScaledVector(row[i], -2);
+          goal.addScaledVector(edge, 0.225 * down);
+          // 隣だけで張力を解くと、肩を引いた側の布が三角筋の端で角張る。
+          // 袖山の曲げを前後3段へ分散する。脇のひだと袖口の返しは避ける。
+          const tension = arc[i] * crown * relaxedCap;
+          if (tension) {
+            edge.addVectors(row[i - 3], row[i + 3]).addScaledVector(row[i], -2);
+            goal.addScaledVector(edge, tension);
+          }
+          position.setXYZ(ids[i], goal.x, goal.y, goal.z);
         }
       }
     }
