@@ -391,6 +391,85 @@ function fittedNormals(mesh: SkinnedMesh) {
   };
 }
 
+// 型紙を畳んだままの法線は、開脚すると股ぐりの裏を向く。両腿を
+// 別々に押し戻すと中央の縫い目が尖るため、左右をまたぐ輪で張りを均す。
+function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
+  const { position, normal, restPosition: rest, _cloth: cut } = mesh.geometry.attributes;
+  const triangles = mesh.geometry.index!.array;
+  const pose = new ContactPose(mesh);
+  const gain = new Float32Array(position.count);
+  for (let i = 0; i < gain.length; i++) {
+    // _cloth.w は裁断時の裾からの丈。立位と座位では型紙の高さが違う。
+    const length = cut.getW(i);
+    const side = Math.abs(rest.getX(i) - hip.x);
+    gain[i] =
+      (1 - smoothstep(side, 0.032, 0.061)) * smoothstep(length, 0.55, 0.594) * (1 - smoothstep(length, 0.68, 0.74));
+  }
+
+  type Sample = { i: number; point: Vector3; sum: Vector3; ring: Vector3[] };
+  const nodes = new Map<number, Sample>();
+  function vertex(i: number) {
+    const existing = nodes.get(i);
+    if (existing) return existing;
+    const node: Sample = { i, point: new Vector3(), sum: new Vector3(), ring: [] };
+    nodes.set(i, node);
+    return node;
+  }
+
+  const faces: Sample[] = [];
+  for (let j = 0; j < triangles.length; j += 3) {
+    const a = triangles[j],
+      b = triangles[j + 1],
+      c = triangles[j + 2];
+    const outside = !gain[a] && !gain[b] && !gain[c];
+    if (outside) continue;
+    const p = vertex(a),
+      q = vertex(b),
+      r = vertex(c);
+    // 内側の辺は隣の面で逆向きにもたどる。両方向を足すと二重になる。
+    p.ring.push(q.point);
+    q.ring.push(r.point);
+    r.ring.push(p.point);
+    faces.push(p, q, r);
+  }
+  const support = Array.from(nodes.values());
+  const moving = support.filter(({ i }) => gain[i] > 0);
+  const edge = new Vector3();
+  const area = new Vector3();
+  return (palette: Matrix4[]) => {
+    for (const { i, point } of support) pose.read(point, i, palette);
+    for (let pass = 0; pass < 6; pass++) {
+      for (const { ring, sum } of moving) {
+        sum.set(0, 0, 0);
+        for (let j = 0; j < ring.length; j++) sum.add(ring[j]);
+        sum.multiplyScalar(1 / ring.length);
+      }
+      for (const { i, point, sum } of moving) point.lerp(sum, gain[i]);
+    }
+    for (const node of support) node.sum.set(0, 0, 0);
+    for (let j = 0; j < faces.length; j += 3) {
+      const a = faces[j],
+        b = faces[j + 1],
+        c = faces[j + 2];
+      area.subVectors(b.point, a.point).cross(edge.subVectors(c.point, a.point));
+      a.sum.add(area);
+      b.sum.add(area);
+      c.sum.add(area);
+    }
+    for (const { i, point, sum } of moving) {
+      const inverse = pose.toPattern(i, palette);
+      point.applyMatrix4(inverse);
+      position.setXYZ(i, point.x, point.y, point.z);
+      // シェーダーは頂点と同じ行列で法線を回す。前もってその分だけ戻す。
+      const collapsed = sum.lengthSq() === 0;
+      if (collapsed) continue;
+      const n = edge.fromBufferAttribute(normal, i).lerp(sum.transformDirection(inverse), gain[i]).normalize();
+      normal.setXYZ(i, n.x, n.y, n.z);
+    }
+    position.needsUpdate = normal.needsUpdate = true;
+  };
+}
+
 export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vector3) {
   const nodes = body.children.filter((m): m is SkinnedMesh => m instanceof SkinnedMesh);
   const skeleton = nodes[0].skeleton;
@@ -420,6 +499,14 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
   );
   const finish = garments.map(fittedNormals);
   const torso = skeleton.getBoneByName("Torso")!;
+  const pants = garments.find(mesh => mesh.name === "StaffPants" || mesh.name === "Trousers");
+  const inseam = pants && trouserInseam(pants, hip);
+  const updateTorsoPalette = () => {
+    root.copy(torso.matrixWorld).invert();
+    skeleton.bones.forEach((bone, i) =>
+      palette[i].multiplyMatrices(root, bone.matrixWorld).multiply(skeleton.boneInverses[i])
+    );
+  };
   const solve = clothHistory(garments, () => {
     pelvis.updateWorldMatrix(true, true);
     root.makeTranslation(hip.x, hip.y, hip.z).multiply(inverse.copy(pelvis.matrixWorld).invert());
@@ -427,22 +514,23 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
       palette[i].multiplyMatrices(root, bone.matrixWorld).multiply(skeleton.boneInverses[i]);
     });
     layers.forEach((layer, i) => layer.resolve(center, palette, inputs[i], i === layers.length - 1));
-    root.copy(torso.matrixWorld).invert();
-    skeleton.bones.forEach((bone, i) =>
-      palette[i].multiplyMatrices(root, bone.matrixWorld).multiply(skeleton.boneInverses[i])
-    );
+    updateTorsoPalette();
     resolveTorso(palette);
     shoulder?.curve(palette);
     collar?.(palette);
   });
   return (mode: ClothDetail = "full", fit: () => void = () => {}) => {
     solve(mode, fit);
-    // follow では衝突を解き直さない。袖口と同じコマの肩を参照しないと
-    // 急な腕振りで古い骨の位置へ袖山を押し戻してしまう。
-    const skippedContact = knit && mode === "follow";
-    if (skippedContact) pelvis.updateWorldMatrix(true, true);
+    // follow は衝突を再計算しない。袖山や内股だけ前のコマの骨で
+    // 合わせると、腕を振ったり脚を開いたりする途中で布が引っ掛かる。
+    const skippedContact = (knit || inseam) && mode === "follow";
+    if (skippedContact) {
+      pelvis.updateWorldMatrix(true, true);
+      updateTorsoPalette();
+    }
     knit?.drape();
     for (const update of finish) update();
+    inseam?.(palette);
     shoulder?.normals();
     knit?.finish();
   };

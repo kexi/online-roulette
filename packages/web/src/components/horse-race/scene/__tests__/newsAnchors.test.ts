@@ -895,6 +895,46 @@ it.each(["main", "AD"] as const)("%sのスラックスが屈伸でも膝の前�
   actor.dispose();
 });
 
+it.each(["main", "AD"] as const)("%sの開脚で股ぐりの陰影が裏返らない", async role => {
+  const actor = await buildActor(role);
+  const crew = role === "AD";
+  const pants = mesh(actor.group, crew ? "StaffPants" : "Trousers") as THREE.SkinnedMesh;
+  const { _cloth: cut, normal } = pants.geometry.attributes;
+  const triangles = pants.geometry.index!.array;
+  for (const frame of [388, 414, 513, 557, 598]) {
+    actor.clothClock.requested = frame === 513 ? "sample" : frame === 557 ? "follow" : "full";
+    actor.update(1 / 30, sampleFrame(dance, frame).actors[crew ? 2 : 0]);
+    actor.group.updateMatrixWorld(true);
+    const seam = Array.from({ length: cut.count }, (_, i) => {
+      const near = cut.getW(i) > 0.615 && cut.getW(i) < 0.67 && Math.abs(cut.getX(i)) > 0.68;
+      if (!near) return;
+      const p = pants.getVertexPosition(i, new THREE.Vector3());
+      const n = pants.applyBoneTransform(i, new THREE.Vector4(normal.getX(i), normal.getY(i), normal.getZ(i), 0));
+      return { p, n: new THREE.Vector3(n.x, n.y, n.z).normalize() };
+    });
+    let total = 0,
+      reversed = 0;
+    const face = new THREE.Vector3(),
+      edge = new THREE.Vector3(),
+      average = new THREE.Vector3();
+    for (let j = 0; j < triangles.length; j += 3) {
+      const a = seam[triangles[j]],
+        b = seam[triangles[j + 1]],
+        c = seam[triangles[j + 2]];
+      const onSeam = a && b && c;
+      if (!onSeam) continue;
+      face.subVectors(b.p, a.p).cross(edge.subVectors(c.p, a.p));
+      const area = face.length() * 0.5;
+      total += area;
+      const flipped = average.copy(a.n).add(b.n).add(c.n).dot(face) < 0;
+      if (flipped) reversed += area;
+    }
+    expect(total).toBeGreaterThan(0.001);
+    expect(reversed / total).toBeLessThan(0.001);
+  }
+  actor.dispose();
+});
+
 it("ADの座位で股下中央だけが両腿より垂れ下がらない", async () => {
   const actor = await buildActor("AD");
   const pants = mesh(actor.group, "StaffPants") as THREE.SkinnedMesh;
