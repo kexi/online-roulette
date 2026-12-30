@@ -259,7 +259,7 @@ class Lattice {
     center: number,
     right?: Lattice,
     hair?: { obstacle: HairContact; eyeY: number; cap: boolean; sideburns: boolean; fibers?: THREE.ShaderMaterial },
-    collar?: "polo" | "pass"
+    collar?: "fitted" | "pinned"
   ) {
     const tucked = this.sleeves.length === 2;
     const particles = right ? this.points.concat(right.points) : this.points.concat(...this.sleeves.map(s => s.points));
@@ -273,7 +273,7 @@ class Lattice {
     position.setUsage(THREE.DynamicDrawUsage);
     // 袖を縫った身頃には腕の動きが伝わる。着付けの変位を次の
     // 物理ステップの初期値に混ぜると、風や重力による揺れと区別できない。
-    const simulated = this.kind === "sleeve" || tucked || collar === "polo";
+    const simulated = this.kind === "sleeve" || tucked || collar === "fitted";
     geometry.setAttribute("position", simulated ? position.clone() : position);
     if (simulated) geometry.setAttribute("simulatedPosition", position);
     geometry.setAttribute("restPosition", rest);
@@ -789,9 +789,8 @@ export class NewsDynamics {
           );
           this.clothing.push(chest);
         }
-        // 名札は格子の出力に直接重力を加える。身頃と同じように別バッファを
-        // 挟むと、前のフレームの傾きが累積して胸に潜る。
-        const collar = crew ? (mesh.name === "StaffShirt" ? "polo" : "pass") : undefined;
+        const fitToShoulder = mesh.name === "StaffShirt" || mesh.name === "Lanyard";
+        const collar = crew ? (fitToShoulder ? "fitted" : "pinned") : undefined;
         chest.bind(mesh.geometry, shoulder, center, undefined, undefined, collar);
       }
       const jacket = mesh.name === "SuitM" || mesh.name === "JacketF";

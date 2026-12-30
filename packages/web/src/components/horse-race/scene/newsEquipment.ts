@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { bindHeadsetLead } from "./newsHeadsetLead";
+import { strapContact } from "./newsLanyard";
 import { clothNormals } from "./newsClothNormals";
 import { addDetail } from "./newsMaterials";
 
@@ -552,7 +553,7 @@ function suspended(arm: number, low: number, high: number) {
   };
 }
 
-function bindPass(body: THREE.Group) {
+function bindPass(body: THREE.Group, shirt: THREE.SkinnedMesh) {
   const strap = body.getObjectByName("Lanyard");
   const unavailable = !(strap instanceof THREE.Mesh) || !strap.parent;
   if (unavailable) return;
@@ -564,7 +565,8 @@ function bindPass(body: THREE.Group) {
     if (held) hard.push(node);
   });
   const hinge = new THREE.Vector3(0, 1.316, 0.188);
-  const position = strap.geometry.getAttribute("position");
+  const { position, simulatedPosition } = strap.geometry.attributes;
+  const fit = strapContact(strap, shirt);
   const rotate = new THREE.Quaternion();
   const axis = new THREE.Vector3(1, 0, 0),
     out = new THREE.Vector3(0, 0, 1);
@@ -584,15 +586,18 @@ function bindPass(body: THREE.Group) {
       item.quaternion.copy(rotate);
       item.position.copy(hinge).applyQuaternion(rotate).negate().add(hinge);
     }
-    const supported = tilt < 0.0001;
-    if (supported) return;
+    // 軽量描画では格子を更新しないコマも金具が動く。前の傾きを重ねない。
+    position.copyArray(simulatedPosition.array);
+    fit?.(socket.matrixWorld);
     // 首の後ろと胸上部の布はそのまま、両端の輪は金具の回転に固定する。
-    for (const i of free) {
-      point.fromBufferAttribute(position, i);
-      target.copy(point).sub(hinge).applyQuaternion(rotate).add(hinge);
-      point.lerp(target, 1 - THREE.MathUtils.smoothstep(point.y, 1.221, hinge.y));
-      position.setXYZ(i, point.x, point.y, point.z);
-    }
+    const hanging = tilt >= 0.0001;
+    if (hanging)
+      for (const i of free) {
+        point.fromBufferAttribute(position, i);
+        target.copy(point).sub(hinge).applyQuaternion(rotate).add(hinge);
+        point.lerp(target, 1 - THREE.MathUtils.smoothstep(point.y, 1.221, hinge.y));
+        position.setXYZ(i, point.x, point.y, point.z);
+      }
     position.needsUpdate = true;
     normals();
   };
@@ -745,7 +750,7 @@ export function bindRadioContact(body: THREE.Group) {
     !(hook instanceof THREE.Mesh) ||
     !(shirt instanceof THREE.SkinnedMesh);
   if (unavailable) return;
-  const pass = bindPass(body);
+  const pass = bindPass(body, shirt);
   const casing = [...kit.values()].filter(mesh => !(mesh instanceof THREE.SkinnedMesh) && mesh !== mount);
   const cloth = shirt.geometry.getAttribute("restPosition");
   const waist = Array.from({ length: 57 }, () => [] as number[]);

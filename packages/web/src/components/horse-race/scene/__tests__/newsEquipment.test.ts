@@ -227,6 +227,55 @@ it("無線機の本体は踊りに追従して振れ、板ばねの軸から外�
   expect(Math.max(...swings) - Math.min(...swings)).toBeGreaterThan(0.012);
 });
 
+it("腕を上げたり胸前に引いたりしても首紐の両端が肩の生地に沈まず、帯幅を保つ", () => {
+  const cord = part("Pass", "Lanyard");
+  const polo = part("Polo", "StaffShirt");
+  const { restPosition: rest, simulatedPosition, uv } = cord.geometry.attributes;
+  const sections = new Map<number, number[]>();
+  for (let i = 0; i < rest.count; i++) {
+    const v = uv.getY(i);
+    const section = sections.get(v) ?? [];
+    section.push(i);
+    sections.set(v, section);
+  }
+  const crest = [...sections.values()].filter(ids => ids.every(i => rest.getY(i) > 1.376 && rest.getZ(i) > 0.11));
+  expect(crest.length).toBeGreaterThan(30);
+  const index = polo.geometry.index!.array;
+  const ray = new THREE.Ray(),
+    hit = new THREE.Vector3();
+  for (const pose of [neutral, sampleAction("raise", 1.4, true), sampleFrame(dance, 513).actors[2]]) {
+    setPose(pose);
+    const local = cord.matrixWorld.clone().invert();
+    const fabric = points(polo).map(p => p.applyMatrix4(local));
+    const tape = points(cord).map(p => p.applyMatrix4(local));
+    const simulated = tape.map((_, i) => new THREE.Vector3().fromBufferAttribute(simulatedPosition, i));
+    const gaps = [];
+    for (const ids of crest) {
+      const span = (vertices: THREE.Vector3[]) =>
+        Math.max(...ids.flatMap(a => ids.map(b => vertices[a].distanceTo(vertices[b]))));
+      expect(span(tape)).toBeCloseTo(span(simulated), 6);
+      for (const i of ids) {
+        const point = tape[i];
+        ray.direction.set(0, 1.35 - point.y, 0.09 - point.z).normalize();
+        ray.origin.copy(point).addScaledVector(ray.direction, -0.02);
+        let gap = Infinity;
+        for (let j = 0; j < index.length; j += 3) {
+          const a = fabric[index[j]];
+          const nearby = a.distanceToSquared(point) < 0.03 ** 2;
+          if (!nearby) continue;
+          const found = ray.intersectTriangle(a, fabric[index[j + 1]], fabric[index[j + 2]], false, hit);
+          if (found) gap = Math.min(gap, hit.sub(point).dot(ray.direction));
+        }
+        const hitFabric = Number.isFinite(gap);
+        if (hitFabric) gaps.push(gap);
+      }
+    }
+    expect(gaps.length).toBeGreaterThan(300);
+    expect(Math.min(...gaps)).toBeGreaterThan(0);
+    expect(Math.max(...gaps)).toBeLessThan(0.009);
+  }
+});
+
 it("前傾時は名札が垂れ、ストラップと襟のケーブル留めは外れない", () => {
   const pass = part("Pass", "PassCard");
   const cord = part("Pass", "Lanyard");
