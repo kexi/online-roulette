@@ -166,6 +166,16 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     // 膝に取られた丈を脇から寄せる。下端を水平のまま広げると釣鐘型になる。
     const loose = smoothstep(t, 0.47, 0.98);
     const forward = smoothstep(c, -0.66, 0.66);
+    // 膝幅をそのまま裾幅に足すと、脇が直線のまま周長だけが伸びる。
+    // 膝上では幅を少し寄せ、下端で戻す。山は型紙の九つのひだに重ねる。
+    const hanging = smoothstep(t, 0.38, 0.93);
+    const bow = smoothstep(t, 0.495, 1);
+    const arc = 4 * bow * (1 - bow);
+    const phase = 6 * a - 1.65 * t + 0.66 * s;
+    const pleatBase = Math.cos(phase) + 0.64 * Math.cos(9 * a + 0.78 * t);
+    const pleatDepth = hanging * (0.014 * pleatBase * (1 - 0.73 * s * s * s * s) - 0.017 + 0.007 * Math.max(0, c) ** 4);
+    const curve = pleatDepth + s * s * (0.014 * smoothstep(t, 0.765, 1) - 0.0185 * arc);
+    const riseHem = loose * (0.0042 * pleatBase + 0.0037 * Math.sin(4 * a + 0.69));
     const lateral = smoothstep(Math.abs(s), 0.48, 0.94);
     const pleat = Math.sin(10 * a + 2.3 * t + 1.5 * s) + 0.58 * Math.sin(15 * a - 1.9 * t + 2 * c);
     const gather =
@@ -179,6 +189,10 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const pinch = 0.0022 * forward * (band(line) + 0.45 * band(line - 0.158 + 0.06 * s));
     return {
       i,
+      curve,
+      riseHem,
+      ease: s * loose,
+      lag: Math.sin(phase) * hanging * 0.28 * (1 - 0.7 * s * s),
       gather,
       hike,
       ripple,
@@ -304,11 +318,22 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const open = Math.hypot(left.knee.x, right.knee.x, left.knee.y - right.knee.y);
     const travel = Math.hypot(Math.max(0, sideways - 0.026), length * Math.max(0, angle - 0.35));
     const tension = smoothstep(travel, 0, 0.163) * smoothstep(open, 0.004, 0.012) * upright;
+    // 前後に歩くときは幅をほぼ保ち、左右へ踏み込むと脇を引く。
+    // 大股では張った身頃が細かいひだを抑える。
+    const spreadX = 0.5 * Math.max(0, left.knee.x - right.knee.x);
+    const reach = Math.hypot(travel, Math.max(0, spreadX - 0.026), (left.knee.z - right.knee.z) * 0.16);
+    const outward = smoothstep(sideways, 0.09, 0.167);
+    const drapeWeight = smoothstep(reach, 0, 0.092) * smoothstep(open, 0.004, 0.038) * upright * (1 - 0.34 * outward);
+    const lean = clamp((left.knee.x + right.knee.x) * 2, -0.45, 0.45);
+    const narrow = 0.61 * drapeWeight * spreadX;
     const pull = (k: Vector3) => tension * (0.48 + 0.52 * smoothstep(Math.hypot(k.x, k.z), 0.052, 0.29));
     const pullR = pull(right.knee),
       pullL = pull(left.knee);
-    const outward = smoothstep(sideways, 0.09, 0.167);
-    const kneeLift = 0.13 + 0.87 * smoothstep(Math.max(left.knee.z, right.knee.z), 0.162, 0.253);
+    const kneeReach = Math.max(left.knee.z, right.knee.z);
+    const kneeLift = 0.13 + 0.87 * smoothstep(kneeReach, 0.162, 0.253);
+    // 高く振った膝で縦のゆとりを使い切ると、波よりも左右の膝の高低差が裾に出る。
+    const lifted = smoothstep(kneeReach, 0.18, 0.26);
+    const drag = 0.035 * (left.knee.y - right.knee.y);
     for (const piece of pattern) {
       const { i, panel, thigh, nx, nz, unpinned, u, below } = piece;
       delta.fromBufferAttribute(position, i).sub(panel).sub(hip);
@@ -345,6 +370,15 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
         p.x += nx * draw * piece.gather;
         p.y += draw * (piece.hike * kneeLift + piece.ripple);
         p.z += nz * draw * piece.gather;
+      }
+      // 膝の加速度と風を積分した格子の、地の目に沿う横ずれでひだを傾ける。
+      // 脚に接した後で絞ると膝をすり抜けるため、次の接触判定より先に寄せる。
+      if (drapeWeight) {
+        const tangent = nz * delta.x - nx * delta.z;
+        const wave = drapeWeight * ((0.94 + nx * lean) * piece.curve + piece.lag * tangent);
+        p.x += nx * wave - narrow * piece.ease;
+        p.y += drapeWeight * lerp(piece.riseHem, drag * piece.ease + 0.16 * piece.hike, lifted);
+        p.z += nz * wave;
       }
       // Support planes of the two swept leg capsules. Project after adding
       // wind so even a fast direction reversal cannot pull the hem through a knee.

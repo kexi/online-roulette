@@ -1141,12 +1141,31 @@ function danceAt(index: 0 | 1 | 2, frame: number) {
 }
 
 it("ダンスで膝を上げるときも脚を開くときも、太腿とすねがスカートの表地と折り返しを突き抜けない", () => {
-  for (const frame of [13, 27, 44, 85, 553]) {
+  for (const frame of [13, 27, 44, 85, 513, 553, 585]) {
     const mesh = danceAt(1, frame);
     const layer = mesh("BaseLayer");
     const { uv1 } = layer.geometry.attributes;
     const leg = (i: number) => Math.abs(uv1.getX(i)) === 2;
     expect(piercesCloth(layer, clothSurface(mesh("Skirt")), leg), String(frame)).toBe(false);
+  }
+});
+
+it("左右に踏み込むと、スカートの脇が緩やかに絞られ、裾で広がる", () => {
+  const mesh = cast.actors[1].group.getObjectByName("Skirt") as SkinnedMesh;
+  const { uv, position, _cloth: cut } = mesh.geometry.attributes;
+  const side = Array.from({ length: uv.count }, (_, i) => i).filter(
+    i => Math.abs(uv.getX(i) - 0.25) < 0.001 && cut.getW(i) >= 0
+  );
+  const row = (t: number) => side.reduce((i, j) => (Math.abs(uv.getY(i) - t) < Math.abs(uv.getY(j) - t) ? i : j));
+  const [top, middle, edge] = [0.55, 0.76, 1].map(row);
+  // カメラの傾きやスカート全体の横移動を含めず、脇線の弦と中間点の距離を測る。
+  for (const frame of [513, 585]) {
+    danceAt(1, frame);
+    const t = (position.getY(middle) - position.getY(top)) / (position.getY(edge) - position.getY(top));
+    const chord = position.getX(top) + t * (position.getX(edge) - position.getX(top));
+    const inset = chord - position.getX(middle);
+    expect(inset, String(frame)).toBeGreaterThan(0.002);
+    expect(inset, String(frame)).toBeLessThan(0.024);
   }
 });
 

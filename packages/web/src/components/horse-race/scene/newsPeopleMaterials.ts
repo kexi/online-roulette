@@ -760,6 +760,13 @@ const suiting = (merino: boolean) => /* glsl */ `
     // 反射を作るため、色でも同じ凹凸を強調すると輪郭が二重になる。
     float closeCloth = 1.-smoothstep(1.,3.7,warpSpan);
     dyed = mix(dyed,vec3(1.),.007+.51*farCloth+.19*closeCloth);
+    // 接写では小さいミップとの差だけで糸の交差を立てる。縫い返しは
+    // 縦方向のUVが一定で引きでも接写と誤判定するので、裾の実寸で除く。
+    float macro = (1.-smoothstep(.72,1.92,warpSpan))*smoothstep(.004,.012,vCut.w);
+    if (macro>0.) {
+      vec3 coarse = textureLod(uJacquard,patternUV,2.06).rgb;
+      dyed = clamp(dyed + .48 * macro * (cloth - coarse)/.22, .34, 1.98);
+    }
     float motif = dot(dyed,vec3(.299,.587,.114));
     // 背面のベルトには身頃の影が落ちるが、斜めから見た毛羽は
     // 縁に沿って光を拾う。地色だけ明るくすると前中心の柄が白く飛ぶ。
@@ -938,6 +945,20 @@ const knitShadow = /* glsl */ `
   outgoingLight *= .2 + .8 / (1. + 245. * max(0., hemDepth + .002));
 `;
 
+// 型紙に谷の影を描くと、脚を開いてひだが伸びても筋が残る。
+// 実際に動いた身頃の曲率で、凹みに入りにくい光と山に当たる光を近似する。
+const skirtShadow = /* glsl */ `
+  outgoingLight *= 1.-vec3(.235,.28,.31)*vHandPressure;
+  vec3 clothDx = dFdx(-vViewPosition);
+  vec3 clothDy = dFdy(-vViewPosition);
+  float curvature = (dot(clothDx,dFdx(vNormal))+dot(clothDy,dFdy(vNormal))) /
+                    max(dot(clothDx,clothDx)+dot(clothDy,clothDy),1e-10);
+  float bend = smoothstep(.024,.078,length(vRestView+vViewPosition))*smoothstep(.2,.41,vCut.y);
+  float clothFacing = abs(dot(normalize(vNormal),normalize(vViewPosition)));
+  float relief = .118*smoothstep(5.,22.,curvature)-.395*smoothstep(.65,20.,-curvature);
+  outgoingLight *= 1.+bend*(.4+.6*clothFacing)*relief;
+`;
+
 const fabricLight = (shirt: boolean, silk: boolean, polo: boolean, shortSleeve: boolean) => /* glsl */ `
   vec3 p = vDetailPos * 0.037;
   float y = uPattern.y - p.y;
@@ -1045,7 +1066,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
         (skirt ? "varying float vHandPressure;" : fittedJacket ? "varying float vSleeveFold;" : "")
       : "uniform vec3 uPattern;" + (hasCut ? "varying vec4 vCut;" : ""),
     // 主照明の影に加えて、掌と生地の間にはスタジオからの間接光が入らない。
-    lighting: skirt ? "outgoingLight *= 1.-vec3(.235,.28,.31)*vHandPressure;" : shortSleeve ? knitShadow : undefined,
+    lighting: skirt ? skirtShadow : shortSleeve ? knitShadow : undefined,
     color: suit ? suiting(merino) : fabricLight(shirt, silk, polo, shortSleeve),
     roughness: suit
       ? `roughnessFactor=vCut.z<-.5 ? ${merino ? "localRoughness" : ".33"} : clamp(.78+1.28*(localRoughness-.86)+.12*(detail.g-.5),.41,.99);`
