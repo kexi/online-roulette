@@ -561,10 +561,11 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
     clearance.addScaledVector(axis, -side * Math.max(0, along * side));
     const distance = clearance.length();
     const outside = distance >= radius + 0.004 || distance < 1e-7;
-    if (outside) return;
+    if (outside) return false;
     const gap = radius - distance;
     const push = gap > 0.004 ? gap : (gap + 0.004) ** 2 / 0.016;
     p.addScaledVector(clearance, push / distance);
+    return true;
   };
   const inverse = new Quaternion(),
     forearmFrame = new Quaternion(),
@@ -981,8 +982,11 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           if (bentElbow) {
             const passes = deepBend ? 12 : 2;
             for (let pass = 0; pass < passes; pass++) {
-              clearElbow(upper, -1, padding);
-              clearElbow(lower, 1, padding);
+              const movedUpper = clearElbow(upper, -1, padding);
+              const movedLower = clearElbow(lower, 1, padding);
+              // 両方で位置が変わらなければ、同じ姿勢でもう一度解いても動かない。
+              const settled = !movedUpper && !movedLower;
+              if (settled) break;
             }
           }
           // ギャザーの谷が風で内向きに変位すると、伸ばした腕でも前腕に当たる。
@@ -1109,6 +1113,21 @@ function relaxArmholes(mesh: SkinnedMesh, arms: Lift[]) {
       const next = writeBack ? position.array : buffer;
       for (let n = 0; n < count; n++) {
         const { i, start, end, scale, relax } = active[n];
+        // 型紙の内側では隣が六点。各座標を同じ順で足し、縫い目には通常の走査を使う。
+        const regular = end - start === 6;
+        if (regular) {
+          const a = edges[start],
+            b = edges[start + 1],
+            c = edges[start + 2];
+          const d = edges[start + 3],
+            e = edges[start + 4],
+            f = edges[start + 5];
+          for (let k = 0; k < 3; k++) {
+            const sum = source[a + k] + source[b + k] + source[c + k] + source[d + k] + source[e + k] + source[f + k];
+            next[i + k] = sum * scale + (1 - relax) * source[i + k];
+          }
+          continue;
+        }
         let x = 0,
           y = 0,
           z = 0;
