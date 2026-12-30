@@ -518,7 +518,9 @@ class Side {
       // 手まで常に外へ開くと、肘ごと張った歩き方になる。
       const walking = pose.walkOn?.strideWeight ?? (pose.walking ? 1 : 0);
       const clearance = 0.069 + 0.012 * walking * (1 - smoothstep(Math.abs(swing), 0.04, 0.11));
-      const offset = this.skirted ? clearance : 0.061;
+      // 立位のADは骨盤より右肩が内側にある。歩行や台紙を持った姿勢では腕を広げない。
+      const atSide = crew && !left && !pose.walkOn && !pose.walking;
+      const offset = this.skirted ? clearance : atSide ? 0.1 : 0.061;
       this.target.x += side * offset;
       if (crew) {
         // 台紙を離した腕は軽く曲げ、前に振り出す側だけ肘をたたむ。
@@ -563,9 +565,10 @@ class Side {
       if (unstack) arm.goal.y += 0.3 * pose.stand * (1 - smoothstep(pose.stand, 0, 0.31));
       arm.goal.z += (pose.walkOn ? -0.08 : lap ? 0.06 : 0.106) * arc;
       arm.goal.x += side * (lap ? 0.032 : 0.049) * arc;
-      if (lap) {
+      const clearTorso = lap || atSide;
+      if (clearTorso) {
         // 肘の向きを下ろした腕のままにすると、膝に手を置く途中で前腕が胴を通る。
-        const open = 1 - smoothstep(pose.stand, 0.66, 1);
+        const open = 1 - (atSide ? 0.58 : 1) * smoothstep(pose.stand, 0.66, 1);
         elbow = lerp(elbow, left ? 0.101 : 0.161, open * (1 - 0.25 * arc));
       }
       this.turn.setFromAxisAngle(forward, Math.PI).multiply(this.palm);
