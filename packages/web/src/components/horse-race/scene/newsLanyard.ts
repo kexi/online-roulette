@@ -32,6 +32,7 @@ export function strapContact(strap: Mesh, shirt: SkinnedMesh) {
     normal: Vector3;
     axis: Vector3;
     gain: number;
+    slack: number;
     surface: { a: Vector3; b: Vector3; c: Vector3 }[];
     left: number;
     right: number;
@@ -47,9 +48,10 @@ export function strapContact(strap: Mesh, shirt: SkinnedMesh) {
     const center = new Vector3();
     for (const i of ids) center.add(p.fromBufferAttribute(rest, i));
     center.divideScalar(ids.length);
-    const gain = smoothstep(center.y, 1.342, 1.37) * smoothstep(center.z, 0.069, 0.099);
+    const gain = smoothstep(center.y, 1.236, 1.266) * smoothstep(center.z, 0.069, 0.099);
     if (!gain) continue;
-    const normal = new Vector3(0, center.y - 1.344, center.z - 0.105).normalize();
+    // 胸では布が正面から押す。肩を中心とする放射状のままでは紐が下に滑る。
+    const normal = new Vector3(0, Math.max(0, center.y - 1.344), center.z - 0.105).normalize();
     // UV の同じ表裏を距離だけで選ぶと、表側の点を支点にして裏側が沈む。
     const underside = (u: number) =>
       ids.reduce((best, i) => {
@@ -82,6 +84,8 @@ export function strapContact(strap: Mesh, shirt: SkinnedMesh) {
       normal,
       axis,
       gain,
+      // 襟を越えた部分だけを自重で生地に沿わせる。垂直に下がる帯は金具に引かれる。
+      slack: 0.0055 * smoothstep(center.y, 1.332, 1.372) * smoothstep(center.z, 0.124, 0.162),
       surface,
       left,
       right,
@@ -125,7 +129,7 @@ export function strapContact(strap: Mesh, shirt: SkinnedMesh) {
       row.leftDepth = a;
       row.rightDepth = b;
       row.midDepth = mid;
-      row.lift = Math.max(0, a + edge * tilt, b - edge * tilt, mid);
+      row.lift = Math.max(-row.slack, a + edge * tilt, b - edge * tilt, mid);
     }
     // 肩から胸への折れを1本の横糸だけで受けないよう張りを伝える。
     for (let pass = 0; pass < 7; pass++) {

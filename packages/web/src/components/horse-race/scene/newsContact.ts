@@ -284,7 +284,8 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
         const torso = !sleeve && rest.getY(i) > (tucked ? 0.752 : hip.y + 0.025);
         if (torso) ids.push(i);
       }
-      return { mesh, ids, tucked, rest, pose: new ContactPose(mesh) };
+      const knit = mesh.name === "StaffShirt" ? cut : undefined;
+      return { mesh, ids, tucked, knit, rest, pose: new ContactPose(mesh) };
     });
   const front = new Float32Array(width * height),
     back = new Float32Array(width * height);
@@ -327,7 +328,7 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
           back[k] = Math.min(back[k], z);
         }
     }
-    for (const { mesh, ids, tucked, rest, pose } of panels) {
+    for (const { mesh, ids, tucked, knit, rest, pose } of panels) {
       if (!mesh.visible) continue;
       const { position } = mesh.geometry.attributes;
       let moved = false;
@@ -341,7 +342,13 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
           u = x - Math.floor(x),
           v = y - Math.floor(y);
         // 6 mm 格子と描画三角形の補間差を吸収する。厚み以上の空隙は残す。
-        const thickness = 0.0005;
+        // Tシャツの胸元は目が粗く、頂点に隙間があっても鎖骨の下で面の中央が沈む。
+        // 襟のリブと腕の付け根まで押すと、首紐が埋もれてしまう。
+        const chest =
+          knit?.getW(i) === 0 && p.z > 0
+            ? smoothstep(p.y, -0.124, -0.09) * (1 - smoothstep(Math.abs(p.x), 0.065, 0.09))
+            : 0;
+        const thickness = 0.0005 + 0.00235 * chest;
         const f = sampleDepth(front, k, u, v);
         const behindFront = p.z < f + thickness;
         if (!behindFront) continue;
@@ -354,7 +361,8 @@ function torsoContact(nodes: SkinnedMesh[], hip: Vector3) {
         // 袖ぐりは袖側で整えるため、身頃の押し戻しを肩先まで広げない。
         const shoulder = tucked ? 1 - smoothstep(Math.abs(p.x), 0.092, 0.128) : 0;
         const collar = MathUtils.lerp(smoothstep(p.y, -0.085, -0.032), smoothstep(p.y, -0.018, shoulderTop), shoulder);
-        const gain = smoothstep(f - b, 0.04, 0.08) * waist * (1 - collar);
+        const neck = MathUtils.lerp(collar, smoothstep(p.y, -0.019, 0.003), chest);
+        const gain = smoothstep(f - b, 0.04, 0.08) * waist * (1 - neck);
         const d = f - p.z < p.z - b ? f + thickness - p.z : b - thickness - p.z;
         const push = Math.sign(d) * Math.min(0.018, Math.abs(d) + 0.0005 * smoothstep(Math.abs(d), 0, 0.001)) * gain;
         if (!push) continue;

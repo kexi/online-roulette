@@ -276,6 +276,52 @@ it("腕を上げたり胸前に引いたりしても首紐の両端が肩の生�
   }
 });
 
+it("風を受けたADの胸では、体・Tシャツ・首紐の順に重なる", ({ onTestFinished }) => {
+  const ad = new NewsCrew(files, () => material);
+  onTestFinished(() => ad.dispose());
+  // 72コマ目だけでは胸前のたるみが再現しない。
+  for (let i = 0; i <= 72; i++) {
+    ad.update(1 / 30, sampleFrame(dance, i).actors[2], { speed: 12, direction: ((i + 1) * 15) % 360, gusts: true });
+  }
+  ad.group.updateMatrixWorld(true);
+  const cord = ad.group.getObjectByName("Lanyard") as THREE.Mesh;
+  const shirt = ad.group.getObjectByName("StaffShirt") as THREE.Mesh;
+  const body = ad.group.getObjectByName("BaseLayer") as THREE.Mesh;
+  const local = cord.matrixWorld.clone().invert();
+  const ray = new THREE.Ray(new THREE.Vector3(), new THREE.Vector3(0, 0, -1));
+  const hit = new THREE.Vector3();
+  const front = (mesh: THREE.Mesh) => {
+    const vertices = points(mesh).map(p => p.applyMatrix4(local));
+    const index = mesh.geometry.index!.array;
+    return (x: number, y: number) => {
+      ray.origin.set(x, y, 0.35);
+      let depth = -Infinity;
+      for (let j = 0; j < index.length; j += 3) {
+        const a = vertices[index[j]];
+        const away = Math.abs(a.x - x) > 0.039 || Math.abs(a.y - y) > 0.039;
+        if (away) continue;
+        const found = ray.intersectTriangle(a, vertices[index[j + 1]], vertices[index[j + 2]], false, hit);
+        if (found) depth = Math.max(depth, hit.z);
+      }
+      return depth;
+    };
+  };
+  const form = front(body);
+  const fabric = front(shirt);
+  const gaps = [];
+  for (const p of points(cord)) {
+    p.applyMatrix4(local);
+    const chest = p.y > 1.28 && p.y < 1.31 && p.z > 0.14;
+    if (!chest) continue;
+    const cloth = fabric(p.x, p.y);
+    const inner = form(p.x, p.y);
+    gaps.push(cloth - inner, p.z - cloth);
+  }
+  expect(gaps.length).toBeGreaterThan(40);
+  expect(gaps.every(Number.isFinite)).toBe(true);
+  expect(Math.min(...gaps)).toBeGreaterThan(0);
+});
+
 it("前傾時は名札が垂れ、ストラップと襟のケーブル留めは外れない", () => {
   const pass = part("Pass", "PassCard");
   const cord = part("Pass", "Lanyard");
