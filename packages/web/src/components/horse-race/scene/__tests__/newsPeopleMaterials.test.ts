@@ -94,6 +94,8 @@ it("手と前腕は頬の平均色を引き継ぎ、毛穴はポーズに追従�
     expect(fragmentShader).not.toContain("vec3 restFace");
     expect(vertexShader.includes("attribute vec3 armMap")).toBe(role === "AD");
     expect(fragmentShader.includes("elbowSkin(hand,detail)")).toBe(role === "AD");
+    expect(fragmentShader.includes("armCell(")).toBe(role === "AD");
+    expect(fragmentShader.includes("fine *= 1.-arm")).toBe(role === "AD");
     expect(fragmentShader).toContain("textureLod(uSkinMap,vec2(");
     expect(fragmentShader).not.toContain("texture2D(uSkinMap,");
     expect(fragmentShader).toContain("shadeNail(hand,detail,nail");

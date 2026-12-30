@@ -1564,19 +1564,37 @@ export function personMaterial(
         const mat3 axes = mat3(.36,-.48,.8, .8,.6,0., -.48,.64,.6);
         vec3 warp = vec3(detail.r,detail.b,dermis.b)-.5;
         vec3 grain = texture(uDetail,axes*vDetailPos*6.45+13.7*warp).rgb;
-        float relief = fine*(grain.b-.5);
-        float pores = fine*(1.-smoothstep(.37,.50,grain.g))*(1.-palm);
         float blood = dermis.r-.5+.51*(detail.b-.5);
         ${
           crew
-            ? `// 掌の回外で粗い血色の模様が斜めの縞にならないようにする。
-        float arm = smoothstep(5.,22.,length(vArm.xz))*span(vArm.y,-128.,205.);
+            ? `// 手首では肘の内外を示す成分がゼロになるため、肘からの距離も使って前腕を選ぶ。
+        float arm = smoothstep(2.,20.,length(vArm*vec3(1.,.12,1.)));
         vec4 tissue = texture(uDetail,axes*vDetailPos*1.37+4.7*warp.yzx);
         blood = mix(blood,.17*blood+.31*(tissue.b-.5),arm);
-        detail.r = mix(detail.r,.5+.19*(tissue.r-.5)+.45*(grain.r-.5),arm);
-        detail.a = mix(detail.a,.5,.56*arm);`
+        detail.r = mix(detail.r,.5+.42*(tissue.r-.5)+.21*(detail.b-.5),arm);
+        detail.a = mix(detail.a,.5,.56*arm);
+        float volar = smoothstep(-25.,26.,vArm.z)-.78;
+        vec3 tint = vec3(.047,.067,.091)*volar+vec3(.38,.54,.63)*(.37*(dermis.b-.5)+.4*(tissue.r-.5));
+        vec2 flow = .58*(dermis.rb-.5)+.42*(tissue.br-.5);
+        tint += vec3(.56,-.16,-.47)*flow.x+vec3(-.27,.09,.52)*flow.y;
+        hand *= 1.+arm*tint;
+        detail.b += arm*(.54*flow.x-.047);
+        // 皮溝の細かな起伏は先に消す。遠景で毛孔と同じ強さまで残すと、動く腕がざらつく。
+        float reveal = arm*(1.-smoothstep(.11,.568,pixel));
+        fine *= 1.-arm;
+        if (reveal > 0.) {
+          vec3 base = armCell(axes*p*747.+6.9*warp.zxy);
+          vec3 ridges = armCell(axes*p.zxy*1163.+8.2*warp.xyz)*(1.-smoothstep(.10,.39,pixel));
+          float grooves = .030*base.z+.021*ridges.z;
+          float cavities = base.y+.34*ridges.y;
+          hand *= 1.+reveal*(.141*base.x+.81*grooves-.049*cavities);
+          detail.a += reveal*(.057*base.x+.011*ridges.x+grooves-.052*cavities);
+          detail.b += reveal*(.24*base.x+.095*cavities+.29*ridges.x-2.6*grooves);
+        }`
             : ""
         }
+        float relief = fine*(grain.b-.5);
+        float pores = fine*(1.-smoothstep(.37,.50,grain.g))*(1.-palm);
         hand *= 1.+blood*vec3(.37,1.28,1.6)+.75*(detail.r-.5)
                 +fine*.89*(grain.r-.5)+.54*relief-.092*pores;
         detail.a += .24*relief-.094*pores-.18*fold;

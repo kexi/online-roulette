@@ -205,6 +205,17 @@ export const palmPattern = /* glsl */ `
 // 皮膚に沿った距離（mm）を使い、伸ばしたときも折り目を関節に残す。
 export const armPattern = /* glsl */ `
   varying vec3 vArm;
+  // 前腕の毛孔と皮溝。発生位置を区画の内側に限り、境界で高さが途切れないようにする。
+  vec3 armCell(vec3 q) {
+    vec3 seed = fract(floor(q)*vec3(.1031,.13787,.0973));
+    seed += dot(seed,seed.zxy+51.17);
+    seed = fract((seed.zxy+seed.yzx)*seed)-.5;
+    vec3 uvw = fract(q)-.5;
+    float fade = 1.-smoothstep(.135,.5,length(uvw));
+    float follicle = (1.-smoothstep(.01,.246,length(uvw-.5*seed)))*(.78+.47*seed.x);
+    float crease = smoothstep(.016,.093,abs(dot(uvw,seed.yzx)))-.66;
+    return vec3(seed.x*fade, follicle, crease*fade);
+  }
   void elbowSkin(inout vec3 hand, inout vec4 detail) {
     float x = vArm.x;
     float y = vArm.y;
