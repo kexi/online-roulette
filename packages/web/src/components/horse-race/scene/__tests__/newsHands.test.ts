@@ -1318,6 +1318,32 @@ it("踊りで小指がズボンやブラウスを突き抜けない", () => {
   }
 });
 
+it("片膝を上げたとき、軸脚の膝下で同じ布が縦に引き延ばされない", () => {
+  for (const frame of [13, 27, 44, 85]) {
+    const skirt = danceAt(1, frame)("Skirt");
+    const { uv, position, restPosition } = skirt.geometry.attributes;
+    const side = frame === 13 || frame === 44 ? 1 : -1;
+    const seam = Array.from({ length: uv.count }, (_, i) => i)
+      .filter(i => {
+        const u = uv.getX(i) - Math.round(uv.getX(i)),
+          t = uv.getY(i);
+        return Math.abs(u - side / 6) < 0.001 && t > 0.74 && t < 0.85;
+      })
+      .sort((i, j) => uv.getY(i) - uv.getY(j));
+    const length = (attr: typeof position) => {
+      const a = new Vector3(),
+        b = new Vector3();
+      let sum = 0;
+      for (let j = 1; j < seam.length; ++j)
+        sum += a.fromBufferAttribute(attr, seam[j - 1]).distanceTo(b.fromBufferAttribute(attr, seam[j]));
+      return sum;
+    };
+    const stretch = length(position) / length(restPosition);
+    expect(stretch).toBeGreaterThan(0.75);
+    expect(stretch).toBeLessThan(1.25);
+  }
+});
+
 it("膝を振り上げると前裾が後ろ裾より高くなり、踏み替えると引き上げる側が変わる", () => {
   const actor = cast.actors[1];
   const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;

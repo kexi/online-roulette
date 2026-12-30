@@ -74,6 +74,8 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     shinScale: 0,
     releaseZ: 0,
   }));
+  const lineR = new Float64Array(2 * position.count),
+    lineL = new Float64Array(2 * position.count);
   const pattern = Array.from({ length: position.count }, (_, i) => {
     const a = uv.getX(i) * Math.PI * 2;
     const t = uv.getY(i);
@@ -187,6 +189,22 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     const line = t - 0.565 - 0.19 * s * s + 0.046 * s + 0.017 * Math.sin(7 * s);
     const band = (d: number) => Math.exp(-((d / 0.064) ** 2)) - 0.3 * Math.exp(-(((d - 0.072) / 0.052) ** 2));
     const pinch = 0.0022 * forward * (band(line) + 0.45 * band(line - 0.158 + 0.06 * s));
+    // 膝から反対の腰へ引かれると、同じ側の布が稜線へ寄る。脚を
+    // 踏み替えるたびにひだを横断させず、左右の型紙の山を交互に起こす。
+    const weight = smoothstep(t, 0.22, 0.397) * (1 - smoothstep(t, 0.615, 0.8)) * smoothstep(c, 0.06, 0.725);
+    const pullLine = (slope: number, into: Float64Array) => {
+      if (!weight) return;
+      const u = (t - 0.49 - 0.28 * slope - 0.062 * slope * slope) / 0.057;
+      const v = (t - 0.6 - 0.164 * slope) / 0.0439;
+      const major = Math.exp(-u * u);
+      const minor = 0.58 * Math.exp(-v * v);
+      const ridge = 0.009 * weight * (major * (1 - 0.77 * u * u) + minor * (1 - 0.77 * v * v));
+      const tuck = 0.007 * weight * (u * major + v * minor);
+      into[2 * i] = ridge;
+      into[2 * i + 1] = tuck;
+    };
+    pullLine(-s, lineR);
+    pullLine(s, lineL);
     return {
       i,
       curve,
@@ -226,8 +244,9 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
   const p = new Vector3(),
     q = new Vector3(),
     delta = new Vector3();
-  const outside = (point: Vector3, nx: number, nz: number, stride: number) => {
+  const outside = (point: Vector3, nx: number, nz: number, stride: number, tension: number) => {
     let limit = -Infinity;
+    let span = 0;
     for (const axis of legsAt) {
       const { knee, calf, base } = axis;
       const above = point.y - knee.y;
@@ -254,7 +273,16 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
           margin = wide * pad * gain * (Math.sqrt(1 + tilt * tilt) - 1);
         }
       }
-      limit = Math.max(limit, reach + pad + margin);
+      const edge = reach + pad + margin;
+      span = edge - limit;
+      limit = Math.max(limit, edge);
+    }
+    // 膝を持ち上げると両脚の間の布が張る。支持面を一度に切り替えると
+    // 反対側の膝の下で谷が深く折れてしまうので、前身頃だけを丸くつなぐ。
+    const shared = tension > 0 && nz > 0 && Math.abs(span) < 0.046;
+    if (shared) {
+      const overlap = 0.046 - Math.abs(span);
+      limit += (tension * nz * overlap * overlap) / (4 * 0.046);
     }
     const gap = limit - nx * point.x - nz * point.z;
     return 0.5 * (gap + Math.sqrt(gap * gap + 0.012 ** 2));
@@ -338,6 +366,15 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
     // 高く振った膝で縦のゆとりを使い切ると、波よりも左右の膝の高低差が裾に出る。
     const lifted = smoothstep(kneeReach, 0.18, 0.26);
     const drag = 0.035 * (left.knee.y - right.knee.y);
+    const flex = smoothstep(kneeReach, 0.122, 0.243) * smoothstep(open, 0.012, 0.087) * upright;
+    const swingBias = left.knee.z - right.knee.z;
+    const raisedLeft = swingBias > 0;
+    const tug = flex * smoothstep(Math.abs(swingBias), 0.012, 0.089);
+    const line = raisedLeft ? lineL : lineR;
+    const gatherX = raisedLeft ? 0.63 : -0.63;
+    // 立ち座りでは両腿がほぼ平行。片膝の踏み上げで同じ面を当てると、
+    // 軸脚の裾まで一緒に押し上がり、膝下で急に折れ返る。
+    const sitPressure = rising * (1 - 0.86 * flex);
     for (const piece of pattern) {
       const { i, panel, thigh, nx, nz, unpinned, u, below } = piece;
       delta.fromBufferAttribute(position, i).sub(panel).sub(hip);
@@ -383,24 +420,28 @@ export function skirtContact(mesh: SkinnedMesh, legs: Leg[], hip: Vector3) {
         p.x += nx * wave - narrow * piece.ease;
         p.y += drapeWeight * lerp(piece.riseHem, drag * piece.ease + 0.16 * piece.hike, lifted);
         p.z += nz * wave;
+        const tuck = tug * line[2 * i + 1];
+        p.x += gatherX * tuck;
+        p.y += tuck;
       }
       // Support planes of the two swept leg capsules. Project after adding
       // wind so even a fast direction reversal cannot pull the hem through a knee.
       const moving = (piece.free + stride * piece.room) * (1 - seated);
       if (moving) {
-        const push = outside(p, nx, nz, stride) * moving + draw * piece.pinch;
+        const clearance = outside(p, nx, nz, stride, flex);
+        const push = clearance * moving + draw * piece.pinch + tug * line[2 * i];
         p.x += push * nx;
         p.z += push * nz;
       }
       // 立ち座りの中間は膝だけでなく、膝と股関節の間も半径が残る。
       // 腿の軸で測ると、水平に置いた裾へ膝が入り込むのを防げる。
-      const touching = rising && thigh;
+      const touching = sitPressure && thigh;
       if (touching) {
         const along = p.z * sin - p.y * cos;
         const across = Math.max(0, Math.abs(p.x) - 0.084);
         const radius = 0.096 - 0.1 * along - 7.5 * across * across;
         const overlap = radius - (p.y * sin + p.z * cos);
-        const push = 0.5 * (overlap + Math.sqrt(overlap * overlap + 0.000064)) * rising * thigh;
+        const push = 0.5 * (overlap + Math.sqrt(overlap * overlap + 0.000064)) * sitPressure * thigh;
         p.y += push * sin;
         p.z += push * cos;
       }
