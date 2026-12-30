@@ -7,6 +7,12 @@ const hem = 21;
 export const outer = hem - 2;
 export const join = 15;
 
+// 脇の圧力より上で布の張りを打ち切ると、腕を胸に寄せたときに
+// 背中の途中で輪郭が折れる。どちらも肩から同じ距離で減衰させる。
+export function underarmWeight(drop: number) {
+  return 1 - smoothstep(drop, 0.162, 0.267);
+}
+
 // 袖の UV は一周の境界で分かれている。座標だけを照合すると、
 // 筒の片方だけが身頃に追従し、反対側が動作中に開く。
 export function pattern(shirt: SkinnedMesh, sleeve: SkinnedMesh, sign: number) {
@@ -140,7 +146,7 @@ export function yokeFairing(
       y = restPosition.getY(i) - pivot.y;
     const fixed = _cloth.getW(i) !== 0 || x < 0.044;
     if (fixed) continue;
-    falloff[i] = smoothstep(x, 0.044, 0.085) * smoothstep(y, -0.176, -0.091) * (1 - smoothstep(y, 0.055, 0.096));
+    falloff[i] = smoothstep(x, 0.044, 0.085) * underarmWeight(-y) * (1 - smoothstep(y, 0.055, 0.096));
   }
   for (const mesh of [shirt, sleeve]) {
     const faces = mesh.geometry.index!.array;

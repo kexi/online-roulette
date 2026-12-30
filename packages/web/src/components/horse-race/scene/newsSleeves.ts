@@ -933,9 +933,12 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           const radius = outward.length();
           outward.normalize();
           const below = lift.gravity.dot(outward);
-          const ripples = 0.0017 * Math.cos(5 * phi + 0.18 * i) + 0.46 * outside;
+          // 横へ引いた袖では余り布だけが伸びる。袖全体を絞ると
+          // 腕に触れる側の折り返しまで肌に入ってしまう。
+          const ease = 1 - 0.44 * drawSide;
+          const ripples = ease * (0.0017 * Math.cos(5 * phi + 0.18 * i) + 0.46 * outside);
           const slack =
-            0.0041 * pressure * pressure +
+            0.0041 * pressure * pressure * ease +
             0.0042 +
             0.0026 * below +
             0.004 * smoothstep(outward.dot(shoulderOut), 0.19, 0.79) * (1 - drawSide);

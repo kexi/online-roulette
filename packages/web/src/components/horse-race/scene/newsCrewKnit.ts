@@ -1,6 +1,6 @@
 import { MathUtils, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
 import { crewShoulderReach } from "./newsCrewArm";
-import { join, outer, pattern, smoothRings, stitch, yokeFairing } from "./newsCrewSeam";
+import { join, outer, pattern, smoothRings, stitch, underarmWeight, yokeFairing } from "./newsCrewSeam";
 import type { TissueState } from "./newsTissue";
 
 const { smoothstep } = MathUtils;
@@ -16,7 +16,8 @@ function chestPanel(shirt: SkinnedMesh, sign: number, pivot: Vector3, anchors: n
     point.fromBufferAttribute(source, index);
     const x = point.x * sign;
     const drop = pivot.y - point.y;
-    const outside = x < 0.046 || drop >= 0.267 || labels.getW(index) !== 0 || labels.getZ(index) !== 0;
+    const falloff = underarmWeight(drop);
+    const outside = x < 0.046 || falloff === 0 || labels.getW(index) !== 0 || labels.getZ(index) !== 0;
     if (outside) continue;
     const links = [];
     let sum = 0,
@@ -30,7 +31,7 @@ function chestPanel(shirt: SkinnedMesh, sign: number, pivot: Vector3, anchors: n
       links.push({ weight, shift: shifts[j] });
       sum += weight;
     }
-    const pressure = smoothstep(nearest, 0, 0.012) * smoothstep(x, 0.078, 0.117) * (1 - smoothstep(drop, 0.162, 0.267));
+    const pressure = smoothstep(nearest, 0, 0.012) * smoothstep(x, 0.078, 0.117) * falloff;
     const reach = 1 - smoothstep(nearest, 0, 0.081);
     const fixed = pressure === 0 && reach === 0;
     if (fixed) continue;
