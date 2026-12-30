@@ -47,8 +47,9 @@ function sleeveTuck(row: number, phi: number, sign: number) {
 
 // 前腕の座標で手首近くの皮膚を計測する。手のひら全体を当たり判定に
 // 含めると、指を曲げるだけで袖口まで膨らむ。
-function wristContact(mesh: SkinnedMesh, arm: Arm, facing?: Vector3[], shirt = false) {
-  const { position, skinIndex, skinWeight, uv1 } = mesh.geometry.attributes;
+function wristContact(mesh: SkinnedMesh, arm: Arm, facing?: Vector3[], opening?: Vector3[]) {
+  const shirt = !!opening;
+  const { position, skinIndex, skinWeight, uv1, palmMap } = mesh.geometry.attributes;
   const { bones, boneInverses } = mesh.skeleton;
   const end = arm.start.clone().add(arm.hinge.position).add(arm.tip.position);
   const direction = arm.tip.position.clone().normalize();
@@ -77,10 +78,12 @@ function wristContact(mesh: SkinnedMesh, arm: Arm, facing?: Vector3[], shirt = f
     const band = shirt ? t >= 0.949 && t <= 0.972 : t >= 0.848 && t <= 0.86;
     const underCuff = facing && same && uv1.getX(i) === 0 && band;
     const contact = same && p.distanceToSquared(end) <= 0.078 ** 2;
-    const skip = !underCuff && !contact;
+    // 親指を曲げても動かない掌根の帯だけを、カフスの外周の支えにする。
+    const heel = opening && same && Math.abs(uv1.getX(i)) === 1 && palmMap.getY(i) <= 7;
+    const skip = !underCuff && !contact && !heel;
     if (skip) continue;
-    const inset = underCuff ? new Vector3() : undefined;
-    if (inset) facing?.push(inset);
+    const inset = underCuff || heel ? new Vector3() : undefined;
+    if (inset) (heel ? opening : facing)?.push(inset);
     samples.push({
       original: p.clone(),
       first: transform(skinIndex.getX(i)),
@@ -135,13 +138,20 @@ class Lift {
   readonly end: Vector3;
   readonly axis: Vector3;
   readonly facing: Vector3[] = [];
+  readonly opening: Vector3[] = [];
   constructor(
     readonly arm: Arm,
     skin?: SkinnedMesh,
     blouse = false,
     shirt = false
   ) {
-    if (skin) this.measure = wristContact(skin, arm, blouse || shirt ? this.facing : undefined, shirt);
+    if (skin)
+      this.measure = wristContact(
+        skin,
+        arm,
+        blouse || shirt ? this.facing : undefined,
+        shirt ? this.opening : undefined
+      );
     this.end = arm.start.clone().add(arm.hinge.position).add(arm.tip.position);
     this.axis = arm.tip.position.clone().normalize();
   }
@@ -1428,6 +1438,15 @@ export class SleeveFit {
           if (fitted) {
             const flare = 0.0035 * smoothstep(-depth, 0.007, 0.052);
             radius = lift.cuffRadius(radial) + (inner ? -0.0006 : 0.0037 + flare);
+            // 折り返しとジャケットの下まで広げると、白布が紺の袖を突き抜ける。
+            const atOpening = !inner && depth > -0.001;
+            if (atOpening) {
+              const back = 0.017 * lift.slide - depth;
+              for (const p of lift.opening) {
+                const reach = Math.max(0, p.dot(lift.axis) + back);
+                radius = Math.max(radius, p.dot(radial) + 0.0012 - 0.28 * reach);
+              }
+            }
           }
           point
             .copy(lift.end)

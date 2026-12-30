@@ -1047,6 +1047,19 @@ it("藤沢が左手を肩まで上げても掌の付け根が袖山に潜らな�
   }
 });
 
+it("杉浦が手首を返しても掌の付け根は白いカフスの表地に突き出ない", () => {
+  for (const frame of [0, 5, 187, 212, 518]) {
+    const mesh = danceAt(0, frame);
+    const hands = mesh("Skin");
+    const shirt = mesh("Shirt");
+    const { _cloth: cut } = shirt.geometry.attributes;
+    // 袖の内側へ戻る縫い代は手首に触れる。表に出る綿布だけを調べる。
+    const outer = (i: number) => cut.getZ(i) === 4 && cut.getW(i) >= 0;
+    const hand = (i: number) => hands.geometry.attributes.uv1.getX(i) !== 0;
+    expect(piercesCloth(hands, clothSurface(shirt, outer), hand), String(frame)).toBe(false);
+  }
+});
+
 it("踊りで小指がズボンやブラウスを突き抜けない", () => {
   for (const [index, frame] of [
     [0, 187],
