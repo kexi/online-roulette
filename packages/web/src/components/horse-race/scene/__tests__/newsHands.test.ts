@@ -734,6 +734,38 @@ it.each([
   }
 });
 
+it("ADが左肘を引いたとき、袖と背中の実際の面が縫い目で鋭角に折れない", () => {
+  const actor = cast.actors[2];
+  const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
+  const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;
+  const { columns } = pattern(shirt, sleeve, 1)!;
+  // 縫い目の頂点法線は共有されるため、面の折れは三角形そのものから測る。
+  function faceAt(mesh: SkinnedMesh, a: number, b: number) {
+    const index = mesh.geometry.index!.array;
+    for (let i = 0; i < index.length; i += 3) {
+      const ids = [index[i], index[i + 1], index[i + 2]];
+      const shared = ids.includes(a) && ids.includes(b);
+      if (!shared) continue;
+      const [p, q, r] = ids;
+      const point = (id: number) => mesh.getVertexPosition(id, new Vector3()).applyMatrix4(mesh.matrixWorld);
+      return () => Triangle.getNormal(point(p), point(q), point(r), new Vector3());
+    }
+    throw new Error(mesh.name + " に袖ぐりの辺がない");
+  }
+  const seam = columns.flatMap(({ front, rise, root, ids }, i) => {
+    const rear = front < -0.08 && rise > 0.04;
+    if (!rear) return [];
+    const next = columns[i + 1];
+    return [{ body: faceAt(shirt, root, next.root), cap: faceAt(sleeve, ids[0], next.ids[0]) }];
+  });
+  expect(seam.length).toBeGreaterThan(6);
+  for (const frame of [597, 598, 599]) {
+    skinAt(actor, sampleFrame(dance, frame).actors[2]);
+    const angles = seam.map(({ body, cap }) => body().angleTo(cap()));
+    expect((Math.max(...angles) * 180) / Math.PI, String(frame)).toBeLessThan(10);
+  }
+});
+
 it("ADが腕を胸へ寄せると、鎖骨から斜め上に張り出す袖山が18mm以内に収まる", () => {
   const actor = cast.actors[2];
   const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;

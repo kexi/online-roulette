@@ -284,13 +284,20 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     pullUnderarm(down, flex, inward);
     if (brace) envelope.measure(local, shoulder.quaternion);
     const relaxedCap = down * (1 - flex);
+    // 後ろに引いた側も背中と袖を一緒にならす。縮む分のゆとりを
+    // 先に確保しないと、三角筋の上で袖の内側に肌が出る。
+    const rearward = smoothstep(-axis.z, 0.01, 0.36) * relaxedCap;
     const clearance =
-      0.006 + 0.003 * smoothstep(axis.z, 0.1, 0.47) + 0.0015 * flex + 0.0045 * inward + 0.004 * relaxedCap;
+      0.006 +
+      0.003 * smoothstep(axis.z, 0.1, 0.47) +
+      0.0015 * flex +
+      0.0045 * inward +
+      0.004 * relaxedCap +
+      0.0034 * rearward;
 
     // 袖全体を細くすると三角筋の下にくびれが残る。
     // 腕を内側に寄せたときは袖山の高さと幅を一緒に抑える。
     const taper = (0.002 + 0.004 * flex) * down;
-    const rearward = smoothstep(-axis.z, 0.01, 0.36) * relaxedCap;
     const capWidth = (0.024 - 0.015 * flex - 0.0045 * smoothstep(axis.z, 0.14, 0.46)) * down;
     const capHeight = (0.0215 - 0.013 * flex) * down + 0.004 * spread + 0.0035 * horizontal - 0.005 * rearward;
     const drawBack = 0.014 * flex - 0.003 * inward;
@@ -357,7 +364,7 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
       }
     }
     for (let i = 1; i < join; i++) smooth(i, i < 10 ? 3 : 2);
-    fair(local, flex);
+    fair(local, Math.max(flex, 0.72 * rearward));
     // 縫い線をならす前に折ると脇のしわまで消える。端点の距離が
     // 型紙より縮んだ分だけ面外へ曲げ、縫い線と袖口は動かさない。
     const relaxed = flex < 0.001;
