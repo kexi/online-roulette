@@ -1364,7 +1364,9 @@ it("ダンスで握った四指の腹が掌に沿い、親指が他の指を貫�
     [1, 401, -1],
     [1, 538, 1],
     [2, 475, 1],
+    [2, 513, -1],
     [2, 515, -1],
+    [2, 585, 1],
   ] as const) {
     const mesh = danceAt(actor, frame)("Skin");
     const { uv, uv1, palmMap } = mesh.geometry.attributes;
