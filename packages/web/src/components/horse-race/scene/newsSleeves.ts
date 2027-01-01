@@ -133,6 +133,7 @@ class Lift {
   tension = 0;
   release = 0;
   seamEase = 0.86;
+  waistPull = 0;
   gust = 0;
   underarm = 0;
   acrossChest = 0;
@@ -180,6 +181,8 @@ class Lift {
       Math.max(this.arm.deskRest, this.tucked * (1 - smoothstep(outward, 0.44, 0.68))) * (1 - this.extended);
     this.acrossChest = this.underarm * smoothstep(-outward, -0.2, 0.3) * smoothstep(direction.z, -0.04, 0.4);
     this.forward = this.acrossChest * smoothstep(direction.z, 0.61, 0.76);
+    // 腕を前に出すと後ろ脇の布が引かれる。肘が机に乗っている間は袖で支える。
+    this.waistPull = this.underarm * (1 - this.arm.deskRest) * smoothstep(direction.z, 0.2, 0.56);
     this.abduction = (1 - this.extended) * smoothstep(outward, 0.35, 0.72);
     this.tension =
       smoothstep(outward, -0.28, 0.15) * smoothstep(direction.z, 0.06, 0.45) * smoothstep(this.release, 0.002, 0.015);
@@ -1357,6 +1360,7 @@ export class SleeveFit {
       };
       const vertices: { i: number; lift: Lift; dx: number; dy: number; dz: number; pad?: Pad }[] = [];
       const cuffs: { i: number; lift: Lift; radial: Vector3; depth: number; fitted: boolean; inner: boolean }[] = [];
+      const tucks: { i: number; lift: Lift; x: number; z: number; weight: number; side: number }[] = [];
       const stops: { i: number; lift: Lift; side: number; front: number }[] = [];
       const gussets: {
         i: number;
@@ -1397,6 +1401,15 @@ export class SleeveFit {
           continue;
         }
         if (torso) {
+          const rearWaist = joined && y > 0.756 && y < 0.84 && z < 0.05;
+          if (rearWaist) {
+            const taper = smoothstep(y, 0.756, 0.763) * (1 - smoothstep(y, 0.773, 0.84));
+            const side = smoothstep(Math.abs(x), 0, 0.086);
+            const back = 1 - smoothstep(z, -0.02, 0.05);
+            // presenter.py の帯上端の断面。帯の中まで引き込むと裾からスカートがのぞく。
+            const ratio = 1 / Math.max(1, Math.hypot(x / 0.116, (z + 0.018) / 0.091));
+            tucks.push({ i, lift, x: x * ratio, z: (z + 0.018) * ratio - 0.018, side, weight: 0.46 * back * taper });
+          }
           const nearArm = joined && dy > -0.23 && dy < 0.005 && Math.abs(x) > 0.014;
           if (nearArm) {
             const weight = smoothstep(dy, -0.23, -0.17) * (1 - smoothstep(dy, -0.046, 0.005));
@@ -1681,6 +1694,16 @@ export class SleeveFit {
         if (joined) {
           for (const arm of this.arms) arm.followClavicle();
           braceUnderarms();
+          // 背中心の左右で別々に引くと前後の振りで布が割れるので、中央は張力を共有する。
+          const center = 0.5 * (this.arms[0].waistPull + this.arms[1].waistPull);
+          if (center) {
+            for (const { i, lift, x, z, weight, side } of tucks) {
+              const strain = weight * MathUtils.lerp(center, lift.waistPull, side);
+              if (!strain) continue;
+              position.setX(i, MathUtils.lerp(position.getX(i), x, strain));
+              position.setZ(i, MathUtils.lerp(position.getZ(i), z, strain));
+            }
+          }
         }
         for (const {
           i,

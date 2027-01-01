@@ -1479,7 +1479,7 @@ it("藤沢が着席しても踊っても、袖ぐりの下で上腕の布が身�
   }
 });
 
-it("横風でブラウスが膨らんでも、藤沢の袖が胸の生地を横切らない", async ({ onTestFinished }) => {
+it("横風でも藤沢の袖が胸を横切らず、腕を前に出すと後ろ脇の布が腰に沿う", async ({ onTestFinished }) => {
   const local = await sampleActors();
   onTestFinished(() => local.dispose());
   const actor = local.actors[1];
@@ -1495,6 +1495,14 @@ it("横風でブラウスが膨らんでも、藤沢の袖が胸の生地を横�
     actor.group.updateMatrixWorld(true);
     expect(piercesCloth(blouse, clothSurface(blouse, panel), sleeve), String(frame)).toBe(false);
   }
+  // 最後は右腕を胸の前へ伸ばす姿勢。正面から見た後ろ脇の余りを帯の端から測る。
+  const skirt = actor.group.getObjectByName("Skirt") as SkinnedMesh;
+  const band = deformed(skirt).filter((_, i) => skirt.geometry.attributes.uv.getY(i) === 0);
+  const rest = blouse.geometry.attributes.restPosition;
+  const back = deformed(blouse).filter((_, i) => panel(i) && rest.getY(i) < 0.84 && rest.getZ(i) < -0.02);
+  const ease = Math.min(...band.map(p => p.x)) - Math.min(...back.map(p => p.x));
+  expect(ease).toBeGreaterThan(0);
+  expect(ease).toBeLessThan(0.023);
 });
 
 it("藤沢が両手を入れ替える瞬間も左の指先が右袖を貫かない", () => {
