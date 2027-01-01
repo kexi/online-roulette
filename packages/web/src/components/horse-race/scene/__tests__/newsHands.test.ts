@@ -1434,6 +1434,16 @@ function danceAt(index: 0 | 1 | 2, frame: number) {
   return (name: string) => actor.group.getObjectByName(name) as SkinnedMesh;
 }
 
+it("ADが入場して右腕を振るとき、肘と前腕がポロシャツの脇に入らない", () => {
+  for (const frame of [305, 306, 307, 356, 357, 358, 360, 362]) {
+    const mesh = danceAt(2, frame);
+    const skin = mesh("Skin");
+    const shirt = clothSurface(mesh("StaffShirt"));
+    const forearm = (i: number) => skin.geometry.attributes.uv1.getX(i) === 0;
+    expect(piercesCloth(skin, shirt, forearm), String(frame)).toBe(false);
+  }
+});
+
 it("藤沢が両手を入れ替える瞬間も左の指先が右袖を貫かない", () => {
   for (const frame of [375.625, 375.75, 375.875, 376, 542.75, 543, 543.125, 543.375, 543.75]) {
     const mesh = danceAt(1, frame);

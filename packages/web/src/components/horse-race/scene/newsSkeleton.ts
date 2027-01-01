@@ -486,18 +486,19 @@ class Side {
         arm.pole.x -= side * pull * Math.min(0.016, 0.004 + 0.72 * excess);
       }
     }
+    // 胴と骨盤が逆に傾くと、半袖でも肘の内側がシャツに入る。
+    // 画面上の手首は動かさず、体側に近いときだけ肘を外へ逃がす。
+    const flank = this.humerus.copy(lateral).applyQuaternion(rotation);
+    const elbow = arm.goal.dot(flank) - toHand.dot(flank) - chest.dot(flank);
+    const elbowDepth = arm.goal.z - toHand.z - chest.z;
+    const transverse = this.humerus.copy(lateral).applyQuaternion(pelvis.quaternion);
+    const hipLine = arm.goal.dot(transverse) - toHand.dot(transverse) - pelvis.position.dot(transverse);
+    const width = 0.235;
+    const gap = width - side * (0.55 * hipLine + 0.45 * elbow);
+    const tight = smoothstep(gap, 0, 0.013) * (1 - smoothstep(Math.abs(elbowDepth), 0.068, 0.145));
+    arm.pole.addScaledVector(transverse, side * tight * Math.min(0.063, 1.21 * gap));
     const presenter = this.desk !== undefined;
     if (presenter) {
-      // 画面上の手首の位置を保ち、袖を押し潰す時だけ肘の向きを外へ振る。
-      const flank = this.humerus.copy(lateral).applyQuaternion(rotation);
-      const elbow = arm.goal.dot(flank) - toHand.dot(flank) - chest.dot(flank);
-      const elbowDepth = arm.goal.z - toHand.z - chest.z;
-      const transverse = this.humerus.copy(lateral).applyQuaternion(pelvis.quaternion);
-      const hipLine = arm.goal.dot(transverse) - toHand.dot(transverse) - pelvis.position.dot(transverse);
-      const width = 0.235;
-      const gap = width - side * (0.55 * hipLine + 0.45 * elbow);
-      const tight = smoothstep(gap, 0, 0.013) * (1 - smoothstep(Math.abs(elbowDepth), 0.068, 0.145));
-      arm.pole.addScaledVector(transverse, side * tight * Math.min(0.063, 1.21 * gap));
       // 元映像に奥行きの観測値はない。手が当たる肩口と腿の外側でのみ、
       // 目標を手前へ逃がし、手首の XY と指ごとの回転を残す。
       const high = arm.goal.y - pelvis.position.y;
