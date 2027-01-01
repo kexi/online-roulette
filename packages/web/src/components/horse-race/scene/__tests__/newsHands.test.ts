@@ -1474,6 +1474,24 @@ it("藤沢が着席しても踊っても、袖ぐりの下で上腕の布が身�
   }
 });
 
+it("横風でブラウスが膨らんでも、藤沢の袖が胸の生地を横切らない", async ({ onTestFinished }) => {
+  const local = await sampleActors();
+  onTestFinished(() => local.dispose());
+  const actor = local.actors[1];
+  const blouse = actor.group.getObjectByName("StudioBlouse") as SkinnedMesh;
+  const { _cloth, uv } = blouse.geometry.attributes;
+  const panel = (i: number) => _cloth.getY(i) === 0;
+  const sleeve = (i: number) => !panel(i) && uv.getY(i) > 1 / 56 && uv.getY(i) < 21 / 56;
+  const air = { speed: 12, direction: 225, gusts: true };
+  for (const frame of [116, 486, 569]) {
+    for (let i = frame - 5; i <= frame; i++) {
+      actor.update(1 / dance.fps, sampleFrame(dance, i).actors[1], air);
+    }
+    actor.group.updateMatrixWorld(true);
+    expect(piercesCloth(blouse, clothSurface(blouse, panel), sleeve), String(frame)).toBe(false);
+  }
+});
+
 it("藤沢が両手を入れ替える瞬間も左の指先が右袖を貫かない", () => {
   for (const frame of [375.625, 375.75, 375.875, 376, 542.75, 543, 543.125, 543.375, 543.75]) {
     const mesh = danceAt(1, frame);

@@ -133,6 +133,7 @@ class Lift {
   tension = 0;
   release = 0;
   seamEase = 0.86;
+  gust = 0;
   underarm = 0;
   acrossChest = 0;
   forward = 0;
@@ -287,6 +288,7 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
       across.lerp(delta, tuckedEdge * 0.68 + lift.reach * under * 0.41);
       // 袖ぐりと上腕の両側で接線を変える。片方だけを押すと、挙手で肩先が
       // くびれ、腕を胸に寄せたときは脇の縫い目が裏返る。
+      across.x += side * 0.006 * lift.gust * lift.abduction * under;
       across.y += lift.abduction * 0.012 * high;
       slope.y += lift.abduction * 0.011 * under;
       const wrap = lift.acrossChest * smoothstep(-top, -0.25, 0.65);
@@ -805,6 +807,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       // 腕を曲げるたびに前腕のギャザーが動いてしまう。
       const shrink = draped ? draped * smoothstep(i, 6, 14) * (1 - smoothstep(i, 20, 32)) : 0;
       const inner = lift.underarm * shrink;
+      const brace = lift.gust * (1 - smoothstep(i, 20, 29));
       const upperGap = inner && i < 24 ? 0.035 * smoothstep(lift.acrossChest, 0, 0.7) : 0;
       const fullness =
         0.036 -
@@ -1101,6 +1104,13 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
         }
         if (gathered) {
           const reserve = Math.max(0, size + lift.gravity.dot(radial) * fall - liningRadius);
+          if (brace) {
+            // 脇の内側へ入る風圧だけを逃がし、外袖・肘・カフスは自由に揺らす。
+            const toward = radial.dot(shoulderOut) + 1.45 * lift.acrossChest * radial.dot(shoulderFront);
+            const load = brace * smoothstep(-toward, -0.2, 0.5);
+            wind.addScaledVector(shoulderOut, 0.9 * load * Math.max(0, -wind.dot(shoulderOut)));
+            wind.addScaledVector(shoulderFront, 0.9 * lift.acrossChest * load * Math.max(0, -wind.dot(shoulderFront)));
+          }
           wind.addScaledVector(radial, Math.max(0, -reserve - wind.dot(radial)));
           p.add(wind);
           // 曲げた肘を上げると肩の下で布が余る。袖山を骨に固定したままに
@@ -1347,6 +1357,7 @@ export class SleeveFit {
       };
       const vertices: { i: number; lift: Lift; dx: number; dy: number; dz: number; pad?: Pad }[] = [];
       const cuffs: { i: number; lift: Lift; radial: Vector3; depth: number; fitted: boolean; inner: boolean }[] = [];
+      const stops: { i: number; lift: Lift; side: number; front: number }[] = [];
       const gussets: {
         i: number;
         lift: Lift;
@@ -1386,6 +1397,13 @@ export class SleeveFit {
           continue;
         }
         if (torso) {
+          const nearArm = joined && dy > -0.23 && dy < 0.005 && Math.abs(x) > 0.014;
+          if (nearArm) {
+            const weight = smoothstep(dy, -0.23, -0.17) * (1 - smoothstep(dy, -0.046, 0.005));
+            const side = weight * smoothstep(Math.abs(x), 0.072, 0.136);
+            const front = weight * smoothstep(Math.abs(x), 0.014, 0.058) * smoothstep(dz, -0.022, 0.037);
+            stops.push({ i, lift, side, front });
+          }
           const sidePanel = joined && Math.abs(x) > 0.06 && dy > -0.225;
           if (sidePanel) {
             const strain = smoothstep(Math.abs(x), 0.06, 0.16) * smoothstep(dy, -0.225, -0.115);
@@ -1571,6 +1589,32 @@ export class SleeveFit {
       if (occlusion) mesh.geometry.setAttribute("sleeveFold", occlusion);
       const heads = sleeve || joined ? this.arms.map(lift => drapeSleeve(mesh, lift, crew, occlusion)) : [];
       const settle = joined ? relaxArmholes(mesh, this.arms) : undefined;
+      const braceUnderarms = () => {
+        // 袖と身頃は別の格子で揺れる。呼吸と着席の範囲なら縫い目だけで
+        // 追従できるので、風で脇のゆとりを超えた場合だけ内側を支える。
+        let peak = 0;
+        // 物理格子は型紙より粗い。風の強さは疎に拾い、接触する位置は頂点ごとに解く。
+        for (let j = 0; j < stops.length; j += 32) {
+          const { i } = stops[j];
+          const x = position.getX(i) - rest.getX(i),
+            z = position.getZ(i) - rest.getZ(i);
+          peak = Math.max(peak, x * x + z * z);
+        }
+        const load = smoothstep(peak, 0.012 ** 2, 0.017 ** 2);
+        for (const lift of this.arms) lift.gust = load * (1 - lift.extended) * smoothstep(-lift.pull.y, 0.12, 0.65);
+        if (!load) return;
+        for (const { i, lift, side, front } of stops) {
+          const weight = lift.gust * Math.max(side, lift.acrossChest * front);
+          if (!weight) continue;
+          const sign = Math.sign(lift.arm.start.x);
+          const x = position.getX(i),
+            z = position.getZ(i);
+          const lateral = Math.max(0, sign * (x - rest.getX(i)) - 0.0015);
+          const ahead = Math.max(0, z - rest.getZ(i) - 0.0026);
+          position.setX(i, x - sign * weight * lateral);
+          position.setZ(i, z - weight * ahead * MathUtils.lerp(0.6, 1, lift.acrossChest));
+        }
+      };
       let wasPulled = false;
       this.fit.push(() => {
         if (fromSimulation) position.copyArray(mesh.geometry.attributes.simulatedPosition.array);
@@ -1634,7 +1678,10 @@ export class SleeveFit {
         position.needsUpdate = true;
         if (redraw) redraw.needsUpdate = true;
         wasPulled = pulled;
-        if (joined) for (const arm of this.arms) arm.followClavicle();
+        if (joined) {
+          for (const arm of this.arms) arm.followClavicle();
+          braceUnderarms();
+        }
         for (const {
           i,
           lift,
