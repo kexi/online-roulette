@@ -49,6 +49,45 @@ function pressFold(
   return touch + (0.00049 * side - touch) * sealing;
 }
 
+// 補正が遠くまで残ると肘をたたんだときに前腕と干渉する。範囲の端で傾きもゼロにする。
+function cushion(x: number, y: number) {
+  const f = Math.max(0, 1 - (x * x + y * y) / 8);
+  const square = f * f;
+  const fourth = square * square;
+  return fourth * fourth;
+}
+
+// 角度が深くなるほど、肘頭の尖りは抑えて上顆を覆う皮膚を両側へ広げる。
+function shapeElbow(
+  point: Vector3,
+  along: Vector3,
+  inward: Vector3,
+  axis: Vector3,
+  load: number,
+  foldedBack: number,
+  slack: number
+) {
+  const x = point.dot(along),
+    y = point.dot(inward),
+    z = point.dot(axis);
+  const ridge = cushion((x + 0.007) / 0.023, (y + 0.002) / 0.024);
+  point.addScaledVector(axis, 0.0042 * load * ridge * (z / Math.sqrt(z * z + 0.013 ** 2)));
+  const back = load * (1 - smoothstep(y, -0.021, 0));
+  if (back) {
+    const head = 0.00185 * (1 - 0.96 * foldedBack) * cushion((x - 0.002) / 0.017, z / 0.018);
+    const bridge = (0.22 + 0.78 * foldedBack) * cushion(x / 0.027, z / 0.025);
+    point.addScaledVector(inward, -back * (head + 0.0015 * bridge));
+    point.addScaledVector(along, 0.007 * back * bridge * (x / Math.sqrt(x * x + 0.011 ** 2)));
+  }
+  // 接触前の肘窩では折り目の両側を丸く保つ。
+  const crook = slack * load * smoothstep(y, 0.011, 0.036) * (1 - smoothstep(y, 0.052, 0.066));
+  if (crook) {
+    const fold = cushion((x + 0.002) / 0.011, z / 0.031);
+    const mound = cushion((Math.abs(x) - 0.025) / 0.015, z / 0.033);
+    point.addScaledVector(inward, crook * (0.0035 * mound - 0.00255 * fold));
+  }
+}
+
 export function crewArm(mesh: SkinnedMesh, arm: Arm) {
   const { geometry, skeleton } = mesh;
   const { position, normal, uv1, _straight, armMap, skinIndex, skinWeight } = geometry.attributes;
@@ -204,6 +243,9 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     // 原型はカンペを持った肘。そこに屈筋を重ねると紙を支える度に深い溝ができる。
     const moved = 1 - smoothstep(lower.dot(forearm), 0.93, 0.998);
     const flex = smoothstep(angle, 1.05, 2.25) * Math.max(moved, closed);
+    const bent = smoothstep(angle, 0.29, 1.28);
+    const foldedBack = smoothstep(angle, 1.41, 2.26);
+    const slack = 1 - smoothstep(angle, 1.64, 2.14);
     const triceps = 0.0065 * flex * smoothstep(angle, 1.98, 2.5);
     // 腕ごとに回転軸を共有し、各頂点で同じ球面補間の角度を求め直さない。
     for (let k = 0; k < samples.length; ++k) {
@@ -291,6 +333,8 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
         }
         p.addScaledVector(along, (relief - ulna) * half + separation - x);
       }
+      const aroundElbow = bent * (1 - smoothstep(p.lengthSq(), 0.052 ** 2, 0.081 ** 2));
+      if (aroundElbow) shapeElbow(p, along, inward, bendAxis, aroundElbow, foldedBack, slack);
       p.toArray(points, 3 * k);
     }
     const outward = normals(points);

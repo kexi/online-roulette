@@ -498,6 +498,32 @@ it("ADが拳を胸へ返しても尺骨の手前がこぶ状に膨らまない",
   }
 });
 
+it("ADの肘を深く曲げても先端が一点に尖らず、左右に骨の幅を保つ", async ({ onTestFinished }) => {
+  const dancers = await sampleActors();
+  onTestFinished(() => dancers.dispose());
+  for (const [frame, side] of [
+    [26, "R"],
+    [475, "L"],
+    [499, "L"],
+    [585, "L"],
+    [598, "L"],
+  ] as const) {
+    const skin = skinAt(dancers.actors[2], sampleFrame(dance, frame).actors[2]);
+    const { elbow, lower, upper } = armPose(skin, side);
+    const section = armSection(skin);
+    const axis = upper.clone().add(lower).normalize();
+    const sideway = upper.clone().cross(lower).normalize();
+    const width = section(elbow, axis, sideway)(0) + section(elbow, axis, sideway.negate())(0);
+    const outside = section(elbow, axis, upper.sub(lower).normalize());
+    const prominence = outside(0) - (outside(-12) + outside(12)) / 2;
+    const label = frame + side;
+    expect(width, label).toBeGreaterThan(0.054);
+    expect(width, label).toBeLessThan(0.07);
+    expect(prominence, label).toBeGreaterThan(0.0005);
+    expect(prominence, label).toBeLessThan(0.0034);
+  }
+});
+
 it("ADが深く肘を曲げる途中で、折り目の奥に丸い隙間が残らない", async () => {
   // 共用の役者を進めると、後続の袖と呼吸の位相まで変わる。
   const dancers = await sampleActors();
