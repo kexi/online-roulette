@@ -179,7 +179,7 @@ uv run packages/web/tools/news/compare_figure.py announcer-tpose-360-ref-outfit-
 
 `/news-dance.html?ending` で抽選を待たずに締めから確認できます。`?ending&frame=150&pause` が立ち上がる直前、`?ending&frame=372&pause` がダンスの先頭です。
 
-`/news-dance.html` はスタジオで3人の動きを再生するページです。`?frame=426&pause=1` で3人が映った状態から開始し、左右キーでコマ送り、スペースで再生・停止ができます。`?wide&bones` でカメラを固定し、骨格を重ねて確認できます。音声と参照映像はサイトに含めていません。
+`/news-dance.html?wide&trio` で3人がそろう410コマ目から全景をループ再生します。`/news-dance.html` では最初からカメラの寄り引きも含めて再生します。`?frame=426&pause=1` で3人が映った状態から開始し、左右キーでコマ送り、スペースで再生・停止ができます。`?wide&bones` でカメラを固定し、骨格を重ねて確認できます。音声と参照映像はサイトに含めていません。
 
 全周プレビューの `/tools/news-review.html?subject=AD&action=dance&crop=handsBoth&frame=515.25&paused=1` は、森下の両手がすれ違うところで止まります。ドラッグで回り込み、コマのスライダーを選んで左右キーで1/8コマずつ、画面の「−1」「+1」で1コマずつ動かせます。「左手・指」「右手・指」に切り替えると片手を追えます。
 
@@ -187,6 +187,7 @@ uv run packages/web/tools/news/compare_figure.py announcer-tpose-360-ref-outfit-
 
 - [dance.json](packages/web/public/models/news/dance.json) の `tracks` は各コマのカメラと3人分の14関節の平面座標です。`markerBits` と `poseModelBits` は `joints` の先頭を最下位ビットとし、マーカーと姿勢推定の採用を区別します。`details` は顔の向き、首の傾き、左右の手首と5指、口とまぶたの開閉量、口角の上がり具合を持ちます。`validBits` の 1、2、4 は頭、右手、左手の推定を採用したコマを示します。
 - 3Dの動作は `pnpm --filter @tainakanchu/roulette-web exec tsx tools/exportDance.ts /tmp/dance-3d.json` で書き出せます。各コマに表示状態、全ボーンとカメラのワールド座標（メートル、Y軸が上）、回転（クォータニオン x, y, z, w）、カメラの垂直画角を保存します。
+- 出力先の後に `--studio` を付けると、横長の放送（1920 × 1080）に合わせて藤沢の待機位置と森下の入場も含めます。各コマの `camera` で寄り引きを再現し、全景固定ならファイル先頭の `wideCamera` を全コマで使います。`visible` はモデルを表示する設定で、画面の外で待機中も真になります。どちらの形式も0コマ目はダンスの先頭です。
 - 再抽出には元映像と、OpenMMLabの [RTMPose-m body7](https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504.zip) と [RTMW-l](https://download.openmmlab.com/mmpose/v1/projects/rtmw/onnx_sdk/rtmw-dw-x-l_simcc-cocktail14_270e-384x288_20231122.zip) を展開した各 `end2end.onnx` を使います。リポジトリ直下で `uv run packages/web/tools/news/track_dance.py <元映像.mp4> packages/web/public/models/news/dance.json <body7/end2end.onnx> <rtmw/end2end.onnx>` を実行します。スクリプトはこの映像の画面配置に合わせており、推定モデルの SHA-256 を検証します。
 
 ### 競走馬モデルの WebGL / WebGPU 比較

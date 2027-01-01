@@ -10,8 +10,10 @@ import {
   type Choreography,
 } from "../src/components/horse-race/scene/newsDance";
 
-const target = process.argv[2];
-if (!target) throw new Error("出力先の JSON ファイルを指定してください");
+const [target, mode, ...extra] = process.argv.slice(2);
+const studio = mode === "--studio";
+const invalid = !target || target.startsWith("-") || (mode !== undefined && !studio) || extra.length > 0;
+if (invalid) throw new Error("使い方　exportDance.ts 出力先.json [--studio]");
 const data: Choreography = JSON.parse(
   readFileSync(new URL("../public/models/news/dance.json", import.meta.url), "utf8")
 );
@@ -23,7 +25,8 @@ const cast = skeletons.map((bones, i) => ({
   bones: bones.map(b => b.name),
   parents: bones.map(b => bones.indexOf(b.parent as THREE.Bone)),
 }));
-const camera = new THREE.PerspectiveCamera(30, data.imageSize[0] / data.imageSize[1], 0.05, 60);
+const dimensions = studio ? [1920, 1080] : data.imageSize;
+const camera = new THREE.PerspectiveCamera(30, dimensions[0] / dimensions[1], 0.05, 60);
 const p = new THREE.Vector3(),
   q = new THREE.Quaternion(),
   s = new THREE.Vector3();
@@ -33,20 +36,25 @@ function transform(node: THREE.Object3D) {
   if (!values.every(Number.isFinite)) throw new Error("Invalid transform " + node.name);
   return values.map(n => Math.round(n * 1e6) / 1e6);
 }
+function cameraState(optical: number[], wide: boolean) {
+  const focus = frameCamera(camera, optical, wide);
+  camera.updateMatrixWorld();
+  return { transform: transform(camera), verticalFov: camera.fov, focus };
+}
 const frames = data.tracks.map((_, frame) => {
   const sample = sampleFrame(data, frame);
-  placeDancers(actors, sample.actors, 1 / data.fps);
-  const distance = frameCamera(camera, sample.camera, false);
-  camera.updateMatrixWorld();
+  // 横長の放送では元映像の外にいる間も入場の動きが見える。
+  placeDancers(actors, sample.actors, 1 / data.fps, studio ? frame : undefined);
   const people = actors.map((actor, i) => {
     actor.group.updateMatrixWorld(true);
     return { visible: actor.group.visible, pose: skeletons[i].map(transform) };
   });
-  return { frame, camera: { transform: transform(camera), verticalFov: camera.fov, focus: distance }, people };
+  return { frame, camera: cameraState(sample.camera, false), people };
 });
 const doc = {
   fps: data.fps,
-  dimensions: data.imageSize,
+  dimensions,
+  ...(studio ? { wideCamera: cameraState(sampleFrame(data, 0).camera, true) } : {}),
   space: "world, metres, right-handed, Y up, camera looks along local -Z",
   transform: ["x", "y", "z", "qx", "qy", "qz", "qw"],
   cast,
