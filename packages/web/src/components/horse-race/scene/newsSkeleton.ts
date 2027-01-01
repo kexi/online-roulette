@@ -513,8 +513,18 @@ class Side {
     this.turn.slerp(this.rest.setFromUnitVectors(forward, toHand).multiply(liftPalm), highHand);
     this.grip.premultiply(this.turn);
     this.grip.premultiply(this.turn.setFromAxisAngle(forward, 0.78 * wrist));
-    this.rollThumb(this.fingerPose(this.fingers, hand));
-    return this.target.copy(this.palmCenter).applyQuaternion(this.grip).add(this.arm.goal);
+    // 杉浦の左手は、指を揃えて下ろすと屈曲の検出値が下限に張り付く。
+    // 指の開きと親指が動くほど補正を解き、拳は収録した曲げを優先する。
+    const support = presenter && !this.skirted && side > 0;
+    const relaxed = support ? (1 - 0.45 * cross) * (1 - smoothstep(hand[2], 0, 0.42)) * (1 - hand[3]) : 0;
+    this.rollThumb(this.fingerPose(this.fingers, hand, relaxed));
+    this.target.copy(this.palmCenter).applyQuaternion(this.grip).add(this.arm.goal);
+    if (support) {
+      // 手の甲を返す軸を掌の中心に通し、両手のすれ違い判定に使う代表点を動かさない。
+      const roll = (1 - cross) * (1 - hand[2]) * clamp(pronation + 0.4, 0, 1);
+      this.grip.multiply(this.turn.setFromAxisAngle(this.palmAxis, roll));
+    }
+    return this.target;
   }
 
   solveDanceArm(depth: number) {

@@ -1424,6 +1424,20 @@ it("踊りで肘を腰に寄せるときも、袖口と前腕がスカートへ�
   }
 });
 
+it("杉浦が左手を下ろすと、親指の先の関節は人差し指の横に沿い、指先や爪が重ならない", () => {
+  for (const frame of [29, 375, 513, 534, 600]) {
+    const skin = danceAt(0, frame)("Skin");
+    const { joint } = armPose(skin, "L");
+    const gap = joint("Thumb3").distanceTo(joint("Index2"));
+    expect(gap, String(frame)).toBeLessThan(0.045);
+    const { uv1, palmMap } = skin.geometry.attributes;
+    const digit = (i: number) => Math.ceil(uv1.getX(i) / 3);
+    const index = clothSurface(skin, i => digit(i) === 2 && palmMap.getW(i) > 0.08);
+    const tip = (i: number) => digit(i) === 1 && palmMap.getW(i) > 1.45;
+    expect(piercesCloth(skin, index, tip), String(frame)).toBe(false);
+  }
+});
+
 it("ダンスで握った四指の腹が掌に沿い、親指が他の指を貫かず人差し指か中指に重なる", () => {
   for (const [actor, frame, side] of [
     [0, 125, -1],
@@ -1472,6 +1486,7 @@ it("ダンスで握った四指の腹が掌に沿い、親指が他の指を貫�
 
 it("3人が手を返すとき、正面から見た人差し指と小指の並びが収録値に従い前腕が逆にねじれない", () => {
   for (const [actor, frame, side] of [
+    [0, 375, "L"],
     [0, 570, "R"],
     [1, 545, "R"],
     [2, 472, "L"],

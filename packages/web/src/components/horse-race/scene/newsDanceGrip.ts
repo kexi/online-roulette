@@ -45,6 +45,10 @@ export function danceGrip({ sign: side, palm, open }: Hand, presenter: boolean) 
   const thumb = foldedThumb(palm, open, side, presenter);
   const toWrist = palm.clone().invert();
   const thumbAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(toWrist);
+  // 先端を人差し指へ直進させると輪を作るため、付け根から指の側面へ沿わせる。
+  const thumbRest = new THREE.Vector3(-0.43, 0, -side * 0.14).applyQuaternion(toWrist);
+  const restAngle = thumbRest.length();
+  thumbRest.normalize();
   const knuckleAxis = new THREE.Vector3(0, -side, 0).applyQuaternion(toWrist);
   const turn = new THREE.Quaternion();
   // 開いた手の第2関節は指の開きを含まず、長さが違う3節で屈曲軸を共有できる。
@@ -52,7 +56,7 @@ export function danceGrip({ sign: side, palm, open }: Hand, presenter: boolean) 
     const { x, y, z } = open[i];
     return new THREE.Vector3(x, y, z).normalize();
   });
-  return (fingers: THREE.Bone[], hand: number[]) => {
+  return (fingers: THREE.Bone[], hand: number[], relaxed = 0) => {
     const spread = hand[2];
     // 親指だけ伸びた検出値で拳を開かず、人差し指を立てた動きでは握り込まない。
     const average = (hand[4] + hand[5] + hand[6] + hand[7]) / 4;
@@ -62,7 +66,9 @@ export function danceGrip({ sign: side, palm, open }: Hand, presenter: boolean) 
     const gather = presenter ? 0 : smoothstep(Math.min(hand[5], hand[6], hand[7]), 0.76, 0.98);
     const fist = gather * smoothstep(hand[4], 0.302, 0.53);
     const grasp = lerp(limited, average, 0.9 * fist);
-    const close = maxFold * smoothstep(grasp, 0.4, 0.875);
+    const measured = maxFold * smoothstep(grasp, 0.4, 0.875);
+    const close = measured + relaxed * Math.max(0, 0.765 - measured);
+    const rest = relaxed * (1 - smoothstep(grasp, 0.45, 0.725));
     const oppose = maxFold * smoothstep(grasp, presenter ? 0.45 : 0.4, 0.915);
     // 示指と同時に曲げると母指の先端が反るため、末節から順に丸める。
     const tuck = gather * smoothstep(hand[4], 0.2, 0.36) * (1 - smoothstep(oppose, 0.36, 0.84));
@@ -82,6 +88,7 @@ export function danceGrip({ sign: side, palm, open }: Hand, presenter: boolean) 
           const clearance = presenter ? 0.43 : 0.25 + 0.05 * fist + 0.14 * tuck;
           const arc = clearance * smoothstep(grasp, 0.4, 0.675) * ((presenter ? 1 : maxFold) - oppose);
           joint.quaternion.premultiply(turn.setFromAxisAngle(thumbAxis, arc));
+          if (rest) joint.quaternion.premultiply(turn.setFromAxisAngle(thumbRest, restAngle * rest));
         }
         continue;
       }
@@ -92,7 +99,8 @@ export function danceGrip({ sign: side, palm, open }: Hand, presenter: boolean) 
       const bend = (i % 3 === 0 ? 1.03 + share : i % 3 === 1 ? 1.46 - share : 0.85) * curl;
       joint.quaternion.copy(open[i]);
       // 薬指と小指は握りかけで少し先行する。
-      const fold = close + 0.13 * (digit - 1) * close * (maxFold - close);
+      const baseFold = digit === 1 ? close * (1 - 0.16 * relaxed) : close;
+      const fold = baseFold + 0.13 * (digit - 1) * close * (maxFold - close);
       const angle = lerp(bend, fistBend[digit - 1][i % 3], fold);
       joint.quaternion.premultiply(turn.setFromAxisAngle(axis, -angle));
       const base = i % 3 === 0;
