@@ -1556,8 +1556,20 @@ it("杉浦が左手を下ろすと、親指の先の関節は人差し指の横�
   }
 });
 
+it("ADの指の観測値と手首の向きは、前後に見失ったコマがあっても変えない", () => {
+  for (const [frame, row] of dance.details.entries()) {
+    const { hands } = sampleFrame(dance, frame).actors[2].dance!;
+    for (const [side, hand] of hands.entries()) {
+      const tracked = (row[2][0] & (2 << side)) !== 0;
+      const length = tracked ? 8 : 3;
+      const start = 5 + 8 * side;
+      expect(hand.slice(0, length), `${frame} / ${side}`).toEqual(row[2].slice(start, start + length));
+    }
+  }
+});
+
 it("ダンスで握った四指の腹が掌に沿い、親指が他の指を貫かず人差し指か中指に重なる", () => {
-  for (const [actor, frame, side] of [
+  for (const [actor, frame, side, limit = 0.006] of [
     [0, 125, -1],
     [1, 295, 1],
     [1, 401, -1],
@@ -1566,6 +1578,11 @@ it("ダンスで握った四指の腹が掌に沿い、親指が他の指を貫�
     [2, 513, -1],
     [2, 515, -1],
     [2, 585, 1],
+    // 画面外で握りかけた右手は指腹をつけず、人差し指だけ鉤状に残さない。
+    [2, 538, -1, 0.012],
+    [2, 539, -1, 0.012],
+    [2, 540, -1, 0.012],
+    [2, 544.5, -1, 0.012],
   ] as const) {
     const mesh = danceAt(actor, frame)("Skin");
     const { uv, uv1, palmMap } = mesh.geometry.attributes;
@@ -1595,10 +1612,10 @@ it("ダンスで握った四指の腹が掌に沿い、親指が他の指を貫�
       mesh.getVertexPosition(i, p).applyMatrix4(mesh.matrixWorld);
       const target = d === 1 ? fingers : palm;
       nearby.length = 0;
-      target.getBoxTriangles(box.set(p, p).expandByScalar(0.006), nearby);
+      target.getBoxTriangles(box.set(p, p).expandByScalar(limit), nearby);
       for (const t of nearby) gap[d - 1] = Math.min(gap[d - 1], t.closestPointToPoint(p, closest).distanceTo(p));
     }
-    expect(Math.max(...gap), label).toBeLessThan(0.006);
+    expect(Math.max(...gap), label).toBeLessThan(limit);
   }
 });
 

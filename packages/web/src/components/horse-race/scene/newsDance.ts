@@ -39,6 +39,36 @@ function handPass(tracks: Frame[], column: number, frame: number) {
   return pass;
 }
 
+// ADの手が隠れると、先頭の踊り手を基にした補間値に切り替わる。
+// 握る途中で人差し指だけが鉤形に残らないよう、欠測した屈曲だけを
+// 前後のコマと他の三指から補う。過去の再生状態には依存させない。
+function fillHiddenGrip(rows: Choreography["details"], frame: number, side: number, hand: number[]) {
+  const flag = 2 << side;
+  const first = Math.floor(frame);
+  const last = Math.ceil(frame);
+  const tracked = (rows[first][2][0] & rows[last][2][0] & flag) !== 0;
+  if (tracked) return;
+
+  // 観測フラグ・顔4成分の後、左右各8成分のうち末尾5成分が指の曲げ。
+  const start = 5 + side * 8 + 3;
+  const curls = [0, 0, 0, 0, 0];
+  const span = 4;
+  let distance = span;
+  for (let i = first - span + 1; i <= first + span; i++) {
+    const sample = rows[clamp(i, 0, rows.length - 1)][2];
+    const dt = Math.abs(frame - i);
+    const observed = (sample[0] & flag) !== 0;
+    if (observed) distance = Math.min(distance, dt);
+    const weight = (span - dt) / (span * span);
+    for (let j = 0; j < curls.length; j++) curls[j] += weight * sample[start + j];
+  }
+  const others = (curls[2] + curls[3] + curls[4]) / 3;
+  const closing = smoothstep(curls[1], 0.19, 0.42) * smoothstep(others, 0.46, 0.74);
+  curls[1] += 0.85 * closing * Math.max(0, others - curls[1]);
+  const strength = smoothstep(distance, 0, span);
+  for (let j = 0; j < curls.length; j++) hand[3 + j] = lerp(hand[3 + j], curls[j], strength);
+}
+
 export function sampleFrame(data: Choreography, frame: number) {
   const f = clamp(frame, 0, data.tracks.length - 1);
   const i = Math.floor(f);
@@ -76,6 +106,8 @@ export function sampleFrame(data: Choreography, frame: number) {
       .map((value, j) => lerp(value, data.details[Math.min(i + 1, data.details.length - 1)][column - 1][j + 1], f - i));
     const face = detail.slice(0, 4);
     const hands: [number[], number[]] = [detail.slice(4, 12), detail.slice(12, 20)];
+    const crew = column === 3;
+    if (crew) hands.forEach((hand, side) => fillHiddenGrip(data.details, f, side, hand));
     const dance = {
       face,
       hands,
