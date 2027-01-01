@@ -155,16 +155,16 @@ it("3人の肌だけ光源側に影の標本を固定し、PCF以外では標準
   }
 });
 
-it("ADの襟足と顎下だけに専用の陰影補正を使い、キャスターや手・髪には適用しない", () => {
+it("ADの顔と首だけに専用の陰影補正を使い、キャスターや手・髪には適用しない", () => {
   const face = compile("AD", "Face");
-  expect(face.material).toHaveProperty("defines.NEWS_CREW_NAPE");
-  expect(face.fragmentShader).toContain("#ifdef NEWS_CREW_NAPE");
+  expect(face.material).toHaveProperty("defines.NEWS_CREW_FACE");
+  expect(face.fragmentShader).toContain("#ifdef NEWS_CREW_FACE");
   for (const [role, part] of [
     ["AnchorM", "Face"],
     ["AnchorF", "Face"],
     ["AD", "Skin"],
     ["AD", "HairM"],
   ] as const) {
-    expect(compile(role, part).material, role + part).not.toHaveProperty("defines.NEWS_CREW_NAPE");
+    expect(compile(role, part).material, role + part).not.toHaveProperty("defines.NEWS_CREW_FACE");
   }
 });

@@ -403,7 +403,7 @@ const faceColor = /* glsl */ `
   vec2 larynx = vec2(p.x+1.2,throatHeight-126.+3.*vJaw)/vec2(12.,8.5);
   float swallow = neck*smoothstep(11.,36.,p.z)*(1.-.77*sub);
   neckRelief += swallow*(.136*exp(-dot(larynx,larynx))-.214*exp(-pow(abs(larynx.y-1.17),2.)-.6*larynx.x*larynx.x));
-  #ifdef NEWS_CREW_NAPE
+  #ifdef NEWS_CREW_FACE
     // ADの首筋は形状自体がくぼみを持つ。色でも谷を描くと顎下の影と重なる。
     albedo *= 1.+.065*jawShade*underside;
     neckRelief *= .41;
@@ -450,6 +450,13 @@ const faceColor = /* glsl */ `
   // 肌の青い散乱光と唇の反射色を分ける。
   float exterior = sub*(1.-cavity)*(1.-inside)*(1.-ear);
   float eyeArea = (1.-smoothstep(3.,11.,abs(p.y)))*(1.-smoothstep(9.,20.,abs(abs(p.x)-29.)))*front;
+  #ifdef NEWS_CREW_FACE
+    // ADの写真に残る額・鼻筋・頬の照りは、反射を下げても残る。
+    // 細かな肌理と動く光を保つため、写真の低周波の明部だけをなだらかに戻す。
+    float highFace = front*(1.-lip)*(1.-inside)*(1.-cavity)*(1.-eyeArea)*smoothstep(-49.,-33.,p.y);
+    float portraitPeak = clamp(.83*(low.g-.27),0.,.24);
+    diffuseColor.rgb *= 1.-highFace*portraitPeak;
+  #endif
   exterior *= 1.-.7*eyeArea;
   vec3 faceTint = mix(vec3(.080,.098,.158),vec3(-.12,.016,.065),lip);
   diffuseColor.rgb *= 1.+exterior*faceTint*(.73+.27*front);
@@ -460,7 +467,7 @@ const faceColor = /* glsl */ `
   float pore = (1.-smoothstep(.397,.501,detail.g)+.52*follicle)*skinDetail;
   float relief = (.48*(skinGrain.b-.496)+.61*(lobule.b-.495))*skinDetail;
   float flushVariation = ((dermis.r-.5)+.74*(detail.r-.5))*(1.-.42*cheek)*(1.+.31*mainAnchor);
-  #ifdef NEWS_CREW_NAPE
+  #ifdef NEWS_CREW_FACE
     flushVariation *= 1.-.64*neck;
   #endif
   float capillary = surfaceMask*(1.-lip)*(cheek+.76*nose)*front;
@@ -1795,7 +1802,7 @@ export function personMaterial(
   });
   if (face) {
     material.defines.USE_UV1 = "";
-    if (crew) material.defines.NEWS_CREW_NAPE = "";
+    if (crew) material.defines.NEWS_CREW_FACE = "";
     const applyDetail = material.onBeforeCompile;
     material.onBeforeCompile = (shader, renderer) => {
       applyDetail.call(material, shader, renderer);
@@ -1806,7 +1813,7 @@ export function personMaterial(
          reflectedLight.directSpecular *= 1.-.88*inEar;
          reflectedLight.indirectSpecular *= 1.-.77*inEar;
          reflectedLight.directDiffuse *= 1.-vec3(.12,.237,.36)*inEar;
-         #ifdef NEWS_CREW_NAPE
+         #ifdef NEWS_CREW_FACE
            // 襟足では逆光の青が強く、顔と同じ肌でも白く抜ける。暖かな主光側は残す。
            float belowHair = neck*(1.-earTissue)*(1.-smoothstep(-49.,21.,p.z));
            vec3 light = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
