@@ -755,6 +755,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       const cuffEase = band * (1 - stretched);
       const { gather, crown } = ring;
       const envelope = smoothstep(i, 0, 8) * (1 - band);
+      const softness = 0.004 * envelope;
       const taper = smoothstep(i, 31, 49);
       const tension = extended * smoothstep(i, 9, 17) * (1 - smoothstep(i, 27, 41));
       const droop = (1 - extended) * (1 - taper);
@@ -842,53 +843,57 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           const gravity = lift.gravity.dot(radial);
           wind.applyQuaternion(twist).multiplyScalar(1 - coverage);
           const crownHeight = smoothstep(-gravity, -0.18, 0.9);
-          const crest =
-            crown * (1 - extended) * (0.0024 + lift.raised * (0.0032 + (0.0105 - 0.004 * lift.reach) * crownHeight));
-          const lateral = Math.max(0, 1 - pressure * pressure - gravity * gravity);
-          // 袖下は芯線より低くたわむので、輪の角度だけで山を作ると
-          // 折り目が脇底へ集中する。自重と風で動いた布の高さを含めて斜めに渡す。
-          const drop = gravity + (lateral * (0.49 * fall + wind.dot(lift.gravity))) / fullness;
-          const strain = MathUtils.clamp(1 - 16 * wind.dot(radial), 0.68, 1.15);
-          // 袖の側面ほど一つの辺がまたぐひだの幅が大きい。谷を細いまま
-          // 折り返すと斜めの陰が一列ずつ階段状に並ぶ。
-          const span = 1 + 0.48 * lateral;
-          const crestSupport =
-            (1 - 0.43 * stretched * smoothstep(-gravity, 0.42, 0.97)) * (1 - 0.46 * lift.reach * crownHeight);
-          const bias =
-            !diagonal || i <= 12 || drop >= 0.97
-              ? 0
-              : diagonal *
-                crestSupport *
-                strain *
-                smoothstep(i, 12.5, 17) *
-                (1 - smoothstep(drop, 0.59, 0.97)) *
-                (0.0164 * pleat((i - 18.6 + 5.13 * drop - 0.6 * sign) / (1.9 * span)) +
-                  0.0129 * pleat((i - 26.5 + 7.15 * drop + 0.8 * sign) / (2.07 * span)) +
-                  0.0068 * pleat((i - 37.7 + 7.45 * drop) / 2.06));
-          const seamAngle = sign * phi + 0.018 * (i - 14) + 1.35 * wind.dot(radial);
-          const fluting = !loose
-            ? 0
-            : loose * strain * (0.0032 * Math.sin(4 * seamAngle + c) + 0.0018 * Math.cos(6 * seamAngle - 0.1 * i));
-          // カフスのギャザーは手首に固定し、たるむ側だけ短辺を深く畳む。
-          const gathers = sample.gathers * (1 - 0.33 * compressionAtDesk);
-          const crease = (0.0032 - 0.0016 * resting) * compression * sample.wrinkle;
-          const foldDepth = resting ? 1.5 * resting * (0.68 + 0.32 * radial.dot(shoulderFront)) : 0;
-          const pool = resting && draw ? 1 + draw * MathUtils.clamp(gravity - 0.12, -0.68, 0.82) : 1;
-          const elbowGathers = hangingPleat * strain * sample.elbow + strain * foldDepth * sample.creases * pool;
           const seam = i === 49 || i === 55 ? 0.0011 : 0;
-          const free =
-            fullness +
-            seam +
-            envelope * (crest + gathers + bias + crease + elbowGathers + fluting + 0.43 * outside) -
-            (0.008 * hang * lateral + 0.002 * loose + 0.0038 * tension);
-          // 袖の上半分を裏地の半径で切り揃えると、腕に触れた所で斜めの山が途切れる。
-          // 接触している側でも外向きの折り目を残し、谷だけを滑らかに押し戻す。
-          // 山の片側で急にゼロに切ると、斜めの谷に沿って頂点ごとに法線が折れる。
-          const raisedFold = bias + elbowGathers + 0.7 * fluting;
-          const liftOff = 0.5 * (raisedFold + Math.hypot(raisedFold, 0.004));
+          const lateral = Math.max(0, 1 - pressure * pressure - gravity * gravity);
+          let free = fullness + seam,
+            liftOff = 0;
+          // カフスはひだの重みがゼロでも、裏地の半径と重力の補正を残す。
+          if (envelope) {
+            const crest =
+              crown * (1 - extended) * (0.0024 + lift.raised * (0.0032 + (0.0105 - 0.004 * lift.reach) * crownHeight));
+            // 袖下は芯線より低くたわむので、輪の角度だけで山を作ると
+            // 折り目が脇底へ集中する。自重と風で動いた布の高さを含めて斜めに渡す。
+            const drop = gravity + (lateral * (0.49 * fall + wind.dot(lift.gravity))) / fullness;
+            const radialWind = wind.dot(radial);
+            const strain = MathUtils.clamp(1 - 16 * radialWind, 0.68, 1.15);
+            // 袖の側面ほど一つの辺がまたぐひだの幅が大きい。谷を細いまま
+            // 折り返すと斜めの陰が一列ずつ階段状に並ぶ。
+            const span = 1 + 0.48 * lateral;
+            const crestSupport =
+              (1 - 0.43 * stretched * smoothstep(-gravity, 0.42, 0.97)) * (1 - 0.46 * lift.reach * crownHeight);
+            const bias =
+              !diagonal || i <= 12 || drop >= 0.97
+                ? 0
+                : diagonal *
+                  crestSupport *
+                  strain *
+                  smoothstep(i, 12.5, 17) *
+                  (1 - smoothstep(drop, 0.59, 0.97)) *
+                  (0.0164 * pleat((i - 18.6 + 5.13 * drop - 0.6 * sign) / (1.9 * span)) +
+                    0.0129 * pleat((i - 26.5 + 7.15 * drop + 0.8 * sign) / (2.07 * span)) +
+                    0.0068 * pleat((i - 37.7 + 7.45 * drop) / 2.06));
+            const seamAngle = sign * phi + 0.018 * (i - 14) + 1.35 * radialWind;
+            const fluting = !loose
+              ? 0
+              : loose * strain * (0.0032 * Math.sin(4 * seamAngle + c) + 0.0018 * Math.cos(6 * seamAngle - 0.1 * i));
+            // カフスのギャザーは手首に固定し、たるむ側だけ短辺を深く畳む。
+            const gathers = sample.gathers * (1 - 0.33 * compressionAtDesk);
+            const crease = (0.0032 - 0.0016 * resting) * compression * sample.wrinkle;
+            const foldDepth = resting ? 1.5 * resting * (0.68 + 0.32 * radial.dot(shoulderFront)) : 0;
+            const pool = resting && draw ? 1 + draw * MathUtils.clamp(gravity - 0.12, -0.68, 0.82) : 1;
+            const elbowGathers = hangingPleat * strain * sample.elbow + strain * foldDepth * sample.creases * pool;
+            free += envelope * (crest + gathers + bias + crease + elbowGathers + fluting + 0.43 * outside);
+            // 袖の上半分を裏地の半径で切り揃えると、腕に触れた所で斜めの山が途切れる。
+            // 接触している側でも外向きの折り目を残し、谷だけを滑らかに押し戻す。
+            // 山の片側で急にゼロに切ると、斜めの谷に沿って頂点ごとに法線が折れる。
+            const raisedFold = bias + elbowGathers + 0.7 * fluting;
+            liftOff = 0.5 * (raisedFold + Math.hypot(raisedFold, 0.004));
+          }
+          free -= 0.008 * hang * lateral + 0.002 * loose + 0.0038 * tension;
           const support = liningRadius - cap * crownHeight - gravity * fall + envelope * liftOff - 0.0045 * draw;
           const gap = support - free;
-          size = free + 0.5 * (gap + Math.hypot(gap, 0.004 * envelope)) - drape * smoothstep(gravity, -0.15, 0.87);
+          const distance = envelope ? Math.hypot(gap, softness) : Math.abs(gap);
+          size = free + 0.5 * (gap + distance) - drape * smoothstep(gravity, -0.15, 0.87);
         }
         let width = size + coverage * Math.max(0, contactRadius - size);
         const cuff = suit && i >= 48;
