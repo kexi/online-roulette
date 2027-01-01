@@ -1,8 +1,11 @@
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { expect, it } from "vitest";
 import presenterPoints from "../../../../../tools/news/presenter_points.json";
 import type { Person } from "../newsHead";
 import { personMaterial } from "../newsPeopleMaterials";
+import { modelBytes } from "./modelBytes";
 
 const skin = new THREE.Texture();
 const views = new THREE.Texture();
@@ -183,4 +186,28 @@ it("ADの顔と首だけに専用の陰影補正を使い、キャスターや�
   ] as const) {
     expect(compile(role, part).material, role + part).not.toHaveProperty("defines.NEWS_CREW_FACE");
   }
+});
+
+it("ADのパンツは変形前の織り目と型紙の縫い代を保ち、糸の凹凸で光沢が変わる", () => {
+  const { material, vertexShader, fragmentShader, uniforms } = compile("AD", "StaffPants");
+  const pants = material as THREE.MeshPhysicalMaterial;
+  expect(vertexShader).toContain("vec3 detailSource = restPosition;");
+  expect(vertexShader).toContain("vCut = _cloth;");
+  expect(fragmentShader).toContain("vCut.w");
+  expect(uniforms.uDetail.value).toBe(detail.wool);
+  expect(uniforms.uWeave.value).toBe(suiting.normal);
+  expect(uniforms.uNap.value).toBe(suiting.roughness);
+  expect(pants.specularIntensity).toBeLessThan(0.5);
+  expect(pants.customProgramCacheKey()).not.toBe(compile("AD", "StaffShirt").material.customProgramCacheKey());
+});
+
+it("ADの前開きが左右の股関節の中央にあり、細かい綾目は画素幅に応じて減衰する", async () => {
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const { scene } = await loader.parseAsync(await modelBytes("news-ad.glb"), "");
+  const joints = scene.getObjectByName("AD_Body")!.userData.joints as { leg: THREE.Vector3Tuple[] }[];
+  const center = (joints[0].leg[0][0] + joints[1].leg[0][0]) / 2;
+  const { fragmentShader } = compile("AD", "StaffPants");
+  const offset = fragmentShader.match(/p\.x\s*\+=\s*([-.\d]+);/);
+  expect(Number(offset?.[1])).toBeCloseTo(-center, 3);
+  expect(fragmentShader).toContain("fwidth(turn)");
 });

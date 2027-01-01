@@ -852,17 +852,6 @@ export class NewsStudio {
         return physical({ roughness: 0.45, metalness: 0.35 });
       case "Ceiling":
         return new THREE.MeshBasicMaterial({ color: "#020305" });
-      case "StaffPants":
-        return addDetail(
-          physical({ roughness: 0.86, sheen: 0.33, sheenColor: color.clone().lerp(new THREE.Color("#ffffff"), 0.14) }),
-          {
-            texture: detail.wool,
-            period: 0.04,
-            space: "object",
-            color: `diffuseColor.rgb *= .93+.38*(detail.g-.5)+.33*(detail.r-.5);`,
-            bump: 0.0008,
-          }
-        );
       case "Sneakers":
       case "Headset":
       case "Radio":

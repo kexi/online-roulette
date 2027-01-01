@@ -685,6 +685,7 @@ const tailoring = new Set([
   "Tie",
   "StaffShirt",
   "StaffSleeve",
+  "StaffPants",
 ]);
 // 前身頃・ラペル・袖の型紙上の距離を使う。カメラの正面写真では
 // 肘を曲げたときに地の目が伸び、撮影時の影も残ってしまう。
@@ -1117,13 +1118,105 @@ const imageUniforms = (role: Person, { views, skin }: Portrait) => {
   };
 };
 
+// ADの綿パンは生地が動いた後の座標で織ると膝を曲げたときに柄が滑る。
+// 型紙の周方向と股下の長さで綾目、脇の縫い代、裾の折り返しをそろえる。
+const staffTwill = /* glsl */ `
+  vec3 p = vDetailPos*.037;
+  // ADの立ち型では股関節の中点が X=-40mm。原点で切ると前開きが左腿に乗る。
+  p.x += .04;
+  // 型紙では裾の下端まで同じ丈に畳まれている。靴にかかる部分だけ実寸を使う。
+  float rise = mix(p.y-.133,vCut.w,smoothstep(.158,.271,p.y));
+  float radius = mix(.056,.075,smoothstep(.14,.55,rise));
+  float outer = smoothstep(.004,.041,vCut.x*p.x);
+  float outside = mix(1.-smoothstep(.535,.66,rise),1.,outer);
+  // 型紙の角度だけで脇を縫うと、口布が上腿の起伏に沿って蛇行する。足首、膝、腰を通す。
+  float taper = smoothstep(.809,.945,p.y);
+  float axis = .026+(.029-.018*taper)*sign(p.x)+.046*smoothstep(.231,.529,p.y)-.018*smoothstep(.585,.859,p.y);
+  float side = mix(vCut.y*radius,p.z-axis,outer);
+  float mouth = outer*smoothstep(.682,.686,p.y)*(1.-smoothstep(.891,.895,p.y));
+  float opening = clamp(.0018+.212*(p.y-.685),.0018,.045);
+  float entry = side-opening;
+  float facing = mouth*step(0.,side)*(1.-step(0.,entry));
+  float back = 1.-step(0.,side);
+  float arc = atan(vCut.x,max(.001,abs(side)/radius));
+  vec2 grain = vec2(radius*arc*(1.-2.*back),rise);
+  float flyZone = smoothstep(.733,.815,p.y)*(1.-smoothstep(.017,.067,abs(p.x)))*smoothstep(.068,.123,p.z);
+  grain = mix(grain,vec2(p.x-.073*sign(p.x),p.y-.157),flyZone);
+  // 脇とポケットの向こう布は別裁ち。縫い目をまたいで節糸や畝が連続しないようにする。
+  vec2 offset = step(0.,p.x)*vec2(.41,.13)+back*vec2(.217,.197)+facing*vec2(.119,.024);
+  vec2 clothUV = grain/vec2(.235,.22)+offset;
+  float px = abs(dFdy(vViewPosition.y/vViewPosition.z))*vViewPosition.z;
+  float distant = smoothstep(.0011,.0028,px);
+  // ウールの色板の細かい山形まで使うと接写で綾目と交差する。色ムラの尺度まで平均する。
+  float filterBias = .4+.49*distant+max(0.,3.22-1390.*px);
+  float dye = dot(texture2D(uWool,clothUV,filterBias).rgb,vec3(.29,.6,.11))-.18;
+  dye /= 1.+8.*abs(dye)*(1.-distant);
+  float fuzz = 1.-distant;
+  // 曲面で綾線の幅が縮む場所も、1画素より細い糸を復活させない。
+  float resolved = 1.-smoothstep(.00028,.00051,px);
+  // 綿の毛羽は既存の粗さ地図の繊維に合わせ、染めムラと違う方向に短く散らす。
+  float nap = texture2D(uNap,mat2(.81,-.47,.54,.64)*clothUV,.51*fuzz).g-.86;
+  float lint = fuzz*clamp((2.09+.21*resolved)*nap,-.114,.138);
+  float mottling = (.33-.165*fuzz)*(detail.b-.49)+(.2016+.55*fuzz-.34*resolved)*(detail.g-.5)+lint;
+  // 綾目と糸の撚りを同じ距離まで残すと、中景で細い格子が脈打つ。
+  vec2 yarn = grain*vec2(3050.,2620.)+offset*16.;
+  float turn = (yarn.x-yarn.y)/3.;
+  float ridge = resolved*(1.-smoothstep(.13,.47,fwidth(turn)))*cos(6.283*turn+2.03*detail.g+1.22*detail.b);
+  float pitch = max(fwidth(yarn.x),fwidth(yarn.y));
+  float twist = resolved*(1.-smoothstep(.16,.48,pitch))*sin(6.283*yarn.x)*sin(6.283*yarn.y);
+  float fibers = .11*ridge+.10*twist;
+  float wash = clamp(1.+(4.33-2.74*fuzz)*dye+mottling+fibers,.55,1.63);
+  float localRoughness = .914+.072*fuzz+.65*nap-.087*fibers+(.095+.13*fuzz)*(detail.b-.49);
+  diffuseColor.rgb *= (1.243+.018*fuzz)*wash*vec3(1.063,1.,1.036);
+  detail.a = .5+.68*dye+(.17+.17*fuzz)*(detail.g-.5)+.064*ridge+.05*twist+.29*lint;
+  float edge = p.y-(.097+.005*vCut.y+.011*vCut.y*vCut.y+.002*vCut.x*sign(p.x));
+  float turned = edge-.019;
+  // 前開きのJ字は前中心から四分円をたどって、比翼の長辺に接続する。
+  float fly = smoothstep(.793,.819,p.y)*smoothstep(.063,.12,p.z);
+  vec2 tab = vec2(p.x,min(0.,p.y-.833));
+  float j = length(tab)-.020;
+  float lap = fly*smoothstep(-.002,.001,p.x);
+  float curve = max(0.,p.y-.833)+.020*atan(max(.00001,p.x),max(.00001,-tab.y));
+  // 脇、口布、前開き、裾の順。針穴は糸を通した両端だけ暗くする。
+  vec4 path = vec4(side-.0039,entry-.004,j,turned-.0015);
+  vec4 run = vec4(p.y,p.y,curve,grain.x);
+  float fine = 1.-smoothstep(.00026,.00135,px);
+  vec4 rows = vec4(outside*(1.-.48*mouth),mouth,lap,1.)*fine;
+  vec4 end = abs(fract(run*317.)-.5);
+  vec4 width = abs(path);
+  vec4 core = 1.-smoothstep(.00006,.00038+.43*px,width);
+  float stitch = dot(rows,core*(1.-smoothstep(.30,.448,end)));
+  float hole = dot(rows,(1.-smoothstep(.00011,.00044+.3*px,width))*smoothstep(.35,.484,end));
+  float tack = mouth*(1.-smoothstep(.0036,.005,abs(entry-.0017)));
+  float stop = abs(abs(p.y-.788)-.100);
+  float stay = tack*(1.-smoothstep(.00054,.00118,stop));
+  float pinch = tack*(1.-smoothstep(.00065,.00189,stop))-stay;
+  float seamWidth = length(vec2(.00110,.37*fwidth(side)));
+  float seam = (.00110/seamWidth)*exp(-abs(side)/seamWidth)*outside;
+  float press = exp(-abs(vCut.x)*10.)*(1.-smoothstep(.45,.623,rise));
+  // 口布の下端は前身頃と脇が閉じる。上側だけ向こう布に細い影を落とす。
+  float ease = mouth*smoothstep(.688,.737,p.y)*(1.-smoothstep(.865,.892,p.y));
+  float slit = ease*exp(min(0.,entry)*365.)*(1.-smoothstep(-.00025,.00055,entry));
+  float lip = ease*exp(-abs(entry-.00115)*699.);
+  float placket = fly*exp(-abs(p.x)*528.);
+  float shade = .17*pinch+.34*seam+.20*exp(-abs(turned)*568.)+.589*slit+.085*facing*ease
+      +.378*placket+.166*lap*exp(-abs(j)*547.);
+  float raised = .066*exp(-abs(side-.003)*306.)*outside+.044*press+.092*exp(-abs(edge-.0027)*382.)
+      +.118*lip+.105*fly*exp(-abs(p.x-.0037)*436.);
+  float thread = .506*stitch-.307*hole+.354*stay;
+  localRoughness -= .09*stitch;
+  diffuseColor.rgb *= max(.14,1.+raised+thread-shade)*(gl_FrontFacing?1.:.25);
+  detail.a += (.51+.49*fine)*(thread+.46*stay+1.6*raised-1.14*shade+1.54*lip);
+`;
+
 function fabric(role: Person, name: string, color: THREE.Color, portrait: Portrait, texture: THREE.Data3DTexture) {
   const silk = name === "Tie";
   const cotton = name.startsWith("Blouse") || name.startsWith("Shirt");
-  const crew = role === "AD";
+  const twill = name === "StaffPants";
+  const jersey = role === "AD" && !twill;
   const female = role === "AnchorF";
   const skirt = name === "Skirt";
-  const kind = crew ? 0 : silk ? 3 : cotton ? 2 : 1;
+  const kind = jersey ? 0 : silk ? 3 : cotton ? 2 : 1;
   const suit = kind === 1;
   const merino = role === "AnchorM" && suit;
   const fittedJacket = name === "SleeveM" || name === "SuitM";
@@ -1144,14 +1237,19 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
   });
   const hasCut = suit || shirt || silk || polo || shortSleeve;
   // 暗いニットの面を一律に明るくすると袖下の陰影が消える。毛羽の反射は斜面に残す。
-  if (crew || skirt) {
-    material.sheen = crew ? 0.48 : 0.37;
-    material.sheenRoughness = crew ? 0.62 : 0.59;
-    material.sheenColor.copy(color).lerp(new THREE.Color("#cfdbed"), crew ? 0.186 : 0.12);
+  if (jersey || skirt) {
+    material.sheen = jersey ? 0.48 : 0.37;
+    material.sheenRoughness = jersey ? 0.62 : 0.59;
+    material.sheenColor.copy(color).lerp(new THREE.Color("#cfdbed"), jersey ? 0.186 : 0.12);
   }
-  if (crew) {
+  if (jersey) {
     material.roughness = 0.78;
     material.specularIntensity = 0.32;
+  }
+  if (twill) {
+    material.sheen = 0.341;
+    material.sheenRoughness = 0.76;
+    material.specularIntensity = 0.202;
   }
   addDetail(material, {
     texture,
@@ -1160,7 +1258,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
     dynamicNormals: !silk,
     uniforms: {
       uPattern: {
-        value: new THREE.Vector3(kind, crew ? 1.578 : female ? 1.193 : 1.25, crew ? 0.08 : 0),
+        value: new THREE.Vector3(kind, jersey ? 1.578 : female ? 1.193 : 1.25, jersey ? 0.08 : 0),
       },
     },
     declarations: suit
@@ -1170,14 +1268,20 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
         (hasCut ? "varying vec4 vCut;" : "") +
         (shortSleeve ? "varying float vSleeveFold;" : ""),
     // 主照明の影に加えて、掌と生地の間にはスタジオからの間接光が入らない。
-    lighting: skirt ? skirtShadow : shortSleeve ? knitShadow : undefined,
-    color: suit ? suiting(merino) : fabricLight(shirt, silk, polo, shortSleeve),
+    lighting: skirt
+      ? skirtShadow
+      : shortSleeve
+        ? knitShadow
+        : twill
+          ? "outgoingLight -= .48*fuzz*totalSpecular;"
+          : undefined,
+    color: twill ? staffTwill : suit ? suiting(merino) : fabricLight(shirt, silk, polo, shortSleeve),
     roughness: suit
       ? `roughnessFactor=vCut.z<-.5 ? ${merino ? "localRoughness" : ".33"} : clamp(.78+1.28*(localRoughness-.86)+.12*(detail.g-.5),.41,.99);`
-      : crew
+      : jersey
         ? "roughnessFactor = clamp(roughnessFactor + .53*(detail.g-.5) + .39*(detail.b-.49) - .22*(detail.r-.5),.59,.94);"
         : "roughnessFactor = clamp(roughnessFactor + .24*(detail.g-.5),.3,.98);",
-    bump: 0.0002,
+    bump: twill ? 0.00021 : 0.0002,
   });
   if (hasCut) {
     const applyDetail = material.onBeforeCompile;
@@ -1261,7 +1365,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
         float density=inversesqrt(max(1e-17,max(dot(warp,warp),dot(weft,weft))));
         vec2 slopes=texture2D(uWeave,clothUV).xy*2.-1.;
         ${merino ? "slopes *= step(-.5,vCut.z);" : ""}
-        normal=normalize(normal+${skirt ? ".645" : ".81"}*faceDirection*density*(warp*slopes.x+weft*slopes.y));
+        normal=normalize(normal+${skirt ? ".645" : twill ? "(.45-.22*fuzz)" : ".81"}*faceDirection*density*(warp*slopes.x+weft*slopes.y));
       `
       );
     };
