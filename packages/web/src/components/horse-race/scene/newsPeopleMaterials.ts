@@ -765,21 +765,29 @@ const suiting = (merino: boolean) => /* glsl */ `
     vec2 panelUV = vCut.xy / vec2(6.2831853*.152,.628);
     vec2 scale = vec2(side,-1.);
     vec2 patternUV = vec2(.5,1.) + panelUV*scale;
-    vec2 stitches = vec2(textureSize(uJacquard,0))*panelUV;
+    vec2 texels = vec2(textureSize(uJacquard,0));
+    vec2 stitches = texels*panelUV;
     float pitch = max(length(dFdx(stitches)),length(dFdy(stitches)));
-    // 横から見たときは横方向だけつぶれる。異方性フィルタには両方向を渡し、
-    // 引きの判定にはウエストから裾への方向で測った画素あたりの幅を使う。
+    // 型紙の勾配だけで遠近を判定すると、ひだが傾くたびに色が変わる。
+    // 引きは正面を向いた布の1画素あたりの幅で判定し、織り目には実際の傾きを使う。
     float warpSpan = length(vec2(dFdx(stitches.y),dFdy(stitches.y)));
-    float farCloth = smoothstep(4.9,8.8,warpSpan);
+    float viewPitch = abs(dFdy(vViewPosition.y/vViewPosition.z))*vViewPosition.z*texels.y/.628;
+    float farCloth = smoothstep(5.18,8.45,viewPitch);
     float filterWidth = mix(.79,1.19,smoothstep(.68,4.6,warpSpan));
     vec2 footprint = scale*filterWidth;
-    // 糸の浮きを単一の色成分から引くと、色の違いがそのまま凹凸になってしまう。
-    vec3 cloth = textureGrad(uJacquard,patternUV,dFdx(panelUV)*footprint,dFdy(panelUV)*footprint).rgb;
+    vec2 dx = dFdx(panelUV)*footprint, dy = dFdy(panelUV)*footprint;
+    vec3 cloth = textureGrad(uJacquard,patternUV,dx,dy).rgb;
     vec3 dyed = clamp(cloth/.22,.39,1.93);
-    // 引きでは織り目より大きい明暗斑だけが残る。寄りでは下の凹凸が
-    // 反射を作るため、色でも同じ凹凸を強調すると輪郭が二重になる。
+    // 接写では糸の凹凸が反射を作るため、色でも強調すると輪郭が二重になる。
     float closeCloth = 1.-smoothstep(1.,3.7,warpSpan);
-    dyed = mix(dyed,vec3(1.),.007+.51*farCloth+.19*closeCloth);
+    dyed = mix(dyed,vec3(1.),.007+.55*farCloth+.19*closeCloth);
+    // 引きで粗い明暗斑を抑えると細い輪郭まで消えるため、
+    // 同じ方向に広く平均した色との差から、まだ映る細部だけを戻す。
+    float detailLoss = smoothstep(7.05,9.98,viewPitch);
+    if (detailLoss>0.) {
+      vec3 broad = textureGrad(uJacquard,patternUV,dx*2.44,dy*2.44).rgb;
+      dyed += .17*detailLoss*(cloth-broad)/.22;
+    }
     // 接写では小さいミップとの差だけで糸の交差を立てる。縫い返しは
     // 縦方向のUVが一定で引きでも接写と誤判定するので、裾の実寸で除く。
     float macro = (1.-smoothstep(.72,1.92,warpSpan))*smoothstep(.004,.012,vCut.w);
@@ -793,7 +801,7 @@ const suiting = (merino: boolean) => /* glsl */ `
     float facing = abs(dot(normalize(vNormal), normalize(vViewPosition)));
     float grazing = 1.-smoothstep(.05,.91,facing);
     float bodyShade = smoothstep(.04,.36,grain.y);
-    float glimmer = 1.208+1.13*grazing-.031*(1.-bodyShade)-.123*wrap-farCloth*(.146+.475*grazing);
+    float glimmer = 1.208+1.13*grazing-.031*(1.-bodyShade)-.123*wrap-farCloth*(.35+.58*grazing);
     // 裾の型紙と同じ山と谷に沿わせる。撮影時の陰を残すとひだの動きと逆になる。
     float angle = vCut.x*side/.152;
     float drape = (.045*cos(9.*angle+.78*panelUV.y)+.024*sin(11.*angle-1.5*panelUV.y))
