@@ -648,6 +648,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       : 0;
     // 前振りに合わせて後ろ丈を引く。立位に同じ補正を残すと袖口が斜めに跳ねる。
     const swept = crew ? smoothstep(swing, 0.09, 0.28) : 0;
+    const overheadHem = crew ? smoothstep(lift.reach, 0.05, 0.61) : 0;
     // 腕を胸まで寄せると身頃に押さえられる。解放中と同じ量を垂らすと袖山まで引かれる。
     const freeHem = crew ? (1 - smoothstep(swing, 0.39, 0.54)) * smoothstep(upper.dot(shoulderOut), 0, 0.1) : 0;
     const taut = suit
@@ -989,13 +990,25 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
             slack - hemTaper + freeHem * sample.creases + (0.4 + 0.6 * pressure * pressure) * ripples
           );
           // 袖を横に張ったとき、垂れた中央と同じ距離を両端にも残すと、折り返しが下向きに尖る。
-          const gap = MathUtils.lerp(looseGap, 0.0018, hemTurn * smoothstep(Math.abs(below), 0.34, 0.91));
+          const shoulderSide = MathUtils.clamp(-1.65 * below, 0, 1);
+          const corner = overheadHem * shoulderSide * (2 - shoulderSide);
+          const gap = MathUtils.lerp(
+            looseGap,
+            0.0018 - 0.0004 * corner,
+            hemTurn * smoothstep(Math.abs(below), 0.34, 0.91)
+          );
           // 腕が上がると袖口の下半分に布が垂れ、その分だけ肩へずり落ちる。
           const slide = 0.025 * lift.reach * smoothstep(below, -0.63, 0.51);
           // 直立では袖下の縫い目を支点に外側へ長さが残る。腕を上げると支点は上腕の上側へ移る。
           const restingEdge = 0.003 * lateral + 0.002 * c + 0.0014 * c * lateral + 0.0016 * c * c;
           const swingingEdge = 0.005 * lateral + 0.003 * c + 0.004 * c * lateral + 0.002 * (1 - 2 * c * c);
-          const raisedEdge = 0.002 + 0.002 * c - 0.001 * lateral - 0.006 * smoothstep(-below, 0.25, 0.94);
+          // 挙手時に袖の真上だけが肩へ戻ると、隣の縁に余った丈が S 字に浮く。
+          const retreat = MathUtils.lerp(
+            0.006 * smoothstep(-below, 0.25, 0.94),
+            0.0039 + 0.0017 * c + 0.0013 * c * c,
+            corner
+          );
+          const raisedEdge = 0.002 + 0.002 * c - 0.001 * lateral - retreat;
           const freeEdge = MathUtils.lerp(restingEdge, swingingEdge, swept);
           const fallAtEdge = free * 0.005 * pressure * below + edgeFit * MathUtils.lerp(freeEdge, raisedEdge, drawSide);
           const drop = 0.011 * pressure - 0.007 - slide + 0.0015 * (below + s) + fallAtEdge;

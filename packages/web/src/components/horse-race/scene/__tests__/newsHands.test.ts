@@ -899,10 +899,21 @@ it("ADの挙手で身頃も引かれ、袖下だけが型紙の3割を超えて�
   const { ids } = columns.find(({ rise }) => rise < -0.999)!;
   const rest = (i: number) => new Vector3().fromBufferAttribute(sleeve.geometry.attributes.restPosition, ids[i]);
   const point = (i: number) => sleeve.getVertexPosition(ids[i], new Vector3());
-  skinAt(actor, sampleAction("raise", 1.4, true));
+  const skin = skinAt(actor, sampleAction("raise", 1.4, true));
   const span = point(0).distanceTo(point(outerRow));
   const length = rest(0).distanceTo(rest(outerRow));
   expect(span).toBeLessThan(length * 1.3);
+  const { shoulder, upper } = armPose(skin, "L");
+  const rim = columns
+    .filter(({ rise, front }) => rise > 0.3 && front > -0.01)
+    .map(column =>
+      sleeve
+        .getVertexPosition(column.ids[outerRow], new Vector3())
+        .applyMatrix4(sleeve.matrixWorld)
+        .sub(shoulder)
+        .dot(upper)
+    );
+  expect(Math.max(...rim) - Math.min(...rim)).toBeLessThan(0.003);
 });
 
 it("ADが突風の中で腕を上げた直後も袖下の伸びが型紙の3割以内に収まる", async ({ onTestFinished }) => {
