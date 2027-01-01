@@ -450,9 +450,18 @@ function upperArmSupport(skin: SkinnedMesh, start: Vector3) {
     update() {
       for (let k = 0; k < band.length; ++k) points[k].fromBufferAttribute(position, band[k]).sub(start);
     },
-    support(direction: Vector3) {
+    support(direction: Vector3, axis: Vector3, offset: number, reach: number) {
       let distance = 0;
-      for (const point of points) distance = Math.max(distance, point.dot(direction));
+      if (!reach) {
+        for (const point of points) distance = Math.max(distance, point.dot(direction));
+        return distance;
+      }
+      // 挙手では袖口が肩へずれる。肘寄りの太い断面をそのまま使うと、
+      // 腕から離れた袖下だけが角になるので、ずれた距離に応じて支えを弱める。
+      for (const point of points) {
+        const along = Math.max(0, point.dot(axis) - offset);
+        distance = Math.max(distance, point.dot(direction) - 0.25 * reach * along);
+      }
       return distance;
     },
   };
@@ -486,6 +495,12 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       s = Math.sin(phi);
     const tuck = gathered ? sleeveTuck(i, phi, sign) : undefined;
     const sample = { id, phi, c, s, turn, ease: 0, creases: 0, gathers: 0, elbow: 0, wrinkle: 0, tuck };
+    if (crew) {
+      // 袖口を横切る溝に見えないよう、裁ち目に沿って引きじわを斜めに逃がす。
+      const d = (i - 14.8 + 3.4 * c - 0.8 * s * sign) / 1.8;
+      sample.creases =
+        smoothstep(-s * sign, -0.36, 0.46) * (0.0034 * Math.exp(-d * d) - 0.0013 * Math.exp(-((d - 1.4) ** 2)));
+    }
     const upperSleeve = suit && i < 34;
     if (upperSleeve) {
       const bias = i + 2.8 * s + 1.1 * c + 0.8 * sign;
@@ -631,8 +646,10 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
     const drawSide = crew
       ? smoothstep(upper.dot(shoulderUp), -0.42, 0.03) * smoothstep(upper.dot(shoulderOut), 0.24, 0.77)
       : 0;
+    // 前振りに合わせて後ろ丈を引く。立位に同じ補正を残すと袖口が斜めに跳ねる。
+    const swept = crew ? smoothstep(swing, 0.09, 0.28) : 0;
     // 腕を胸まで寄せると身頃に押さえられる。解放中と同じ量を垂らすと袖山まで引かれる。
-    const freeHem = crew ? (1 - smoothstep(swing, 0.39, 0.54)) * smoothstep(Math.abs(swing) + drawSide, 0.02, 0.29) : 0;
+    const freeHem = crew ? (1 - smoothstep(swing, 0.39, 0.54)) * smoothstep(upper.dot(shoulderOut), 0, 0.1) : 0;
     const taut = suit
       ? smoothstep(upper.dot(shoulderUp), -0.55, 0.02) * smoothstep(Math.abs(upper.dot(shoulderOut)), 0.3, 0.68)
       : 0;
@@ -718,6 +735,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           0.0032 * Math.exp(-(((i - 9.6) / 3.1) ** 2))
         : 0;
       const hanging = biceps ? smoothstep(i, 8, 21) : 0;
+      const edgeFit = biceps ? freeHem * smoothstep(i, 13, 21) : 0;
       const yoke = support ? Math.exp(-(((i - 4.4) / 3.9) ** 2)) * smoothstep(i, 0, 2) : 0;
       const crownPull = drawSide * (1 - smoothstep(i, 10, 20));
       const forearm = middle + (0.034 - middle) * smoothstep(i, 35, 56);
@@ -771,6 +789,9 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
         stretched *
         (0.004 * Math.exp(-(((i - 32) / 6.6) ** 2)) - 0.004 * band + 0.0035 * Math.exp(-(((i - 14) / 5.5) ** 2)));
       const pressure = lift.gravity.dot(ring.axis);
+      // 袖先まで同じ周長を残すと、挙手時に袖の縁だけが外へ跳ねる。
+      const hemTaper = edgeFit * (0.0037 + 0.0014 * pressure * pressure + 0.0055 * drawSide);
+      const hemTurn = biceps ? freeHem * drawSide * smoothstep(i, 17, 22) : 0;
       // 水平な腕の下では自重で断面の上下が伸びる。同じ幅を前後にも残すと
       // パイプのように張るため、余った生地を袖下と袖口のひだへ逃がす。
       const hang = (1 - pressure * pressure) * envelope * smoothstep(i, 14, 22);
@@ -963,13 +984,26 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
             (0.0026 + free * (0.005 - 0.003 * lift.reach)) * below +
             0.003 * lift.reach * smoothstep(below, 0.06, 0.72) +
             (0.004 - 0.0023 * freeHem) * smoothstep(lateral, 0.19, 0.79) * (1 - drawSide);
-          const gap = Math.max(0.0021, slack + (0.4 + 0.6 * pressure * pressure) * ripples);
+          const looseGap = Math.max(
+            0.0021,
+            slack - hemTaper + freeHem * sample.creases + (0.4 + 0.6 * pressure * pressure) * ripples
+          );
+          // 袖を横に張ったとき、垂れた中央と同じ距離を両端にも残すと、折り返しが下向きに尖る。
+          const gap = MathUtils.lerp(looseGap, 0.0018, hemTurn * smoothstep(Math.abs(below), 0.34, 0.91));
           // 腕が上がると袖口の下半分に布が垂れ、その分だけ肩へずり落ちる。
           const slide = 0.025 * lift.reach * smoothstep(below, -0.63, 0.51);
-          const fallAtEdge = free * (0.005 * pressure * below + 0.78 * ripples);
+          // 直立では袖下の縫い目を支点に外側へ長さが残る。腕を上げると支点は上腕の上側へ移る。
+          const restingEdge = 0.003 * lateral + 0.002 * c + 0.0014 * c * lateral + 0.0016 * c * c;
+          const swingingEdge = 0.005 * lateral + 0.003 * c + 0.004 * c * lateral + 0.002 * (1 - 2 * c * c);
+          const raisedEdge = 0.002 + 0.002 * c - 0.001 * lateral - 0.006 * smoothstep(-below, 0.25, 0.94);
+          const freeEdge = MathUtils.lerp(restingEdge, swingingEdge, swept);
+          const fallAtEdge = free * 0.005 * pressure * below + edgeFit * MathUtils.lerp(freeEdge, raisedEdge, drawSide);
           const drop = 0.011 * pressure - 0.007 - slide + 0.0015 * (below + s) + fallAtEdge;
           // 表側と同じ位置まで裏を押し戻すと折り返しが潰れ、逆向きの面が重なる。
-          p.addScaledVector(outward, hanging * (biceps.support(outward) + gap - radius - sample.turn));
+          const reachHem = hemTurn * lift.reach * smoothstep(below, 0.28, 0.9);
+          const offset = reachHem ? p.dot(upper) - start.dot(upper) + hanging * drop : 0;
+          const armRadius = biceps.support(outward, upper, offset, reachHem);
+          p.addScaledVector(outward, hanging * (armRadius + gap - radius - sample.turn));
           p.addScaledVector(upper, hanging * drop);
         }
         if (gathered) p.addScaledVector(lift.gravity, fall).addScaledVector(ring.axis, -pressure * fall);

@@ -65,6 +65,9 @@ it("matches the sheen across the black tee's sleeves without borrowing the skirt
   expect(arm.vertexShader).toContain("vCut = _cloth");
   expect(arm.fragmentShader).toContain("1000. * abs(vCut.w)");
   expect(arm.fragmentShader).toContain("hemDepth = gl_FrontFacing");
+  expect(arm.vertexShader).toContain("vSleeveFold=sleeveFold");
+  expect(arm.fragmentShader).toContain("varying float vSleeveFold;");
+  expect(torso.fragmentShader).not.toContain("vSleeveFold");
   expect(torso.fragmentShader).not.toContain("hemDepth");
   expect(arm.fragmentShader).toContain("float stitches =");
   expect(arm.fragmentShader).toContain("float seamRoll =");

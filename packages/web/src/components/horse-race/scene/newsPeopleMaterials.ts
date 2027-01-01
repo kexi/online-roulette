@@ -1009,6 +1009,7 @@ const knitShadow = /* glsl */ `
   ${clothCurvature}
   float edgeLight = smoothstep(.012,.032,vCut.w)*smoothstep(.002,.028,vCut.y);
   outgoingLight *= 1.+.42*edgeLight*(.12*smoothstep(12.,34.,curvature)-.26*smoothstep(3.,33.,-curvature));
+  outgoingLight *= 1.+edgeLight*(.29*max(0.,vSleeveFold)+.58*min(0.,vSleeveFold));
   outgoingLight *= .2 + .8 / (1. + 245. * max(0., hemDepth + .002));
 `;
 
@@ -1094,6 +1095,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
   const shirt = name === "Shirt";
   const polo = name === "StaffShirt";
   const shortSleeve = name === "StaffSleeve";
+  const foldLight = fittedJacket || shortSleeve;
   const tint = merino ? new THREE.Color("#424454") : cotton && !female ? new THREE.Color("#fbf9ff") : color;
   const material = new THREE.MeshPhysicalMaterial({
     color: tint,
@@ -1129,7 +1131,9 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
     declarations: suit
       ? "varying vec4 vCut; uniform sampler2D uWool,uNap,uWeave,uJacquard;" +
         (skirt ? "varying float vHandPressure;" : fittedJacket ? "varying float vSleeveFold;" : "")
-      : "uniform vec3 uPattern;" + (hasCut ? "varying vec4 vCut;" : ""),
+      : "uniform vec3 uPattern;" +
+        (hasCut ? "varying vec4 vCut;" : "") +
+        (shortSleeve ? "varying float vSleeveFold;" : ""),
     // 主照明の影に加えて、掌と生地の間にはスタジオからの間接光が入らない。
     lighting: skirt ? skirtShadow : shortSleeve ? knitShadow : undefined,
     color: suit ? suiting(merino) : fabricLight(shirt, silk, polo, shortSleeve),
@@ -1147,7 +1151,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
       shader.vertexShader =
         (skirt
           ? "attribute float handPressure; varying float vHandPressure;\n"
-          : fittedJacket
+          : foldLight
             ? "attribute float sleeveFold; varying float vSleeveFold;\n"
             : "") +
         "attribute vec4 _cloth; varying vec4 vCut;\n" +
@@ -1155,7 +1159,7 @@ function fabric(role: Person, name: string, color: THREE.Color, portrait: Portra
           "#include <uv_vertex>",
           /* glsl */ `#include <uv_vertex>
           vCut = _cloth;
-          ${skirt ? "vHandPressure = handPressure;" : fittedJacket ? "vSleeveFold=sleeveFold;" : ""}
+          ${skirt ? "vHandPressure = handPressure;" : foldLight ? "vSleeveFold=sleeveFold;" : ""}
           #ifdef USE_ANISOTROPY
             // シルクの反射は縞と同じ地の目に沿わせる。
             vec2 axis = normalize(vec2(1., -mix(1.37,-.52,_cloth.z)));
