@@ -408,9 +408,16 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
   const pose = new ContactPose(mesh);
   const suit = mesh.name === "Trousers";
   const gain = new Float32Array(position.count);
+  const turn = new Float32Array(position.count);
   for (let i = 0; i < gain.length; i++) {
     // _cloth.w は裁断時の裾からの丈。立位と座位では型紙の高さが違う。
     const length = cut.getW(i);
+    // 着席の型紙を伸ばしたとき、畳んだままの膝裏の法線が真下を向く。
+    // 股ぐりと同じ面積加重を使うが、膝を股ぐりの張力で引かない。
+    turn[i] =
+      (1 - smoothstep(Math.abs(length - 0.344), 0.071, 0.115)) *
+      (1 - smoothstep(cut.getY(i), -0.38, 0.28)) *
+      (suit ? 1 : 0.48);
     const side = Math.abs(rest.getX(i) - hip.x);
     gain[i] = suit
       ? (1 - smoothstep(side, 0.055, 0.08)) * smoothstep(length, 0.425, 0.485) * (1 - smoothstep(length, 0.696, 0.76))
@@ -431,7 +438,7 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
     const a = triangles[j],
       b = triangles[j + 1],
       c = triangles[j + 2];
-    const outside = !gain[a] && !gain[b] && !gain[c];
+    const outside = !gain[a] && !gain[b] && !gain[c] && !turn[a] && !turn[b] && !turn[c];
     if (outside) continue;
     const p = vertex(a),
       q = vertex(b),
@@ -444,6 +451,7 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
   }
   const support = Array.from(nodes.values());
   const moving = support.filter(({ i }) => gain[i] > 0);
+  const shaded = support.filter(({ i }) => gain[i] > 0 || turn[i] > 0);
   const edge = new Vector3();
   const area = new Vector3();
   const drape = suit ? suitDrape(mesh, moving, gain) : undefined;
@@ -451,7 +459,7 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
   const rigid = new Map<number, Matrix4>();
   const { skinWeight, skinIndex } = mesh.geometry.attributes;
   if (suit)
-    for (const node of moving) {
+    for (const node of shaded) {
       const blended = skinWeight.getY(node.i) !== 0;
       if (blended) continue;
       const bone = skinIndex.getX(node.i);
@@ -484,14 +492,20 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
       c.sum.add(area);
     }
     for (const [bone, matrix] of rigid) matrix.copy(palette[bone]).invert();
-    for (const { i, point, sum, inverse: steady } of moving) {
+    for (const { i, point, sum, inverse: steady } of shaded) {
       const inverse = steady ?? pose.toPattern(i, palette);
-      point.applyMatrix4(inverse);
-      position.setXYZ(i, point.x, point.y, point.z);
+      const fitted = gain[i] > 0;
+      if (fitted) {
+        point.applyMatrix4(inverse);
+        position.setXYZ(i, point.x, point.y, point.z);
+      }
       // シェーダーは頂点と同じ行列で法線を回す。前もってその分だけ戻す。
       const collapsed = sum.lengthSq() === 0;
       if (collapsed) continue;
-      const n = edge.fromBufferAttribute(normal, i).lerp(sum.transformDirection(inverse), gain[i]).normalize();
+      const n = edge
+        .fromBufferAttribute(normal, i)
+        .lerp(sum.transformDirection(inverse), Math.max(gain[i], turn[i]))
+        .normalize();
       normal.setXYZ(i, n.x, n.y, n.z);
     }
     position.needsUpdate = normal.needsUpdate = true;

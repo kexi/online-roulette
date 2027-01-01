@@ -929,6 +929,45 @@ it.each(["main", "AD"] as const)("%sのスラックスが屈伸でも膝の前�
   actor.dispose();
 });
 
+it("杉浦のスラックスは着座から伸ばした膝の皺に裏面まで照明が追従する", async () => {
+  const actor = await buildActor("main");
+  const pants = mesh(actor.group, "Trousers") as THREE.SkinnedMesh;
+  const { _cloth: cut, normal } = pants.geometry.attributes;
+  const triangles = pants.geometry.index!.array;
+  for (const pose of [sampleAction("stand", 0), sampleFrame(dance, 410).actors[0]]) {
+    actor.update(1 / 30, pose, studioAir);
+    actor.group.updateMatrixWorld(true);
+    const knee = Array.from({ length: cut.count }, (_, i) => {
+      const near = Math.abs(cut.getW(i) - 0.344) < 0.11 && cut.getY(i) < -0.2;
+      if (!near) return;
+      return { p: pants.getVertexPosition(i, new THREE.Vector3()), sum: new THREE.Vector3() };
+    });
+    const face = new THREE.Vector3(),
+      edge = new THREE.Vector3();
+    for (let j = 0; j < triangles.length; j += 3) {
+      const a = knee[triangles[j]],
+        b = knee[triangles[j + 1]],
+        c = knee[triangles[j + 2]];
+      const rear = a && b && c;
+      if (!rear) continue;
+      face.subVectors(b.p, a.p).cross(edge.subVectors(c.p, a.p));
+      for (const vertex of [a, b, c]) vertex.sum.add(face);
+    }
+    let worst = 0,
+      samples = 0;
+    knee.forEach((v, i) => {
+      const rear = v && Math.abs(cut.getW(i) - 0.344) < 0.06 && cut.getY(i) < -0.65;
+      if (!rear) return;
+      const n = pants.applyBoneTransform(i, new THREE.Vector4(normal.getX(i), normal.getY(i), normal.getZ(i), 0));
+      worst = Math.max(worst, v.sum.angleTo(edge.set(n.x, n.y, n.z)));
+      samples++;
+    });
+    expect(samples).toBeGreaterThan(20);
+    expect(worst).toBeLessThan(THREE.MathUtils.degToRad(8));
+  }
+  actor.dispose();
+});
+
 it.each(["main", "AD"] as const)("%sの開脚で股ぐりの陰影が裏返らない", async role => {
   const actor = await buildActor(role);
   const crew = role === "AD";
