@@ -61,7 +61,7 @@ export class StudioBounce extends THREE.LightProbe {
 // 靴底の踵と踏み付け部を別々に床へ投影し、爪先が支点になる瞬間も
 // 浮いた踵の下には濃い影を残さない。広い投影影は照明のシャドウマップが担う。
 export function shoeContacts(group: THREE.Group, crew: boolean) {
-  const points = new THREE.PlaneGeometry(0.26, 0.49);
+  const points = new THREE.PlaneGeometry(0.74, 0.74);
   points.rotateX(-Math.PI / 2);
   const tmp = new THREE.Vector3();
   const feet = ["R", "L"].map(side => {
@@ -84,10 +84,16 @@ export function shoeContacts(group: THREE.Group, crew: boolean) {
           return exp(-dot(q,q)*1.4-21.*h);
         }
         void main(){
-          float heel=contact(at+vec2(0.,.088),vec2(.046,.061),height.x);
-          float front=contact(at-vec2(0.,.066),vec2(.065,.094),height.y);
-          float halo=contact(at,vec2(.086,.176),.5*(height.x+height.y));
-          gl_FragColor=vec4(.006,.009,.014, .62*(heel+front)+.30*halo);
+          float heel=contact(at+vec2(0.,.088),vec2(.048,.069),height.x);
+          float front=contact(at-vec2(0.,.066),vec2(.075,.123),height.y);
+          float h=.5*(height.x+height.y);
+          float halo=contact(at,vec2(.094,.177),h);
+          // 踵と爪先だけでは、ロゴが明るく映る場所で足裏の影が途切れる。
+          vec2 footprint=(at+vec2(0.,.022))/(vec2(.192,.241)+h*.54);
+          float occlusion=exp(-dot(footprint,footprint)*1.42-10.*h);
+          occlusion*=1.-smoothstep(.3,.366,length(at));
+          float sole=.78*(heel+front)+.19*halo;
+          gl_FragColor=vec4(.006,.009,.014,1.-(1.-sole)*(1.-.67*occlusion));
         }`,
     });
     const mesh = new THREE.Mesh(points, material);
