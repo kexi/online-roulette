@@ -141,6 +141,8 @@ export const addDetail = <T extends THREE.MeshStandardMaterial>(material: T, opt
   return material;
 };
 
+const reflectionClipBias = 0.003;
+
 /**
  * 水平面への映り込み。カメラを床または天板で上下反転した位置からスタジオを描き、投影して重ねる
  * （three.js の Reflector と同じ求め方。床の材質は照明の効く MeshPhysicalMaterial のまま使いたいので、描く部分だけ自前にする）
@@ -153,6 +155,8 @@ export class PlanarReflection {
     uReflection: { value: THREE.Texture };
     uReflectionMatrix: { value: THREE.Matrix4 };
     uReflectionHeight: { value: number };
+    uMirrorDepth: { value: THREE.DepthTexture };
+    uMirrorScale: { value: number };
   };
   private readonly mirrorCamera = new THREE.PerspectiveCamera();
   private readonly plane = new THREE.Plane();
@@ -168,7 +172,9 @@ export class PlanarReflection {
 
   /** @param height 床の高さ */
   constructor(private readonly height: number) {
-    this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 2 });
+    // 深度も同じ反射パスから取得し、足元専用の再描画は増やさない。
+    const depthTexture = new THREE.DepthTexture(1, 1);
+    this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 2, depthTexture });
     // 離れた9点を直接平均すると発光帯が3本ずつ映るため、縮小画像間で補間する。
     this.target.texture.generateMipmaps = true;
     this.target.texture.minFilter = THREE.LinearMipmapLinearFilter;
@@ -177,6 +183,8 @@ export class PlanarReflection {
       uReflection: { value: this.target.texture },
       uReflectionMatrix: { value: this.textureMatrix },
       uReflectionHeight: { value: -1 },
+      uMirrorDepth: { value: depthTexture },
+      uMirrorScale: { value: 1 },
     };
   }
 
@@ -233,10 +241,11 @@ export class PlanarReflection {
       -1,
       (1 + e[10]) / e[14]
     );
-    this.clipPlane.multiplyScalar(2 / this.clipPlane.dot(this.q));
+    this.uniforms.uMirrorScale.value = this.clipPlane.dot(this.q);
+    this.clipPlane.multiplyScalar(2 / this.uniforms.uMirrorScale.value);
     e[2] = this.clipPlane.x;
     e[6] = this.clipPlane.y;
-    e[10] = this.clipPlane.z + 1 - 0.003;
+    e[10] = this.clipPlane.z + 1 - reflectionClipBias;
     e[14] = this.clipPlane.w;
 
     const previousTarget = renderer.getRenderTarget();
@@ -260,6 +269,29 @@ export class PlanarReflection {
     this.target.dispose();
   }
 }
+
+// 反射カメラの近面は床と平行な斜めのクリップ面。通常の near/far からの復元では、
+// カメラを引くと足元の反射までぼける。射影時の係数と床上の同じ画素の w で距離を近似する。
+const floorReflection = /* glsl */ `
+          float depth = texture2D(uMirrorDepth,uv).r - ${reflectionClipBias / 2};
+          float gap = depth*uMirrorScale*vReflectionUv.w;
+          vec3 nearby = textureLod(uReflection,uv,lod*.45).rgb;
+          // デスク下の LED も床に近い。発光部まで鮮明にすると靴を横切る白線になる。
+          float emitter = smoothstep(.31,.9,max(max(nearby.r,nearby.g),nearby.b));
+          float contact = (1.-smoothstep(.045,.46,gap))*(1.-emitter);
+          mirror = mix(mirror,nearby,contact);
+          weight = mix(weight,gloss*1.42,contact);
+          // 脚の上に浮くスポット光だけを圧縮する。RGB ごとに圧縮すると青い反射の芯が白くなる。
+          float peak = max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b);
+          vec3 radiance = mix(outgoingLight,vec3(peak),.61);
+          vec3 glare = max(radiance-.16,vec3(0.));
+          outgoingLight *= (min(radiance,vec3(.16))+glare/(1.+glare*2.3))/max(radiance,vec3(.0001));
+          mirror /= 1.+.17*mirror;`;
+
+// 明るい映り込みで天板の接触影を塗り戻さない。
+const deskReflection = /* glsl */ `
+          weight*=smoothstep(.817,.819,desk.y);
+          mirror*=deskVisibility;`;
 
 /**
  * そのカットで使う面にだけ映り込みを重ねる。粗い所ほどぼかし、斜めから見るほど強く映す（フレネル）
@@ -294,6 +326,7 @@ export const addPlanarReflection = <T extends THREE.MeshStandardMaterial>(
         `#include <common>
         uniform sampler2D uReflection;
         uniform float uReflectionHeight;
+        ${desktop ? "" : "uniform highp sampler2D uMirrorDepth; uniform float uMirrorScale;"}
         varying vec4 vReflectionUv;`
       )
       .replace(
@@ -306,10 +339,9 @@ export const addPlanarReflection = <T extends THREE.MeshStandardMaterial>(
           float facing = 1.-saturate(dot(normalize(vViewPosition),normal));
           float gloss = 1.-smoothstep(.15,.7,roughnessFactor);
           float fresnel = ${desktop ? ".049+.951*pow(facing,5.)" : ".23+.77*pow(facing,3.)"};
-          float weight = fresnel*gloss*${strength.toFixed(3)};
-          // 明るい映り込みで天板の接触影を塗り戻さない。
-          ${desktop ? "weight*=smoothstep(.817,.819,desk.y); mirror*=deskVisibility;" : ""}
-          outgoingLight = mix(outgoingLight,mirror,weight);
+          float weight = fresnel*gloss;
+          ${desktop ? deskReflection : floorReflection}
+          outgoingLight = mix(outgoingLight,mirror,saturate(weight*${strength.toFixed(3)}));
         }
         #include <opaque_fragment>`
       );

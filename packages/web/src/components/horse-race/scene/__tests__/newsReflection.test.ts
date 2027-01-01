@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { Mesh, PerspectiveCamera, Scene, WebGLRenderTarget, type WebGLRenderer } from "three";
+import { Mesh, PerspectiveCamera, Scene, Vector4, WebGLRenderTarget, type WebGLRenderer } from "three";
 import { PlanarReflection } from "../newsMaterials";
 
 const camera = new PerspectiveCamera(22, 16 / 9, 0.05, 60);
@@ -57,5 +57,33 @@ it("反射の描画が中断されてもカメラの描画先・影・セット�
   expect(renderer.setRenderTarget).toHaveBeenLastCalledWith(previous);
   expect(renderer.shadowMap.autoUpdate).toBe(true);
   expect(reflection.uniforms.uReflectionHeight.value).toBeLessThan(0);
+  reflection.dispose();
+});
+
+it("床と天板を切り替えても反射の深度から接地点と物体の高さを区別できる", () => {
+  const { perform, reflection, renderer } = fixture();
+  const { uMirrorDepth, uMirrorScale } = reflection.uniforms;
+  for (const [surface, width] of [
+    [0.82, 800],
+    [0.08, 1920],
+    [0.08, 375],
+  ]) {
+    reflection.setSize(width, 720);
+    perform(surface);
+    const mirror = renderer.render.mock.lastCall![1];
+    expect(uMirrorDepth.value).toBe(reflection.target.depthTexture);
+    const project = (height: number, z: number) =>
+      new Vector4(0.3, height + surface, z, 1)
+        .applyMatrix4(mirror.matrixWorldInverse)
+        .applyMatrix4(mirror.projectionMatrix);
+    const depth = (clip: Vector4) => 0.5 * (1 + clip.z / clip.w);
+    for (const z of [1.3, -0.6, -3]) {
+      const zero = depth(project(0, z));
+      for (const height of [0.005, 0.08, 0.4]) {
+        const clip = project(height, z);
+        expect((depth(clip) - zero) * uMirrorScale.value * clip.w).toBeCloseTo(height, 6);
+      }
+    }
+  }
   reflection.dispose();
 });
