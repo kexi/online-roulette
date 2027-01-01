@@ -1444,6 +1444,19 @@ it("ADが入場して右腕を振るとき、肘と前腕がポロシャツの�
   }
 });
 
+it("藤沢が着席しても踊っても、袖ぐりの下で上腕の布が身頃に入り込まない", () => {
+  const actor = cast.actors[1];
+  const blouse = actor.group.getObjectByName("StudioBlouse") as SkinnedMesh;
+  const { _cloth, uv } = blouse.geometry.attributes;
+  const panel = (i: number) => _cloth.getY(i) === 0;
+  // 同じメッシュの縫い目を共有する辺は接触として数えない。
+  const sleeve = (i: number) => !panel(i) && uv.getY(i) > 1 / 56 && uv.getY(i) < 21 / 56;
+  for (const pose of [sampleAction("program", 1.4), sampleAction("turn", 1.4), sampleFrame(dance, 363).actors[1]]) {
+    skinAt(actor, pose);
+    expect(piercesCloth(blouse, clothSurface(blouse, panel), sleeve)).toBe(false);
+  }
+});
+
 it("藤沢が両手を入れ替える瞬間も左の指先が右袖を貫かない", () => {
   for (const frame of [375.625, 375.75, 375.875, 376, 542.75, 543, 543.125, 543.375, 543.75]) {
     const mesh = danceAt(1, frame);

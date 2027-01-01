@@ -133,6 +133,10 @@ class Lift {
   tension = 0;
   release = 0;
   seamEase = 0.86;
+  underarm = 0;
+  acrossChest = 0;
+  forward = 0;
+  abduction = 0;
   readonly gravity = new Vector3();
   readonly pull = new Vector3();
   private readonly world = new Quaternion();
@@ -169,6 +173,13 @@ class Lift {
     // 腕を胸の前で交差させると三角筋が後ろへ張るので、袖の絞りを弱める。
     this.release = Math.max(0, -this.rise);
     const outward = Math.sign(this.arm.start.x) * direction.x;
+    // 肘を前に出すと脇の縫い代が胸と上腕の間で畳まれる。挙上角だけでは
+    // 胸の前で腕を交差した姿勢と、真横に張った姿勢を区別できない。
+    this.underarm =
+      Math.max(this.arm.deskRest, this.tucked * (1 - smoothstep(outward, 0.44, 0.68))) * (1 - this.extended);
+    this.acrossChest = this.underarm * smoothstep(-outward, -0.2, 0.3) * smoothstep(direction.z, -0.04, 0.4);
+    this.forward = this.acrossChest * smoothstep(direction.z, 0.61, 0.76);
+    this.abduction = (1 - this.extended) * smoothstep(outward, 0.35, 0.72);
     this.tension =
       smoothstep(outward, -0.28, 0.15) * smoothstep(direction.z, 0.06, 0.45) * smoothstep(this.release, 0.002, 0.015);
     this.fall = loose * this.tucked * (0.17 + 0.83 * smoothstep(-direction.y, 0.75, 0.97));
@@ -231,7 +242,7 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
   const drape = Array.from({ length: 14 }, (_, i) => {
     const t = i / 14;
     const arc = Math.sin(Math.PI * t);
-    const settle = smoothstep(i, -0.5, 3) * (1 - smoothstep(i, 2.6, 13.8));
+    const settle = smoothstep(i, 0, 3.05) * (1 - smoothstep(i, 1.7, 11.3));
     return { arc, pull: arc * arc * (1 - smoothstep(t, 0.38, 0.62)), settle };
   });
   const seam = new Vector3(),
@@ -249,7 +260,7 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
       const high = smoothstep(top, -0.48, 0.96);
       const under = smoothstep(-top, 0.3, 1);
       const slack = lift.loaded * (1 - lift.reach) * smoothstep(front, -0.3, 0.5) * smoothstep(-top, -0.1, 0.8);
-      const tucked = lift.tucked * smoothstep(-top, -0.08, 0.78);
+      const tucked = lift.tucked * smoothstep(-top, -0.08, 0.78) * (1 - 0.66 * lift.underarm);
       const span = seam.distanceTo(upper);
       across.set(
         side * (0.025 + high * (0.049 - 0.006 * lift.fall) - 0.017 * lift.reach - 0.044 * tucked + 0.012 * slack),
@@ -258,7 +269,9 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
           lift.reach * 0.012 -
           0.008 * tucked -
           0.014 * slack,
-        front * 0.02 * (1 - 0.66 * tucked) * (1 - 0.91 * extended) + 0.006 * tucked + 0.018 * slack
+        front * (0.02 + 0.012 * lift.underarm) * (1 - 0.66 * tucked) * (1 - 0.91 * extended) +
+          0.006 * tucked +
+          0.018 * slack
       );
       across.clampLength(0, 0.56 * span);
       slope
@@ -272,6 +285,15 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
       const taut = Math.max(0.51, extended * 0.83, tuckedEdge * 0.91, lift.reach * under * 0.73);
       slope.lerp(delta.subVectors(upper, seam).multiplyScalar(0.33), taut);
       across.lerp(delta, tuckedEdge * 0.68 + lift.reach * under * 0.41);
+      // 袖ぐりと上腕の両側で接線を変える。片方だけを押すと、挙手で肩先が
+      // くびれ、腕を胸に寄せたときは脇の縫い目が裏返る。
+      across.y += lift.abduction * 0.012 * high;
+      slope.y += lift.abduction * 0.011 * under;
+      const wrap = lift.acrossChest * smoothstep(-top, -0.25, 0.65);
+      across.x += side * 0.06 * wrap * (1 - front);
+      across.y += (-0.015 + 0.05 * front) * wrap;
+      across.z += 0.046 * wrap;
+      slope.z -= 0.052 * lift.forward * smoothstep(-top, -0.42, 0.71);
       const pleated = extended * smoothstep(top, -0.18, 0.55);
       const drop = lift.fall * high;
       const rear = lift.tension * rearWeight;
@@ -296,7 +318,7 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
         // 腕と体側が近づくと縫い代が潰れる。脇底を水平に渡さず、
         // 短くなった分を袖の内側へ折り込んで三角形の反転を抑える。
         const { arc, pull } = drape[i];
-        const inset = 0.006 * tucked * arc;
+        const inset = 0.006 * tucked * arc * (1 - lift.underarm);
         const fall = drop * arc;
         const flatten = rear * pull;
         panel.x += side * (0.5 * inset + 0.0039 * fall - 0.0148 * flatten);
@@ -328,9 +350,9 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
     const fixed = extended === 1;
     if (fixed) return;
     // 先に縦糸を配り、その後で鎖骨側に傾斜をつける。先に下げると袖山のひだまで伸びてしまう。
-    const relaxed = 0.011 * lift.arm.deskRest * lift.tucked;
-    for (const { ids, top } of columns) {
-      const settle = relaxed * smoothstep(top, -0.48, 0.96);
+    const relaxed = 0.0113 * lift.arm.deskRest * lift.tucked;
+    for (const { ids, top, front } of columns) {
+      const settle = relaxed * smoothstep(top, -0.48, 0.96) * (1 - 0.77 * smoothstep(Math.abs(front), 0.025, 0.425));
       arc[0].fromBufferAttribute(position, ids[0]);
       for (let i = 1; i < arc.length; i++) {
         arc[i].fromBufferAttribute(position, ids[i]);
@@ -352,7 +374,7 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
   let lastPull = 0;
   const finish = () => {
     const extended = lift.extended;
-    const tension = lift.raised * (1 - 0.28 * lift.loaded);
+    const tension = lift.raised * (1 - 0.28 * lift.loaded) * (1 - 0.28 * lift.abduction * (1 - lift.reach));
     const shade = Math.round(tension * 127);
     const refresh = shade !== lastPull;
     lastPull = shade;
@@ -389,28 +411,37 @@ function sleeveCap(mesh: SkinnedMesh, rings: { samples: { id: number; phi: numbe
       // 部分は小さく寄せ、袖ぐりに沿う一本の硬い角にならないようにする。
       const flank = smoothstep(Math.abs(front), 0.1, 0.78);
       const ripple = Math.sin(6.5 * front + side) + 0.42 * Math.cos(4 * front);
-      const soft = lift.arm.deskRest * 0.56;
+      const soft = lift.arm.deskRest * 0.68;
       // 肩先の返りをやや高く残し、脇に向かって徐々に寝かせる。
       const crown = 0.00628 - 0.00149 * flank;
-      const height = (crown + 0.00055 * lift.raised + 0.00042 * ripple) * (1 - extended) * (1 - 0.75 * lift.loaded);
-      const peak = 5.21 + 0.7 * lift.raised + 0.32 * ripple + 1.37 * flank;
+      const height =
+        (crown + 0.00055 * lift.raised + (0.00042 - 0.00118 * soft) * ripple) *
+        (1 - extended) *
+        (1 - 0.75 * lift.loaded) *
+        (1 - 0.49 * lift.abduction) *
+        (1 - 0.105 * soft);
+      const peak = 5.21 + 0.7 * lift.raised + (0.32 - 0.63 * soft) * ripple + 1.37 * flank;
       const pinch = (1 - (0.46 + 0.12 * lift.tucked * smoothstep(front, 0.04, 0.68)) * flank) * height;
       const rear = smoothstep(-front, 0.28, 0.88);
+      const seam = 1 - 1.08 * soft * smoothstep(Math.abs(front), 0.05, 0.55);
       for (let i = 2; i < 14; i++) {
-        const u = (i - peak) / (1.26 + 0.086 * lift.tucked);
-        const crest = Math.exp(-((u / 0.95) ** 2)) - 0.136 * Math.exp(-(((u + 1.54) / 1.23) ** 2));
+        const u = (i - peak) / (1.26 + 0.086 * lift.tucked + 0.36 * lift.abduction + 0.34 * soft);
+        const crest =
+          Math.exp(-((u / (0.95 + 0.37 * soft)) ** 2)) - (0.136 - 0.13 * soft) * Math.exp(-(((u + 1.54) / 1.23) ** 2));
         const phase = 19 * front + side + 0.7 * Math.sin(5 * front + side) + 0.58 * u;
         const bias = Math.sin(phase) - 0.27 * Math.cos(2 * phase);
         const gather =
-          (0.00213 + 0.00089 * (1 - extended) + 0.0014 * soft) *
-          (0.15 + 0.85 * flank + 0.16 * soft) *
+          (0.00213 + 0.00089 * (1 - extended) + 0.0003 * soft) *
+          (0.15 + 0.85 * flank + 0.09 * soft) *
           bias *
           Math.exp(-(((u - 0.9) / 2.25) ** 2));
         const fold = 0.00127 * flank * Math.exp(-(((u - 3.6 * top) / 1.18) ** 2));
         panel.fromBufferAttribute(position, ids[i]);
         panel.addScaledVector(
           normal,
-          weight * (1 - 0.43 * rear) * (pinch * crest + (gather - fold) * (1 - 0.3 * lift.tucked))
+          weight *
+            (1 - (0.43 + 0.51 * (1 - extended)) * rear) *
+            (pinch * seam * crest + (gather - fold) * (1 - 0.3 * lift.tucked - 0.38 * soft))
         );
         position.setXYZ(ids[i], panel.x, panel.y, panel.z);
       }
@@ -668,6 +699,13 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
     const bend = MathUtils.clamp(1 - upper.dot(lower), 0, 1);
     const deepBend = upper.dot(lower) < -0.25;
     const resting = gathered ? arm.deskRest * bend : 0;
+    const draped = gathered
+      ? (1 - lift.extended) *
+        Math.max(
+          lift.underarm,
+          bend * (1 - 0.64 * lift.abduction) * smoothstep(lift.raised, 0.055, 0.35) * (1 - lift.reach)
+        )
+      : 0;
     const tissue: TissueState | undefined = body?.userData.tissue;
     const muscle = tissue?.arms[sign < 0 ? 0 : 1];
     const extended = gathered ? lift.extended : 0;
@@ -763,13 +801,19 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       const draw = smoothstep(i, 36, 46) * (1 - band);
       // 机で支えた袖は肘の周りに余った布を寄せる。袖口まで絞るとギャザーと段差ができる。
       const compressionAtDesk = resting ? resting * smoothstep(i, 13, 28) * (1 - smoothstep(i, 35, 49)) : 0;
+      // 脇下で余った幅を上腕のひだへ逃がす。肘や袖口まで詰めると
+      // 腕を曲げるたびに前腕のギャザーが動いてしまう。
+      const shrink = draped ? draped * smoothstep(i, 6, 14) * (1 - smoothstep(i, 20, 32)) : 0;
+      const inner = lift.underarm * shrink;
+      const upperGap = inner && i < 24 ? 0.035 * smoothstep(lift.acrossChest, 0, 0.7) : 0;
       const fullness =
         0.036 -
         0.0035 * band -
         (0.0046 + 0.00085 * smoothstep(i, 49, 54)) * cuffEase +
         envelope * (0.025 - 0.017 * taper + 0.002 * gather - 0.0029 * tension - 0.005 * droop - 0.0035 * pull) -
         0.007 * draw -
-        0.013 * compressionAtDesk;
+        0.013 * compressionAtDesk -
+        0.0054 * shrink;
       // 脇に残った布が袖下を支える。肘の先では手首に向かってなだらかに絞る。
       const underarm = 0.013 * Math.exp(-(((i - 8) / 4.4) ** 2));
       const forearmLift = 0.011 * Math.exp(-(((i - 41) / 5.7) ** 2));
@@ -782,7 +826,8 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
             0.0048 * tension -
             0.0035 * pull +
             extended * (underarm + 0.008 * pull - forearmLift)) -
-        0.001 * compressionAtDesk;
+        0.001 * compressionAtDesk -
+        0.0045 * shrink;
       const cap =
         extended * 0.0035 * Math.exp(-(((i - 16) / 6) ** 2)) + stretched * 0.012 * Math.exp(-(((i - 16) / 8.6) ** 2));
       // 肘を境に別々に絞ると、袖下に水平な棚が残る。余りを肘の手前から
@@ -800,17 +845,17 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       const bulge = muscle
         ? MathUtils.lerp(muscle.shoulder, muscle.upperArm, smoothstep(i, 11, 21)) * (1 - smoothstep(i, 24, 32))
         : 0;
-      const liningRadius = ring.liningRadius + bulge;
+      const liningRadius = ring.liningRadius + bulge - 0.0022 * shrink;
       // 垂れた袖では重力の方向が袖の軸に重なる。斜めの折り目をそのまま
       // 伸ばすと肘を曲げた瞬間に上腕を一周する輪になる。
-      const diagonal = (0.13 + 0.87 * extended) * (1 - smoothstep(Math.abs(pressure), 0.26, 0.85));
+      const diagonal = (0.13 + 0.87 * extended + 0.33 * shrink) * (1 - smoothstep(Math.abs(pressure), 0.26, 0.85));
       const compression = bend * Math.exp(-(((i - 32) / 6) ** 2));
       // 上腕が下がると、袖山に寄せた余りは肘へ向かう縦ひだになる。
       // 芯線を横断するしわを強めると輪状の段が残るので、縦糸に沿わせる。
       const loose = (1 - extended) * smoothstep(i, 8, 16) * (1 - smoothstep(i, 24, 35));
       const padding = 0.037 * smoothstep(i, 18, 24) * (1 - smoothstep(i, 41, 46));
       const forearmGap = 0.035 * smoothstep(i, 35, 40) * (1 - smoothstep(i, 46, 49));
-      const hangingPleat = lift.tucked * smoothstep(i, 11, 15) * (1 - smoothstep(i, 31, 40));
+      const hangingPleat = (lift.tucked + 0.88 * shrink) * smoothstep(i, 11, 15) * (1 - smoothstep(i, 31, 40));
       const contactRadius = gathered
         ? MathUtils.lerp(lift.radius + 0.0022, 0.0268, cuffEase)
         : lift.radius + (lining ? 0.001 : 0.004);
@@ -886,7 +931,7 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
             // 袖の上半分を裏地の半径で切り揃えると、腕に触れた所で斜めの山が途切れる。
             // 接触している側でも外向きの折り目を残し、谷だけを滑らかに押し戻す。
             // 山の片側で急にゼロに切ると、斜めの谷に沿って頂点ごとに法線が折れる。
-            const raisedFold = bias + elbowGathers + 0.7 * fluting;
+            const raisedFold = bias + elbowGathers + 0.7 * fluting + 1.1 * shrink * sample.creases;
             liftOff = 0.5 * (raisedFold + Math.hypot(raisedFold, 0.004));
           }
           free -= 0.008 * hang * lateral + 0.002 * loose + 0.0038 * tension;
@@ -1024,7 +1069,16 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           p.addScaledVector(outward, hanging * (armRadius + gap - radius - sample.turn));
           p.addScaledVector(upper, hanging * drop);
         }
-        if (gathered) p.addScaledVector(lift.gravity, fall).addScaledVector(ring.axis, -pressure * fall);
+        if (gathered) {
+          p.addScaledVector(lift.gravity, fall).addScaledVector(ring.axis, -pressure * fall);
+          if (inner) {
+            // 腕が胸を横切ると押さえられる面は袖の内側から背面へ移る。
+            const toward = radial.dot(shoulderOut) + 1.45 * lift.acrossChest * radial.dot(shoulderFront);
+            const press = inner * smoothstep(-toward, 0.21, 0.82);
+            p.addScaledVector(shoulderOut, (0.0095 + 0.001 * lift.acrossChest) * press);
+            p.addScaledVector(shoulderFront, (0.018 * lift.acrossChest + 0.024 * lift.forward) * press);
+          }
+        }
         if (tuck) {
           // 折り返しの表と裏を同じ断面から起こす。各輪の接線で別々に
           // 押し出すと、肩を回したときに薄い縁が裏返ってしまう。
@@ -1053,6 +1107,9 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           // すると肩から上腕へ急な段ができるので、脇底まで一緒に下ろす。
           const lowerSide = smoothstep(lift.gravity.dot(radial), 0.08, 0.93);
           p.addScaledVector(lift.gravity, slack * (0.014 - lift.reach * 0.004 - 0.009 * lowerSide));
+          // 胸側の逃げを設けると上腕の背面が内側へ寄る。肘から遠い列でも
+          // 腕に当たった分だけ押し戻し、前腕と接していない列はそのまま残す。
+          if (upperGap) clearElbow(upper, -1, upperGap);
           const bentElbow = padding > 0 && bend > 0.02;
           if (bentElbow) {
             const passes = deepBend ? 12 : 2;
@@ -1596,8 +1653,11 @@ export class SleeveFit {
         } of gussets) {
           // 背中側まで脇を畳み切ると、肩甲骨から袖の間に谷が残る。
           const relax = lift.arm.deskRest * 1.3;
+          // 袖側だけで布を畳むと身頃を横切って暗い段差ができるので、
+          // 前身頃も同じ荷重で脇の奥へ引き込む。
+          const close = lift.underarm * 1.3;
           const slackBack = blade * lift.release;
-          const tuck = inset * lift.tucked;
+          const tuck = inset * lift.tucked * (1 + 0.217 * close);
           const ease = rear * (1 - lift.extended);
           const slack = front * lift.loaded * (1 - lift.reach);
           const pull = gusset * lift.extended * (1 - lift.reach);
@@ -1606,7 +1666,8 @@ export class SleeveFit {
             position.getX(i) +
               dx * lift.reach -
               tuck * (1 - 0.94 * smoothstep(clavicle * slackBack, 0, 0.0029)) +
-              Math.sign(lift.arm.start.x) * (ease + 0.007 * slack + 0.002 * pull + 0.005 * front * relax),
+              Math.sign(lift.arm.start.x) *
+                (ease + 0.007 * slack + 0.002 * pull + (0.005 * relax - 0.0092 * close) * front),
             position.getY(i) +
               dy * lift.reach +
               0.006 * pull +
@@ -1622,7 +1683,8 @@ export class SleeveFit {
               dart * (0.4 + 0.6 * lift.raised) +
               0.009 * slack +
               0.006 * front * lift.tucked +
-              (0.006 * front + rested) * relax
+              (0.006 * front + rested) * relax +
+              (0.01 * close - 0.034 * lift.acrossChest - 0.003 * lift.forward) * front
           );
         }
         for (const head of heads) head.shape();
