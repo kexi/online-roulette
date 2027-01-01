@@ -2,7 +2,7 @@ import { Bone, BufferAttribute, Group, MathUtils, Matrix4, SkinnedMesh, Vector3 
 import type { ClothDetail } from "./newsMotionBudget";
 import { clothHistory } from "./newsClothHistory";
 import { jacketFit } from "./newsJacketFit";
-import { suitDrape, type InseamSample } from "./newsTrouserFit";
+import { suitDrape, trouserKnees, type InseamSample } from "./newsTrouserFit";
 import { crewKnit } from "./newsCrewKnit";
 import { crewCollar } from "./newsCrewCollar";
 import { changedClothNormals } from "./newsClothNormals";
@@ -414,10 +414,7 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
     const length = cut.getW(i);
     // 着席の型紙を伸ばしたとき、畳んだままの膝裏の法線が真下を向く。
     // 股ぐりと同じ面積加重を使うが、膝を股ぐりの張力で引かない。
-    turn[i] =
-      (1 - smoothstep(Math.abs(length - 0.344), 0.071, 0.115)) *
-      (1 - smoothstep(cut.getY(i), -0.38, 0.28)) *
-      (suit ? 1 : 0.48);
+    turn[i] = (1 - smoothstep(Math.abs(length - 0.344), 0.076, 0.111)) * (1 - smoothstep(cut.getY(i), -0.5, -0.08));
     const side = Math.abs(rest.getX(i) - hip.x);
     gain[i] = suit
       ? (1 - smoothstep(side, 0.055, 0.08)) * smoothstep(length, 0.425, 0.485) * (1 - smoothstep(length, 0.696, 0.76))
@@ -458,15 +455,14 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
   // 単一ボーンで動く点まで、同じ逆行列を頂点ごとに計算しない。
   const rigid = new Map<number, Matrix4>();
   const { skinWeight, skinIndex } = mesh.geometry.attributes;
-  if (suit)
-    for (const node of shaded) {
-      const blended = skinWeight.getY(node.i) !== 0;
-      if (blended) continue;
-      const bone = skinIndex.getX(node.i);
-      const inverse = rigid.get(bone) ?? new Matrix4();
-      rigid.set(bone, inverse);
-      node.inverse = inverse;
-    }
+  for (const node of shaded) {
+    const blended = skinWeight.getY(node.i) !== 0;
+    if (blended) continue;
+    const bone = skinIndex.getX(node.i);
+    const inverse = rigid.get(bone) ?? new Matrix4();
+    rigid.set(bone, inverse);
+    node.inverse = inverse;
+  }
   return (palette: Matrix4[]) => {
     for (const { i, point } of support) pose.read(point, i, palette);
     if (drape) {
@@ -700,6 +696,7 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
   const torso = skeleton.getBoneByName("Torso")!;
   const pants = garments.find(mesh => mesh.name === "StaffPants" || mesh.name === "Trousers");
   const inseam = pants && trouserInseam(pants, hip);
+  const bend = pants && trouserKnees(pants);
   const updateTorsoPalette = () => {
     root.copy(torso.matrixWorld).invert();
     skeleton.bones.forEach((bone, i) =>
@@ -746,8 +743,10 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
     }
     collar?.(palette);
     knit?.drape();
+    bend?.();
     for (const update of finish) update();
     inseam?.(palette);
+    bend?.shade();
     shoulder?.normals();
     knit?.finish();
   };

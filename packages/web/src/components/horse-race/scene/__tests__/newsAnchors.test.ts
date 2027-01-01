@@ -968,6 +968,61 @@ it("杉浦のスラックスは着座から伸ばした膝の皺に裏面まで�
   actor.dispose();
 });
 
+it.each(["main", "AD"] as const)("%sのズボンは曲げた膝の皺が左右で入れ替わり、着座で膝裏が潰れない", async role => {
+  const actor = await buildActor(role);
+  const crew = role === "AD";
+  const pants = mesh(actor.group, crew ? "StaffPants" : "Trousers") as THREE.SkinnedMesh;
+  const { position, restPosition: rest, _cloth: cut, uv1 } = pants.geometry.attributes;
+  // 開脚で動く内側の縫い代を皺と数えず、前外側の引き皺を立位と比べる。
+  actor.update(1 / 30, sampleAction("stand", 0, crew), studioAir);
+  const standing = position.array.slice();
+  const fold = (side: number) => {
+    let peak = 0;
+    for (let i = 0; i < cut.count; i++) {
+      const crease =
+        uv1.getX(i) === side && cut.getX(i) * side > 0 && cut.getY(i) > 0.3 && cut.getW(i) > 0.35 && cut.getW(i) < 0.42;
+      if (!crease) continue;
+      const dx = position.getX(i) - standing[3 * i];
+      const dz = position.getZ(i) - standing[3 * i + 2];
+      peak = Math.max(peak, dx * cut.getX(i) + dz * cut.getY(i));
+    }
+    return peak;
+  };
+  actor.clothClock.requested = "sample";
+  actor.update(1 / 30, sampleFrame(dance, 375).actors[crew ? 2 : 0], studioAir);
+  expect(fold(-2)).toBeGreaterThan(0.002);
+  expect(fold(2)).toBeLessThan(0.0001);
+  actor.clothClock.requested = "follow";
+  actor.update(1 / 30, sampleFrame(dance, 388).actors[crew ? 2 : 0], studioAir);
+  expect(fold(-2)).toBeLessThan(0.0001);
+  expect(fold(2)).toBeGreaterThan(0.0005);
+
+  actor.clothClock.requested = "full";
+  actor.update(1 / 30, sampleAction("sit", 2.8, crew), studioAir);
+  actor.group.updateMatrixWorld(true);
+  for (const side of [-2, 2]) {
+    const joint = pants.skeleton.getBoneByName(side < 0 ? "KneeR" : "KneeL")!.getWorldPosition(new THREE.Vector3());
+    let rear = Infinity,
+      palm = 0;
+    for (let i = 0; i < cut.count; i++) {
+      const near = uv1.getX(i) === side && Math.abs(cut.getW(i) - 0.355) < 0.014;
+      if (!near) continue;
+      const back = cut.getY(i) < -0.985;
+      if (back) {
+        const p = pants.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(pants.matrixWorld);
+        rear = Math.min(rear, p.distanceTo(joint));
+      }
+      const front = cut.getY(i) > 0.7;
+      if (front)
+        palm = Math.max(palm, Math.abs(position.getY(i) - rest.getY(i)), Math.abs(position.getZ(i) - rest.getZ(i)));
+    }
+    expect(rear).toBeGreaterThan(0.082);
+    expect(rear).toBeLessThan(0.105);
+    expect(palm).toBeLessThan(0.0001);
+  }
+  actor.dispose();
+});
+
 it.each(["main", "AD"] as const)("%sの開脚で股ぐりの陰影が裏返らない", async role => {
   const actor = await buildActor(role);
   const crew = role === "AD";
