@@ -756,7 +756,11 @@ const suiting = (merino: boolean) => /* glsl */ `
   }
   diffuseColor.rgb *= fleece * (1.+nap+.075*fine)*joined*(1.-.17*armhole-.32*rim+.145*roll+.28*pick);
   if(skirt>.5){
-    float fold=exp(-abs(vCut.w-.014)*480.);
+    // 縫い目を一定の画素幅にすると引きでは太い帯になるので、実寸の幅を保って画素内で平均する。
+    float edgeSpan = clamp(.5*fwidth(vCut.w),.0001,.005);
+    float foldWidth = length(vec2(.0022,edgeSpan));
+    float fold = (.0022/foldWidth)*exp(-abs(vCut.w-.014)/foldWidth);
+    fold *= 1.-.71*smoothstep(.00038,.0012,edgeSpan);
     float band=1.-smoothstep(.040,.054,vCut.y);
     float wrap = smoothstep(.015,.12,-p.z);
     // 型紙の前中心から背中のベンツまで、左右で別の織り柄を使う。
@@ -816,9 +820,15 @@ const suiting = (merino: boolean) => /* glsl */ `
     float allowance = .012*pow(overlap,1.6)-step(0.,p.x)*.006*sin(3.14159265*overlap);
     float vent = (1.-smoothstep(.0008,.0028,abs(abs(p.x)-allowance)))*wrap;
     float lining = gl_FrontFacing ? 1. : .15;
-    float facingHem = 1.-smoothstep(.0001,.003,abs(vCut.w-.0016));
+    float seamY = vCut.y-.049;
+    float beltSeam = (.002/foldWidth)*exp(-abs(seamY)/foldWidth);
+    float belowBand = smoothstep(.002,.012,seamY)*(1.-smoothstep(.025,.104,seamY));
+    // 帯そのものは背面が濃いが、帯のすぐ下は前と同じようには沈まない。
+    float waist = mix(-.173,.12,smoothstep(.072,.254,panelUV.x));
+    float fuzzSheen = .052*grazing*reliefVisible;
     float tucked = smoothstep(-.009,.141,-p.z);
-    diffuseColor.rgb *= lining*(1.-.24*fold-.414*tucked*band-.11*seam-.22*vent+.14*facingHem);
+    diffuseColor.rgb *= lining*(1.-.24*fold-.414*tucked*band-.11*seam-.22*vent);
+    diffuseColor.rgb *= 1.-.14*beltSeam+waist*belowBand+fuzzSheen;
     detail.a -= .13*vent;
     detail.a -= .15*fold;
   }
@@ -1022,6 +1032,25 @@ const skirtShadow = /* glsl */ `
   float clothFacing = abs(dot(normalize(vNormal),normalize(vViewPosition)));
   float relief = .118*smoothstep(5.,22.,curvature)-.395*smoothstep(.65,20.,-curvature);
   outgoingLight *= 1.+bend*(.4+.6*clothFacing)*relief;
+  // 柄を再び強めると引きで斑点が戻る。正対した布の画素幅でひだの陰影だけを補う。
+  float foldPitch = abs(dFdy(vViewPosition.y/vViewPosition.z))*vViewPosition.z;
+  float distant = smoothstep(.00267,.00435,foldPitch);
+  float crest = curvature - mix(2.7,2.41,distant);
+  float profile = crest/length(vec2(4.7,crest));
+  float flare = smoothstep(.207,.392,vCut.y)*smoothstep(.001,.021,vCut.w);
+  // 肌から離れて張った山と畳まれた谷では、布が拾う光の幅が違う。
+  float billow = clamp(dot(normalize(vNormal),vRestView+vViewPosition)*12.,-1.,1.);
+  float strength = (.13+.125*distant)*(1.-.185*billow);
+  float folds = profile*(1.+.206*min(profile,0.));
+  outgoingLight *= 1.+strength*folds*flare*smoothstep(.13,.88,clothFacing);
+  // 色にだけ陰をつけると裾の反射が平らに残る。折り返した山と裏側を別に扱う。
+  float border = clamp(.5*fwidth(vCut.w),.0001,.005);
+  // 解像しない折り返しでは裏と表が一画素に重なる。裏を強めたままだと黒い線になる。
+  float resolvedHem = 1.-smoothstep(.00082,.00256,foldPitch);
+  float rimCenter = mix(.00237,.0037,resolvedHem);
+  float lip = 1.-smoothstep(.0004,.00355+border,abs(vCut.w-rimCenter));
+  float underside = 1.-smoothstep(-border,.0024+border,vCut.w);
+  outgoingLight *= 1.+(.157+.124*resolvedHem)*lip-(.024+.287*resolvedHem)*underside;
 `;
 
 const fabricLight = (shirt: boolean, silk: boolean, polo: boolean, shortSleeve: boolean) => /* glsl */ `
