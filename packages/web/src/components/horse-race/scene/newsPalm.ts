@@ -124,7 +124,12 @@ export const palmPattern = /* glsl */ `
     float shortEdge = .032*smoothstep(-1.,0.,uPalmVariation);
     float tip = smoothstep(.70,.91,y+.21*x*x+.041*x+drift+.017*sin(11.*x+uPalmVariation)-shortEdge);
     float ridge = sin(46.*x+.67*sin(13.*x+y)+uPalmVariation+.21*sin(9.*y+16.*x));
-    float fine = ridge*(1.-smoothstep(.04,.24,fwidth(x)));
+    #ifdef NEWS_CREW_SKIN
+      // 爪の縦筋が画素より細くなる寄りでは、手を回すたびに明暗が入れ替わる。
+      float fine = ridge*(.64+4.*drift)*(1.-smoothstep(.032,.073,fwidth(x)));
+    #else
+      float fine = ridge*(1.-smoothstep(.04,.24,fwidth(x)));
+    #endif
     vec3 nailBed = mix(hand*vec3(1.055,.822,.943),vec3(.77,.447,.407),.27);
     nailBed *= 1.+.007*fine-.052*x*x+.016*y;
     nailBed = mix(nailBed,vec3(.91,.818,.737),.135*crescent+(.396+.56*drift)*tip);
@@ -132,11 +137,24 @@ export const palmPattern = /* glsl */ `
     float freeEdge = smoothstep(.48,.83,y);
     float rim = groove(d+.095,.094)*freeEdge;
     nailBed = mix(nailBed,vec3(.89,.79,.67),.28*rim);
-    hand *= 1.-vec3(.063,.132,.115)*recess+.022*cuticle;
+    #ifdef NEWS_CREW_SKIN
+      // 爪床の中央は透け、皮膚を離れた先端だけは白く見える。
+      // 面全体を磨くと照明を正面で拾ったときに白く抜ける。
+      float edge = groove(d+.07,.088)*base;
+      nailBed = mix(nailBed,vec3(.86,.761,.672),.093*crescent+.224*tip+.19*rim);
+      nailBed *= 1.+.002*fine-.062*edge-.071*x*x;
+      hand *= 1.-vec3(.12,.208,.18)*recess+.031*cuticle;
+    #else
+      hand *= 1.-vec3(.063,.132,.115)*recess+.022*cuticle;
+    #endif
     hand = mix(hand,nailBed,nail);
     detail.a = mix(detail.a-.21*recess+.088*cuticle,.68-.137*x*x+.011*fine+.18*rim,nail);
     float polish = .254+.048*sin(.098*vPalm.x+.061*vPalm.y+uPalmVariation);
     detail.b = mix(detail.b+.083*recess,polish+.027*fine+.069*tip-.069*rim+.054*x*x,nail);
+    #ifdef NEWS_CREW_SKIN
+      detail.a += .04*cuticle-.073*recess+nail*(-.002*fine+.059*rim-.073*x*x);
+      detail.b += nail*(-.042-.015*fine+.033*edge);
+    #endif
   }
   float pad(vec2 p, vec2 size) {
     vec2 q = p/size;
@@ -212,7 +230,7 @@ export const palmPattern = /* glsl */ `
       float transverse = y-7.3+.11*x+.003*x*x+.78*sin(.17*x)+bend;
       float wristFold = back*(span(x,-29.,27.)*groove(transverse,1.04)
         +.65*span(x,-17.,24.)*groove(transverse-5.2-.13*x+.46*sin(.29*x),.72));
-      hand *= 1.+vec3(.043,-.018,-.031)*roll-vec3(.079,.135,.122)*(1.04*wristFold+.91*padFold);
+      hand *= 1.+vec3(.043,-.018,-.031)*roll-vec3(.079,.135,.122)*(.96*wristFold+.88*padFold);
       detail.a += .168*roll-.238*padFold-.24*wristFold;
       // 指背と母指球の鋭い反射だけを散らす。手首の柔らかな光沢は残す。
       float pressure = max(digit*(.72+.28*back),pad(vec2(x-36.,y-47.),vec2(23.,29.))*smoothstep(1.,22.,y));
@@ -224,7 +242,13 @@ export const palmPattern = /* glsl */ `
       hand *= 1.+vec3(.029,-.074,-.061)*heads+.042*bank;
       detail.a += .18*heads+.084*bank;
       detail.b += .15*heads-.053*bank;
-      wrinkle *= 1.71;
+      // 手の側面や指腹を正面の掌と同じ濃さにすると、指を曲げたときに節が黒く固まる。
+      float contact = smoothstep(-.47,.42,vPalm.z)*smoothstep(1.,19.,y);
+      float relief = contact*(.15*grain-depth*(.425-.20*palm));
+      hand *= 1.+.34*relief-.025*contact;
+      detail.a += .36*relief;
+      detail.b += contact*(.256+.109*blush)+.29*relief;
+      wrinkle *= 1.65;
     #endif
     hand *= 1.+.047*dorsal*tendon - network*vec3(.134,.026,.003)
           - knuckle*vec3(.016,.091,.085) - vec3(.076,.124,.113)*wrinkle*(.82+.4*maturity);
