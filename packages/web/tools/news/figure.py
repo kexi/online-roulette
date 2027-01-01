@@ -739,16 +739,10 @@ def fit_figure(body):
         offset = unit(radius) * [0.053 if body.female else 0.059, 0.063]
         garment[near, 0] += bias * (offset[:, 0] - radius[:, 0])
         garment[near, 2] += bias * (offset[:, 1] - radius[:, 1])
-        # A level hem floats above the heel and collides with the instep.
-        # Ease the front over the laces and allow the back to hang lower.
+
         def cuffs(ids):
-            u = unit(garment[ids][:, [0, 2]] - ankle[[0, 2]])
-            face, flank = u[:, 1], side * u[:, 0]
-            if body.crew:
-                drape = 0.096 + 0.0066 * face + 0.0105 * face**2
-            else:
-                drape = 0.092 + 0.0119 * face**2 + 0.0057 * face**3
-            return body.origin[1] + drape + 0.002 * flank * (1 - 1.5 * face)
+            radial = unit(garment[ids][:, [0, 2]] - ankle[[0, 2]])
+            return trouser_drop(body, side, radial)
 
         cut = cuffs(near)
         old = body.origin[1] + 0.102 + 0.054 * (garment[near, 2] - ankle[2])
@@ -763,7 +757,115 @@ def fit_figure(body):
         relief = fold * np.clip(1.25 * direction[:, 1], 0, 1)
         garment[near, 0] += relief * direction[:, 0]
         garment[near, 2] += relief * direction[:, 1]
+        if body.crew:
+            # The trainer has a raised heel counter. Leave enough clearance
+            # for the inner turn when the foot rolls under a planted shin.
+            garment[near, 2] -= 0.0066 * bias**2 * np.maximum(-direction[:, 1], 0) ** 4
+        else:
+            # The vamp is well ahead of the ankle. Without extra length here,
+            # only a sharply arched hem can clear the laces.
+            garment[near, 2] += 0.0054 * bias**2 * np.maximum(direction[:, 1], 0) ** 3
     return trouser_pattern(body, rest, garment, panel, binding, blend)
+
+
+def trouser_drop(body, side, radial):
+    # A level hem floats above the heel and collides with the instep.
+    face, flank = radial[:, 1], side * radial[:, 0]
+    if body.crew:
+        drape = 0.100 + 0.0054 * face + 0.0079 * face**2
+    else:
+        # The welt at the instep rises above the vamp when the toe lifts.
+        drape = 0.098 + 0.0046 * face + 0.006 * face**2 + 0.0009 * np.maximum(face, 0) ** 4
+    return body.origin[1] + drape + 0.002 * flank * (1 - 1.5 * face)
+
+
+def ease_shins(body, base, tags, ring, edges):
+    # Very long, narrow triangles fold back at the heel. Redistribute the
+    # interior samples on the fitted cylinder without shrinking its radius.
+    graph = coo_matrix((np.ones(len(edges)), edges.T), shape=(len(base), len(base))).tocsr()
+    for side in (-1, 1):
+        near = np.flatnonzero((tags[:, 0] == 2 * side) & (tags[:, 1] > 0.8))
+        neighbors = graph[near]
+        average = diags(1 / neighbors.sum(1).A1) @ neighbors
+        ankle = body.legs[side][-1, :3]
+        ray = unit((base[near] - ankle)[:, [0, 2]])
+        hem = trouser_drop(body, side, ray)
+        rise = np.maximum(0, base[near, 1] - hem)
+        amount = np.clip((0.097 - rise) / 0.063, 0, 1)
+        rim = np.isin(near, ring)
+        amount[rim] = 0
+        for _ in range(3):
+            delta = average @ base - base[near]
+            delta[:, [0, 2]] -= (ray * delta[:, [0, 2]]).sum(axis=1)[:, None] * ray
+            base[near] += 0.43 * amount[:, None] * delta
+
+        # The skin bends around the foot. A hanging panel must lose the
+        # ankle's influence gradually along the shin, even on the inside.
+        mix = np.clip((0.14 - rise) / 0.065, 0, 1)
+        mix[rim] = 0
+        distance = np.maximum(0, base[near, 1] - hem)
+        end = np.median(tags[near[rim], 1])
+        tags[near, 1] += mix**2 * (3 - 2 * mix) * (end - 0.75 * distance - tags[near, 1])
+
+
+def turn_trouser_hems(body, base, faces, tags, cloth, air, hips, shading):
+    # The fitted ankles have unequal vertex counts. Use the oriented open
+    # edges, which can wind around the shoe nonuniformly.
+    edges = np.stack((faces, np.roll(faces, -1, axis=1)), axis=-1).reshape(-1, 2)
+    _, first, count = np.unique(np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True)
+    boundary = edges[first[count == 1]]
+    cuffs = boundary[tags[boundary[:, 0], 1] > 0.8]
+    ring, pairs = np.unique(cuffs, return_inverse=True)
+    a, b = pairs.reshape(-1, 2).T
+    radial = np.zeros((len(ring), 3))
+    # Smoothing the shin lifted a few points of the original cut. Recut
+    # after fitting and bind the entire lip to the same ankle blend.
+    for side in (-1, 1):
+        mask = tags[ring, 0] == 2 * side
+        rim = ring[mask]
+        ankle = body.legs[side][-1, :3]
+        u = unit((base[rim] - ankle)[:, [0, 2]])
+        radial[mask, 0] = u[:, 0]
+        radial[mask, 2] = u[:, 1]
+        if body.crew:
+            base[rim, 0] -= 0.0011 * u[:, 0] ** 3
+        base[rim, 1] = trouser_drop(body, side, u)
+        tags[rim, 1] = np.median(tags[rim, 1])
+    if body.crew:
+        ease_shins(body, base, tags, ring, edges)
+    air[ring, 1] = 1
+    cloth[ring, 3] = 0
+    # Round the side seams a little more for heavy cotton. Keep the return shallow
+    # over the instep so it clears the raised tongue when the ankle turns.
+    flank = radial[:, 0] ** 2 * (1 if body.crew else 0.8)
+    base[ring, 1] += 0.002 * flank
+    sections = [
+        (0.00044, -0.00051 - 0.00093 * flank),
+        (0.00095 + 0.00085 * flank, -0.00051 - 0.00145 * flank),
+        (0.00143 + 0.00186 * flank, -0.00015 - 0.00085 * flank),
+        (0.00152 + 0.00265 * flank, 0.0055),
+    ]
+    points = [base]
+    pieces = [faces]
+    outer = ring
+    for k, (inset, rise) in enumerate(sections):
+        inner = len(base) + k * len(ring) + np.arange(len(ring))
+        line = base[ring] - np.reshape(inset, (-1, 1)) * radial
+        line[:, 1] += rise
+        points.append(line)
+        pieces.append(np.column_stack([outer[b], outer[a], inner[a]]))
+        pieces.append(np.column_stack([outer[b], inner[a], inner[b]]))
+        outer = inner
+    points, pieces = np.concatenate(points), np.concatenate(pieces)
+
+    def extend(data):
+        # Separate wind or bone samples let a gust pull the inner lip through.
+        return np.concatenate([data] + [data[ring]] * len(sections))
+
+    n = normals(points, pieces)
+    untouched = np.flatnonzero(tags[:, 1] <= 0.8)
+    n[untouched] = shading[untouched]
+    return points, pieces, extend(tags), extend(cloth), extend(air), extend(hips), n
 
 
 def ease_knee(body, base, tags, y, grain):
@@ -904,7 +1006,9 @@ def trouser_pattern(body, rest, garment, panel, binding, blend):
         keep[mid] = ~(flat & span & closed & ~joint)
         faces = stitched_panel(f, inverse.reshape(-1, 3) + len(ids), keep, base)
         order = np.cumsum(keep) - 1
-        return base[keep], order[faces], tags[keep], cloth[keep], air[keep], hips[keep], shading[keep]
+        return turn_trouser_hems(
+            body, base[keep], order[faces], tags[keep], cloth[keep], air[keep], hips[keep], shading[keep]
+        )
 
     if body.crew:
         # The crew member is cut standing. Keep the same pelvis/leg blend as
