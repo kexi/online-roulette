@@ -62,6 +62,7 @@ export function followEyelids(face: THREE.Mesh, eye: THREE.Mesh, rows: number[][
 export function cornea(role: Person, portrait: Portrait) {
   // 眼球も顔と同じ基準姿勢に登録。閉眼時は上から瞼が覆う。
   const presenter = role === "AnchorF";
+  const crew = role === "AD";
   const eye = new THREE.MeshPhysicalMaterial({
     map: portrait.skin,
     roughness: presenter ? 0.235 : 0.205,
@@ -79,7 +80,7 @@ export function cornea(role: Person, portrait: Portrait) {
   const panel = new THREE.Vector3();
   const flash = new THREE.Vector3(0.15, 0.32, 1);
   const bounce = new THREE.Vector3(0, 0.14, 1);
-  const height = role === "AnchorF" ? 0.095 : role === "AD" ? 0.123 : 0.092;
+  const height = role === "AnchorF" ? 0.095 : crew ? 0.123 : 0.092;
   const centre = new THREE.Vector3(0, height, 0.084);
   eye.onBeforeRender = (_renderer, _scene, camera, _geometry, object) => {
     eye.userData.readLids?.();
@@ -89,7 +90,15 @@ export function cornea(role: Person, portrait: Portrait) {
     panel.copy(portrait.lamps.key).applyMatrix4(local).sub(centre).normalize();
     flash.addVectors(lens, panel).normalize();
     // 正面フィルはキーと独立した面。AD の側ではプロンプターの面が映る。
-    bounce.copy(portrait.lamps.fill).transformDirection(local).add(lens).normalize();
+    bounce.copy(portrait.lamps.fill).transformDirection(local);
+    // セットに向くADが踊りで客席を向くと、プロンプターは背後になり
+    // 逆光側のライトが正面から角膜に映る。
+    if (crew) {
+      const turn = THREE.MathUtils.smoothstep(-bounce.z, 0.15, 0.72);
+      panel.copy(portrait.lamps.rim).applyMatrix4(local).sub(centre).normalize();
+      bounce.lerp(panel, turn);
+    }
+    bounce.add(lens).normalize();
   };
   eye.onBeforeCompile = shader => {
     shader.uniforms.uGaze = { value: gaze };
@@ -150,22 +159,25 @@ export function cornea(role: Person, portrait: Portrait) {
         float ridge=(lidDistance-.062-.009*sin(5.*x+side))/.054;
         float meniscus=exp(-ridge*ridge)*(1.-smoothstep(1.42,2.09,abs(x)));
         float glisten=.35+.21*sin(5.1*x+side)+.25*cos(10.*x+1.87*side)+.15*sin(34.*x+side);
-        float water=meniscus*(.056+.61*pow(max(0.,glisten+.14*cos(x*11.+.44)),2.));
+        float water=meniscus*(.094+.73*pow(max(0.,glisten+.14*cos(x*11.+.44)),2.));
         float fold=smoothstep(1.565,2.14,-x)*(1.-smoothstep(.14,.69,lidDistance));
         float ductGleam=exp(-pow(abs(lidDistance-.143+.033*sin(9.*x))/.051,2.))*fold;
         vec2 specAt=vIris-.27*gaze;
+        #ifndef PRESENTER_EYE
+          specAt.y+=.144;
+        #endif
         vec2 gleam=(specAt-1.25*uFlash.xy)*vec2(1.,1.38);
         float aa=clamp(.62*length(fwidth(vIris)),.008,.5);
         // 画素より小さい反射は投影面積に沿ってなだらかに減衰させる。
-        vec2 footprint=vec2(.119,.091)+aa;
+        vec2 footprint=sqrt(vec2(.14*.14,.102*.102)+aa*aa);
         vec2 keyOffset=gleam/footprint;
-        float spec=exp(-dot(keyOffset,keyOffset))*.011/(footprint.x*footprint.y);
+        float spec=exp(-dot(keyOffset,keyOffset))*.024/(footprint.x*footprint.y);
         vec2 reflected=specAt-1.33*uBounce.xy;
-        vec2 softSize=vec2(.156,.067)+aa;
+        vec2 softSize=sqrt(vec2(.173*.173,.083*.083)+aa*aa);
         vec2 lit=reflected/softSize;
         // 角膜が映すソフトボックスは瞼に近づくほど圧縮され、縁は虹彩に沿って歪む。
         lit.y+=.146*lit.x*lit.x*closeEye+.112*lit.x;
-        float panel=exp(-dot(lit*lit,lit*lit))*.0135/(softSize.x*softSize.y);
+        float panel=exp(-dot(lit*lit,lit*lit))*.021/(softSize.x*softSize.y);
         float frame=(1.-smoothstep(.024,.12+aa*4.,abs(lit.x+.42)))*closeEye;
         panel*=1.-.58*frame;
         vec2 strip=(gleam-vec2(.139,-.049))/vec2(.036+aa,.065+aa);
@@ -174,6 +186,11 @@ export function cornea(role: Person, portrait: Portrait) {
         float falloff=smoothstep(.44,.93,uBounce.z)*smoothstep(-.052,.102,clearance);
         float blinkEdge=exp(-pow(abs(clearance-.122)/.147,2.));
         float windowLight=blinkEdge*exp(-pow(abs(reflected.x+.088)/.212,2.))*smoothstep(.63,.95,uBounce.z);
+        // 低い側のパネル縁も角膜に映る。主反射が上瞼に隠れても、
+        // 照明方向に従う細い反射は下に残す。
+        vec2 edgeSize=sqrt(vec2(.069*.069,.041*.041)+aa*aa);
+        vec2 smallPanel=(reflected+vec2(.238,.218))/edgeSize;
+        float second=.00161*exp(-dot(smallPanel,smallPanel))/(edgeSize.x*edgeSize.y);
         float canopy=exp(-dot(lit,lit)*.22);
         float dilution=1.-smoothstep(.038,.348,aa);
         float diffuseFill=.89;
@@ -190,7 +207,7 @@ export function cornea(role: Person, portrait: Portrait) {
         outgoingLight=totalDiffuse+veil*irisArea
           +glass*(.22+.68*rimLight)
           +vec3(1.08,1.03,.962)*spec*mix(.21,.95,rimLight)*front
-          +vec3(.985,1.036,1.075)*diffuseFill*falloff*(panel*mix(2.19,.37,dilution)+.030*canopy+.114*windowLight)
+          +vec3(.985,1.036,1.075)*diffuseFill*falloff*(panel*mix(1.81,.67,dilution)+.037*canopy+.164*windowLight+second)
           +vec3(.39,.44,.49)*(water+1.23*ductGleam)*fineEye;
         #include <opaque_fragment>`
         )
@@ -209,7 +226,7 @@ export function cornea(role: Person, portrait: Portrait) {
         float filaments = sin(angle*67.+radius*6.+twist)*sin(angle*39.-radius*2.4+.7*twist);
         filaments *= .72+.38*branchVein+.34*sin(5.*angle+2.1*twist+1.1*side);
         float fiberMask = (1.-smoothstep(.025,.095,fwidth(iris.x)))*edge*(1.-pupil);
-        vec3 tint = vec3(.063,.029,.015)*(1.+.5*filaments+.13*twist);
+        vec3 tint = vec3(.088,.041,.018)*(1.+.5*filaments+.13*twist);
         #ifdef PRESENTER_EYE
           // 写真の白点を残すと視線を動かしたときに反射まで瞳孔を追いかける。
           float irisMask = 1.-smoothstep(.793,1.11,radius+.009*twist);
@@ -242,9 +259,9 @@ export function cornea(role: Person, portrait: Portrait) {
           #ifdef ANCHOR_EYE
             sclera *= vec3(1.,.982,.908);
           #endif
-          vec3 pigment = vec3(.042,.022,.014) * (1.-.32*iris.y);
+          vec3 pigment = vec3(.076,.039,.020) * (1.-.48*iris.y+.072*twist);
           pigment = mix(pigment,tint,.42*fiberMask)*(1.+.29*filaments*fiberMask);
-          pigment = mix(pigment,vec3(.0037,.0027,.0029),.94*pupil)*(1.-ring*.43);
+          pigment = mix(pigment,vec3(.0037,.0027,.0029),.965*pupil)*(1.-ring*.46);
           float border = 1.-smoothstep(.728,.946,radius+.011*twist);
           diffuseColor.rgb = mix(sclera,pigment*(1.-.43*shade),border);
         #endif

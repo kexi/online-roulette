@@ -179,11 +179,14 @@ const enamel = /* glsl */ `
   float resolved=1.-smoothstep(.138,.45,fwidth(vCrown.x));
   float gap=smoothstep(.764,.971,abs(vCrown.x)+.021*vein+.036*edge);
   float contact=resolved*gap*(.74+.26*base);
-  ivory*=1.-vec3(.077,.091,.104)*side-vec3(.121,.137,.149)*gap;
+  ivory*=1.-vec3(.077,.091,.104)*side-vec3(.058,.067,.073)*gap;
   ivory*=1.+.042*(detail.r-.5)+.012*bands+.014*vein;
   diffuseColor.rgb=ivory;
   float exposure=exp2(-.077*recess)*(.89-.80*far)*(1.-.26*lowerArch)*reveal;
-  exposure*=1.+resolved*(.026+.082*(dentin-.5)-.166*side)-.31*contact;
+  exposure*=1.+resolved*(.026+.082*(dentin-.5)-.089*side)-.124*contact;
+  // 狭い開口では内側の唇から暖色が戻る。犬歯の奥まで一様に持ち上げない。
+  float reflectedLip=(1.-smoothstep(4.,10.,opening))*(1.-far);
+  exposure*=1.+.39*reflectedLip-.083*smoothstep(.47,.76,exposure);
   detail.a=.43*detail.a+.31*edge+.11*side;
 `;
 
@@ -236,14 +239,19 @@ export function oralMaterial(role: Person, teeth: boolean, texture: THREE.Data3D
       vec3 beam=reflect(-normalize(vViewPosition),normal);
       float bounce=softBox(beam,returned,vertical,.089);
       float narrow=softBox(beam,returned,vertical,.009);
-      float flash=1.35*glint+.127*bounce+.25*narrow;
+      float flash=1.24*glint+.18*bounce+.28*narrow;
       float cervical=1.-.263*base-.19*far;
-      vec3 scatter=(.185+.033*thin)*ivory*vec3(1.,.952,.913);
+      vec3 scatter=(.185+.044*thin+.293*reflectedLip)*ivory*vec3(1.,.952,.913);
       vec3 lit=(.51*totalDiffuse+scatter)*cervical+saliva/(1.+2.7*saliva);
       vec3 transmitted=mix(lit,vec3(.108,.139,.163)+.25*totalDiffuse,thin*.84);
       float relief=(1.-.55*base)*(1.-.56*side);
       flash*=1.+resolved*(.23-.49*side);
       outgoingLight=exposure*(transmitted+flash*relief)+.35*indirect*exp2(-.18*recess);
+      // 口を開いた斜め顔で見える下の歯の奥には、唇と頬の内側から赤い散乱光が回る。
+      // 歯の表側と同じ白い反射を残すと、陰に隠れた噛み合わせ面が灰色にちらつく。
+      float occluded=lowerArch*(1.-smoothstep(.26,.54,exposure))*(.87+.13*far);
+      vec3 reflected=vec3(.049,.024,.017)*(.48+.52*reveal)*(.92+.17*edge-.11*side);
+      outgoingLight=mix(outgoingLight,reflected+outgoingLight*vec3(.58,.52,.48),occluded);
     #else
       float dew=glisten(normal,vViewPosition,.17)*tongue;
       // 唇の隙間が広いほど、頬の内側の赤い拡散光が舌背にも届く。
@@ -319,6 +327,14 @@ export const lipSurface = /* glsl */ `
   // 笑って引かれた口角では、唇の端の細い接触影だけを弱める。
   float grin=labialSide*smoothstep(.09,.75,vLipStretch)*smoothstep(.09,.59,vJaw);
   diffuseColor.rgb*=1.-lipEdge*(labialSide-.52*grin)*vec3(.16,.19,.16);
+  // 口角のくぼみでは写真の陰に頬の陰が重なる。口腔・粘膜側には広げない。
+  vec2 foldAt=vec2(abs(p.x)-(25.-3.*ad),p.y+(70.-7.*sub+1.5*ad));
+  float atCorner=exp(-dot(foldAt,foldAt)*.022)*smoothstep(.02,.5,vLipStretch)*front;
+  float surround=(1.-inside)*(1.-smoothstep(.08,.47,roll));
+  vec3 reflectedSkin=max(vec3(0.),neckPixel*vec3(.97,.69,.54)-diffuseColor.rgb);
+  diffuseColor.rgb+=reflectedSkin*atCorner*surround*(.187-.078*sub);
+  float rimTint=smoothstep(.3,.71,roll)*(1.-inside)*(1.-sub);
+  diffuseColor.rgb+=vec3(.034,.0069,.0051)*rimTint*smoothstep(.04,.19,vJaw);
   diffuseColor.rgb*=1.+vec3(.132,.144,.159)*lipLine+(.36*skinGrain.b-.18)*veil;
 `;
 
@@ -329,7 +345,7 @@ export const lipLighting = /* glsl */ `
   float softRim=smoothstep(.28,.79,roll);
   vec3 gloss=max(vec3(0.),outgoingLight-totalDiffuse);
   vec3 wetLight=gloss/(1.+gloss*(4.6+softRim*18.));
-  vec3 rim=totalDiffuse*(1.-.28*softRim)+wetLight*(1.-.77*softRim);
+  vec3 rim=totalDiffuse*(1.-.2*softRim)+wetLight*(1.-.77*softRim);
   float glossArea=wet+.38*(1.-upperLip)*creaseMask*(1.-softRim);
   float meniscus=glisten(normal,vViewPosition,roughnessFactor);
   float dew=glossArea*meniscus*(.321-.020*sub+.082*rounding)*clamp(1.+1.37*lipLine,.21,1.83);
@@ -337,6 +353,9 @@ export const lipLighting = /* glsl */ `
   float lowerPanel=softBox(reflect(-normalize(vViewPosition),normal),thinLight,viewMatrix[1].xyz,.196);
   float glaze=lowerPanel*upperLip*(1.-softRim)*creaseMask*(.095+.064*lipLine);
   rim+=vec3(.99,.914,.843)*(dew+glaze)*(1.-.73*seal);
+  float contactFilm=(1.-upperLip)*(1.-.86*labialSide)*smoothstep(.06,.31,vJaw);
+  contactFilm*=smoothstep(.39,.61,roll)*(1.-smoothstep(.68,.89,roll));
+  rim+=vec3(.124,.068,.059)*contactFilm*(.59+lowerPanel+.43*detail.g+.53*meniscus);
   outgoingLight=mix(outgoingLight,rim,lip);
   float scatter=dot(totalDiffuse,vec3(.4,.5,.1));
   float depth=smoothstep(56.,101.,p.z);
