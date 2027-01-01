@@ -2,6 +2,7 @@ import { Bone, BufferAttribute, Group, MathUtils, Matrix4, SkinnedMesh, Vector3 
 import type { ClothDetail } from "./newsMotionBudget";
 import { clothHistory } from "./newsClothHistory";
 import { jacketFit } from "./newsJacketFit";
+import { suitDrape, type InseamSample } from "./newsTrouserFit";
 import { crewKnit } from "./newsCrewKnit";
 import { crewCollar } from "./newsCrewCollar";
 import { changedClothNormals } from "./newsClothNormals";
@@ -405,26 +406,27 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
   const { position, normal, restPosition: rest, _cloth: cut } = mesh.geometry.attributes;
   const triangles = mesh.geometry.index!.array;
   const pose = new ContactPose(mesh);
+  const suit = mesh.name === "Trousers";
   const gain = new Float32Array(position.count);
   for (let i = 0; i < gain.length; i++) {
     // _cloth.w は裁断時の裾からの丈。立位と座位では型紙の高さが違う。
     const length = cut.getW(i);
     const side = Math.abs(rest.getX(i) - hip.x);
-    gain[i] =
-      (1 - smoothstep(side, 0.032, 0.061)) * smoothstep(length, 0.55, 0.594) * (1 - smoothstep(length, 0.68, 0.74));
+    gain[i] = suit
+      ? (1 - smoothstep(side, 0.055, 0.08)) * smoothstep(length, 0.425, 0.485) * (1 - smoothstep(length, 0.696, 0.76))
+      : (1 - smoothstep(side, 0.032, 0.061)) * smoothstep(length, 0.55, 0.594) * (1 - smoothstep(length, 0.68, 0.74));
   }
 
-  type Sample = { i: number; point: Vector3; sum: Vector3; ring: Vector3[] };
-  const nodes = new Map<number, Sample>();
+  const nodes = new Map<number, InseamSample>();
   function vertex(i: number) {
     const existing = nodes.get(i);
     if (existing) return existing;
-    const node: Sample = { i, point: new Vector3(), sum: new Vector3(), ring: [] };
+    const node: InseamSample = { i, point: new Vector3(), sum: new Vector3(), ring: [] };
     nodes.set(i, node);
     return node;
   }
 
-  const faces: Sample[] = [];
+  const faces: InseamSample[] = [];
   for (let j = 0; j < triangles.length; j += 3) {
     const a = triangles[j],
       b = triangles[j + 1],
@@ -444,15 +446,32 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
   const moving = support.filter(({ i }) => gain[i] > 0);
   const edge = new Vector3();
   const area = new Vector3();
+  const drape = suit ? suitDrape(mesh, moving, gain) : undefined;
+  // 単一ボーンで動く点まで、同じ逆行列を頂点ごとに計算しない。
+  const rigid = new Map<number, Matrix4>();
+  const { skinWeight, skinIndex } = mesh.geometry.attributes;
+  if (suit)
+    for (const node of moving) {
+      const blended = skinWeight.getY(node.i) !== 0;
+      if (blended) continue;
+      const bone = skinIndex.getX(node.i);
+      const inverse = rigid.get(bone) ?? new Matrix4();
+      rigid.set(bone, inverse);
+      node.inverse = inverse;
+    }
   return (palette: Matrix4[]) => {
     for (const { i, point } of support) pose.read(point, i, palette);
-    for (let pass = 0; pass < 6; pass++) {
-      for (const { ring, sum } of moving) {
-        sum.set(0, 0, 0);
-        for (let j = 0; j < ring.length; j++) sum.add(ring[j]);
-        sum.multiplyScalar(1 / ring.length);
+    if (drape) {
+      drape();
+    } else {
+      for (let pass = 0; pass < 6; pass++) {
+        for (const { ring, sum } of moving) {
+          sum.set(0, 0, 0);
+          for (let j = 0; j < ring.length; j++) sum.add(ring[j]);
+          sum.multiplyScalar(1 / ring.length);
+        }
+        for (const { i, point, sum } of moving) point.lerp(sum, gain[i]);
       }
-      for (const { i, point, sum } of moving) point.lerp(sum, gain[i]);
     }
     for (const node of support) node.sum.set(0, 0, 0);
     for (let j = 0; j < faces.length; j += 3) {
@@ -464,8 +483,9 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
       b.sum.add(area);
       c.sum.add(area);
     }
-    for (const { i, point, sum } of moving) {
-      const inverse = pose.toPattern(i, palette);
+    for (const [bone, matrix] of rigid) matrix.copy(palette[bone]).invert();
+    for (const { i, point, sum, inverse: steady } of moving) {
+      const inverse = steady ?? pose.toPattern(i, palette);
       point.applyMatrix4(inverse);
       position.setXYZ(i, point.x, point.y, point.z);
       // シェーダーは頂点と同じ行列で法線を回す。前もってその分だけ戻す。
@@ -480,16 +500,26 @@ function trouserInseam(mesh: SkinnedMesh, hip: Vector3) {
 
 // 左右の腿を固定した正中面で切ると、一方の膝を上げた時に股下が割れる。
 // 大腿骨への垂線で接触面を決め、前後にずれた分は骨盤側の肉付きを残す。
-function thighContact(mesh: SkinnedMesh, hip: Vector3) {
+function thighContact(mesh: SkinnedMesh, hip: Vector3, suit?: SkinnedMesh) {
   const { skeleton, geometry } = mesh;
   const { position, normal, uv1 } = geometry.attributes;
   const pose = new ContactPose(mesh);
   const legs = ["R", "L"].map(side => ({
+    load: 0,
+    bend: 0,
     hip: skeleton.getBoneByName("Hip" + side)!,
     knee: skeleton.getBoneByName("Knee" + side)!,
     axis: new Vector3(),
   }));
-  const samples: { i: number; side: number; weight: number; original: Vector3; normal: Vector3 }[] = [];
+  const samples: {
+    i: number;
+    side: number;
+    weight: number;
+    panel: number;
+    front: number;
+    original: Vector3;
+    normal: Vector3;
+  }[] = [];
   for (let i = 0; i < position.count; ++i) {
     const x = position.getX(i) - hip.x,
       y = position.getY(i) - hip.y,
@@ -500,13 +530,49 @@ function thighContact(mesh: SkinnedMesh, hip: Vector3) {
     const medial = (0.5 + 0.5 * smoothstep(Math.abs(x), 0, 0.004)) * (1 - smoothstep(Math.abs(x), 0.044, 0.073));
     const along = smoothstep(z, -0.006, 0.035) * (1 - smoothstep(z, 0.194, 0.27));
     const weight = medial * along * smoothstep(y, -0.173, -0.119) * (1 - smoothstep(y, 0.012, 0.063));
-    if (weight) samples.push({ i, side: Number(x > 0), weight, original: new Vector3(), normal: new Vector3() });
+    // 大腿を寄せたときに布を膨らませると、左右の筒が再び重なる。縫い代の下だけ肉を逃がす。
+    const inner = suit && Math.abs(uv1.getX(i)) === 2;
+    const length = uv1.getY(i);
+    const panel = inner
+      ? (1 - smoothstep(Math.abs(x), 0.032, 0.071)) *
+        smoothstep(z + 0.021 * smoothstep(y, -0.005, 0.035), 0.116, 0.138) *
+        (1 - smoothstep(length, 0.38, 0.48)) *
+        smoothstep(y, -0.116, -0.07) *
+        (1 - smoothstep(y, 0.031, 0.066))
+      : 0;
+    const unused = !weight && !panel;
+    if (unused) continue;
+    const front = smoothstep(y, -0.052, 0.011) * (1 - smoothstep(length, 0.22, 0.32));
+    samples.push({ i, side: Number(x > 0), weight, panel, front, original: new Vector3(), normal: new Vector3() });
   }
+  let approach = 0;
   const touched: typeof samples = [];
   const p = new Vector3(),
     a = new Vector3(),
     b = new Vector3(),
     n = new Vector3();
+  type Leg = (typeof legs)[number];
+  function separate(here: Leg, other: Leg, weight: number) {
+    a.subVectors(p, here.hip.position);
+    b.subVectors(p, other.hip.position);
+    const u = a.dot(here.axis),
+      v = b.dot(other.axis);
+    const reach = smoothstep(Math.max(u, v), 0.038, 0.099) * (1 - smoothstep(Math.min(u, v), 0.18, 0.245));
+    if (!reach) return 0;
+    a.addScaledVector(here.axis, -u);
+    b.addScaledVector(other.axis, -v);
+    const span = n.subVectors(b, a).length();
+    const coincident = span < 0.01;
+    if (coincident) return 0;
+    const padding = (0.17 + 0.18 * smoothstep(-p.y - p.z, -0.04, 0.09)) * (v - u);
+    const depth = (a.lengthSq() - b.lengthSq()) / (2 * span) - padding;
+    const clear = depth <= -0.021;
+    if (clear) return 0;
+    const compression = 0.5 * (depth + Math.sqrt(depth * depth + 0.007 ** 2));
+    const push = approach * weight * reach * smoothstep(depth, -0.021, -0.0105) * Math.min(0.018, compression);
+    p.addScaledVector(n, push / span);
+    return push;
+  }
   return {
     prepare() {
       // 前の押し込みを座面や衣装に受け渡すと、脚を戻しても凹みが蓄積する。
@@ -517,39 +583,40 @@ function thighContact(mesh: SkinnedMesh, hip: Vector3) {
       if (touched.length) position.needsUpdate = normal.needsUpdate = true;
       touched.length = 0;
       for (const leg of legs) leg.axis.copy(leg.knee.position).applyQuaternion(leg.hip.quaternion).normalize();
-      return smoothstep(Math.max(legs[0].axis.x, -legs[1].axis.x), 0.075, 0.16);
+      approach = smoothstep(Math.max(legs[0].axis.x, -legs[1].axis.x), 0.075, 0.16);
+      if (!suit) return approach > 0;
+      for (let side = 0; side < legs.length; side++) {
+        const leg = legs[side];
+        const inward = suit.visible ? (side ? -leg.axis.x : leg.axis.x) : 0;
+        leg.load = 0.009 * (smoothstep(inward, 0.075, 0.16) + smoothstep(-inward, 0.35, 0.57));
+        leg.bend = 0.009 * smoothstep(inward, 0.215, 0.38);
+      }
+      return approach > 0 || legs[0].load > 0 || legs[1].load > 0;
     },
-    press(palette: Matrix4[], approach: number) {
+    press(palette: Matrix4[]) {
       for (const sample of samples) {
         const { i, side, weight, original } = sample;
         const here = legs[side],
           other = legs[1 - side];
+        const indent = sample.panel * (here.load + sample.front * here.bend);
+        const free = !indent && !(approach && weight);
+        if (free) continue;
         pose.read(p, i, palette).sub(hip);
-        a.subVectors(p, here.hip.position);
-        b.subVectors(p, other.hip.position);
-        const u = a.dot(here.axis),
-          v = b.dot(other.axis);
-        const reach = smoothstep(Math.max(u, v), 0.038, 0.099) * (1 - smoothstep(Math.min(u, v), 0.18, 0.245));
-        if (!reach) continue;
-        a.addScaledVector(here.axis, -u);
-        b.addScaledVector(other.axis, -v);
-        const span = n.subVectors(b, a).length();
-        const coincident = span < 0.01;
-        if (coincident) continue;
-        const padding = (0.17 + 0.18 * smoothstep(-p.y - p.z, -0.04, 0.09)) * (v - u);
-        const depth = (a.lengthSq() - b.lengthSq()) / (2 * span) - padding;
-        const clear = depth <= -0.021;
-        if (clear) continue;
-        const compression = 0.5 * (depth + Math.sqrt(depth * depth + 0.007 ** 2));
-        const push = approach * weight * reach * smoothstep(depth, -0.021, -0.0105) * Math.min(0.018, compression);
+        const push = approach && weight ? separate(here, other, weight) : 0;
+        const untouched = !push && !indent;
+        if (untouched) continue;
+        if (indent) {
+          a.subVectors(p, here.hip.position);
+          a.addScaledVector(here.axis, -a.dot(here.axis));
+          p.addScaledVector(a, -indent / Math.max(a.length(), 0.04));
+        }
         const inverse = pose.toPattern(i, palette);
         original.fromBufferAttribute(position, i);
         sample.normal.fromBufferAttribute(normal, i);
         touched.push(sample);
-        p.addScaledVector(n, push / span)
-          .add(hip)
-          .applyMatrix4(inverse);
+        p.add(hip).applyMatrix4(inverse);
         position.setXYZ(i, p.x, p.y, p.z);
+        if (!push) continue;
         n.negate()
           .transformDirection(inverse)
           .lerp(sample.normal, 1 - 0.6 * smoothstep(push, 0, 0.011))
@@ -603,9 +670,10 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
       ? undefined
       : thighContact(
           nodes.find(n => n.name === "BaseLayer")!,
-          hip
+          hip,
+          role === "AnchorM" ? pants : undefined
         );
-  let approach = 0;
+  let pressing = false;
   const updateHipPalette = () => {
     pelvis.updateWorldMatrix(true, true);
     root.makeTranslation(hip.x, hip.y, hip.z).multiply(inverse.copy(pelvis.matrixWorld).invert());
@@ -616,18 +684,18 @@ export function layerContact(body: Group, role: Person, pelvis: Bone, hip: Vecto
   const solve = clothHistory(garments, () => {
     updateHipPalette();
     layers.forEach((layer, i) => layer.resolve(center, palette, inputs[i], i === layers.length - 1));
-    if (approach) thighs?.press(palette, approach);
-    approach = 0;
+    if (pressing) thighs?.press(palette);
+    pressing = false;
     updateTorsoPalette();
     resolveTorso(palette);
     shoulder?.curve(palette);
   });
   return (mode: ClothDetail = "full", fit: () => void = () => {}) => {
-    approach = thighs?.prepare() ?? 0;
+    pressing = thighs?.prepare() ?? false;
     solve(mode, fit);
-    if (approach) {
+    if (pressing) {
       updateHipPalette();
-      thighs?.press(palette, approach);
+      thighs?.press(palette);
     }
     // 襟・袖山・内股まで前の姿勢で合わせると、首や手足を振ったときに肌が布を突き抜ける。
     const skippedContact = (collar || knit || inseam) && mode === "follow";

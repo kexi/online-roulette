@@ -1707,3 +1707,67 @@ it.each(["杉浦", "藤沢"])("%sの内腿が膝の踏み替えで交差せず�
   skinAt(actor, standing);
   expect(shape()).toEqual(before);
 });
+
+it("杉浦のスラックスは着座と踏み込みで左右の内股が交差しない", () => {
+  const actor = cast.actors[0];
+  const pants = actor.group.getObjectByName("Trousers") as SkinnedMesh;
+  const { uv1, _cloth: cut } = pants.geometry.attributes;
+  // 型紙では縫い代が中央をまたぐ。座標の符号で左右を分けると、同じ脚の面まで数えてしまう。
+  const left = (i: number) => uv1.getX(i) === 2 && cut.getW(i) < 0.65;
+  const right = (i: number) => uv1.getX(i) === -2 && cut.getW(i) < 0.65;
+  const poses = [
+    sampleAction("sit", 2.6),
+    sampleAction("walk", 1.1),
+    ...[27, 192, 361, 470].map(f => sampleFrame(dance, f).actors[0]),
+  ];
+  for (const [index, pose] of poses.entries()) {
+    skinAt(actor, pose);
+    expect(piercesCloth(pants, clothSurface(pants, left), right), String(index)).toBe(false);
+  }
+});
+
+it("杉浦のスラックスが踏み替えで張っても内腿は生地を突き抜けない", () => {
+  const actor = cast.actors[0];
+  const pants = actor.group.getObjectByName("Trousers") as SkinnedMesh;
+  const layer = actor.group.getObjectByName("BaseLayer") as SkinnedMesh;
+  const { restPosition: cut } = pants.geometry.attributes;
+  const { uv1 } = layer.geometry.attributes;
+  // 縫い代の中央側へ張り出した生地も含め、反対の脚に当たらないか左右両側から調べる。
+  const side = (sign: number) => ({
+    panel: (i: number) => sign * cut.getX(i) > 0 && cut.getY(i) < 0.61,
+    thigh: (i: number) => uv1.getX(i) === -2 * sign && uv1.getY(i) < 0.45,
+  });
+  const sides = [side(-1), side(1)];
+  for (const frame of [190, 192, 249, 361, 470, 498]) {
+    skinAt(actor, sampleFrame(dance, frame).actors[0]);
+    for (const { panel, thigh } of sides)
+      expect(piercesCloth(layer, clothSurface(pants, panel), thigh), String(frame)).toBe(false);
+  }
+  skinAt(actor, sampleAction("stand", 0));
+});
+
+it("杉浦のスラックスは開脚時も内腿の付け根から膝へ急に細くならない", () => {
+  const actor = cast.actors[0];
+  const pants = actor.group.getObjectByName("Trousers") as SkinnedMesh;
+  const { uv1, _cloth: cut } = pants.geometry.attributes;
+  for (const f of [0, 190, 192, 194, 498]) {
+    skinAt(actor, sampleFrame(dance, f).actors[0]);
+    const hip = pants.skeleton.getBoneByName("HipL")!.getWorldPosition(new Vector3());
+    const axis = pants.skeleton.getBoneByName("KneeL")!.getWorldPosition(new Vector3()).sub(hip).normalize();
+    // 縫い目の頂点数に依存しないよう、左脚内側の40 mm幅の帯ごとに大腿軸からの距離を平均する。
+    const inner = deformed(pants)
+      .filter((_, i) => uv1.getX(i) === 2 && cut.getX(i) < -0.96)
+      .map(point => {
+        point.sub(hip);
+        const along = point.dot(axis);
+        return { along, radius: point.addScaledVector(axis, -along).length() };
+      });
+    const meanRadius = (from: number) => {
+      const band = inner.filter(({ along }) => along >= from && along < from + 0.04);
+      expect(band.length).toBeGreaterThan(0);
+      return band.reduce((sum, { radius }) => sum + radius, 0) / band.length;
+    };
+    expect(meanRadius(0.12) - meanRadius(0.24), String(f)).toBeLessThan(0.03);
+  }
+  skinAt(actor, sampleAction("stand", 0));
+});
