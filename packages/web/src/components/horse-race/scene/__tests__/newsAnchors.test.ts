@@ -1446,6 +1446,25 @@ it("まばたきは速く閉じてゆっくり開き、表情のループ境界�
   expect(sampleExpression("laugh", 0).jaw).toBeGreaterThan(smile.jaw);
 });
 
+it.for(cast)("%sの同じダンスのコマに放送中のまばたきを重ねない", async (role, { onTestFinished }) => {
+  const actor = await buildActor(role);
+  onTestFinished(() => actor.dispose());
+  const actorIndex = cast.indexOf(role);
+  const face = mesh(actor.group, "Face");
+  const blink = face.morphTargetDictionary!.Blink;
+  const lid = () => face.morphTargetInfluences![blink];
+  const pose = sampleFrame(dance, 513).actors[actorIndex];
+  const recorded = pose.dance!.expression[1];
+  actor.update(0, pose);
+  expect(lid()).toBeCloseTo(recorded);
+  const firstBlink = { main: 1.51, sub: 2.67, AD: 2.95 };
+  actor.update(firstBlink[role], sampleAction("stand", 0));
+  actor.update(0.07, pose);
+  expect(lid()).toBeCloseTo(recorded);
+  actor.update(0, sampleAction("stand", 0));
+  expect(lid()).toBeCloseTo(1);
+});
+
 it.each(cast)("%sの笑顔は瞬きでも口角と歯列を保ち、閉口と閉眼の指定を優先する", async role => {
   const actor = await buildActor(role);
   const index = cast.indexOf(role);

@@ -84,7 +84,7 @@ export class NewsCrew {
     const [speech, closure, cornerLift] = pose.dance?.expression ?? [];
     const smile = cornerLift ?? 0.54 * pose.raise;
     const brows = pose.dance ? 0.31 * smile : 0.33 * pose.raise - 0.66 * pose.cue;
-    this.head.setExpression(speech ?? 0, Math.max(blink, closure ?? 0), smile, { brows });
+    this.head.setExpression(speech ?? 0, closure ?? blink, smile, { brows });
     const shake = this.card.move(dt, t, pose.cue, pose.raise);
     const breath = Math.sin(t * performance.breathRate);
     this.card.position.y = this.cardHeight + Math.sin(t * 1.1) * 0.004 - 0.146 * pose.cue - 0.066 * pose.raise;

@@ -200,7 +200,7 @@ export class NewsAnchor {
     const talking = this.speaking && !pose.dance;
     const vowels = Math.sin(t * 7.6 + idle) * 0.53 + Math.sin(t * 11.2 + idle) * 0.36;
     // 原稿では視線とともに眉を寄せ、カメラに戻ってから口角を上げる。
-    // ダンスの表情は収録済みの値が優先。瞬きで笑顔を短く切らない。
+    // 放送中の瞬きを重ねると、同じ振付でも再生開始位置によって目が閉じる。
     const reading = Math.max(direction?.reading ?? 0, THREE.MathUtils.smoothstep(pose.down, 0.08, 0.58));
     const attention = THREE.MathUtils.smoothstep(Math.sin(1.42 * t + idle), -0.76, 0.96);
     const warmth = (this.role === "main" ? 0.36 : 0.49) * attention;
@@ -218,7 +218,7 @@ export class NewsAnchor {
       ? 0.28 * relaxed + 0.13 * this.open + 0.24 * stretch + 0.25 * phrase + 0.68 * pause
       : undefined;
     const eyebrow = emphasis + 0.23 * relaxed - 0.44 * reading + 0.345 * phrase - 0.12 * pause;
-    this.head.setExpression(speech ?? this.open, Math.max(blink, closure ?? 0, lowered, 0.068 * pause), smile, {
+    this.head.setExpression(speech ?? this.open, closure ?? Math.max(blink, lowered, 0.068 * pause), smile, {
       lips: delivery?.lips ?? (pose.dance ? 0 : vowels * Math.min(1, this.open * 1.55)),
       reveal: delivery?.teeth,
       tongue: delivery?.tongue,
