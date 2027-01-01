@@ -622,16 +622,17 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
       .applyQuaternion(inverse)
       .add(start);
     const setIn = suit ? lift.tucked : 0;
-    const forward = setIn * smoothstep(upper.dot(shoulderFront), 0.16, 0.5);
+    const swing = upper.dot(shoulderFront);
+    const forward = setIn * smoothstep(swing, 0.16, 0.5);
     const overhead = suit ? lift.reach : 0;
     // 前へ差し出した腕には胸のゆとりが要る。横へ開くほど縫い代は
     // 肩甲骨に沿って伸びるので、脇へ同じ厚みを残すと丸くせり出す。
-    const drawn = crew
-      ? crewShoulderRetraction(upper.dot(shoulderFront), 1 - smoothstep(upper.dot(shoulderUp), -0.77, 0.08))
-      : 0;
+    const drawn = crew ? crewShoulderRetraction(swing, 1 - smoothstep(upper.dot(shoulderUp), -0.77, 0.08)) : 0;
     const drawSide = crew
       ? smoothstep(upper.dot(shoulderUp), -0.42, 0.03) * smoothstep(upper.dot(shoulderOut), 0.24, 0.77)
       : 0;
+    // 腕を胸まで寄せると身頃に押さえられる。解放中と同じ量を垂らすと袖山まで引かれる。
+    const freeHem = crew ? (1 - smoothstep(swing, 0.39, 0.54)) * smoothstep(Math.abs(swing) + drawSide, 0.02, 0.29) : 0;
     const taut = suit
       ? smoothstep(upper.dot(shoulderUp), -0.55, 0.02) * smoothstep(Math.abs(upper.dot(shoulderOut)), 0.3, 0.68)
       : 0;
@@ -953,18 +954,20 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           // 横へ引いた袖では余り布だけが伸びる。袖全体を絞ると
           // 腕に触れる側の折り返しまで肌に入ってしまう。
           const ease = 1 - 0.44 * drawSide;
+          const free = freeHem * smoothstep(lateral, -0.66, -0.08);
           const ripples = ease * (0.0017 * Math.cos(5 * phi + 0.18 * i) + 0.46 * outside);
           const slack =
             (0.0041 - 0.0024 * drawn) * pressure * pressure * ease +
             0.0042 -
             0.006 * drawn * smoothstep(lateral, -0.4, 0.76) +
-            0.0026 * below +
+            (0.0026 + free * (0.005 - 0.003 * lift.reach)) * below +
             0.003 * lift.reach * smoothstep(below, 0.06, 0.72) +
-            0.004 * smoothstep(lateral, 0.19, 0.79) * (1 - drawSide);
+            (0.004 - 0.0023 * freeHem) * smoothstep(lateral, 0.19, 0.79) * (1 - drawSide);
           const gap = Math.max(0.0021, slack + (0.4 + 0.6 * pressure * pressure) * ripples);
           // 腕が上がると袖口の下半分に布が垂れ、その分だけ肩へずり落ちる。
           const slide = 0.025 * lift.reach * smoothstep(below, -0.63, 0.51);
-          const drop = 0.011 * pressure - 0.007 - slide + 0.0015 * below + 0.0015 * s;
+          const fallAtEdge = free * (0.005 * pressure * below + 0.78 * ripples);
+          const drop = 0.011 * pressure - 0.007 - slide + 0.0015 * (below + s) + fallAtEdge;
           // 表側と同じ位置まで裏を押し戻すと折り返しが潰れ、逆向きの面が重なる。
           p.addScaledVector(outward, hanging * (biceps.support(outward) + gap - radius - sample.turn));
           p.addScaledVector(upper, hanging * drop);

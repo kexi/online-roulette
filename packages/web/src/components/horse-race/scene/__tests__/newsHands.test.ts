@@ -652,6 +652,64 @@ it("ADがカンペを下げても両手首が反り返らない", () => {
   }
 });
 
+it("ADが肘を開いて両腕を前に出すと半袖の前に引きじわが寄り、直立するとほどける", () => {
+  const actor = cast.actors[2];
+  const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;
+  const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
+  const depth = (side: string) => {
+    const sign = side === "L" ? 1 : -1;
+    const { columns } = pattern(shirt, sleeve, sign)!;
+    const { ids } = columns.find(column => column.front > 0.999)!;
+    const clavicle = sleeve.skeleton.getBoneByName("Clavicle" + side)!;
+    const front = new Vector3(0, 0, 1).transformDirection(clavicle.matrixWorld);
+    const z = (row: number) =>
+      sleeve.getVertexPosition(ids[row], new Vector3()).applyMatrix4(sleeve.matrixWorld).dot(front);
+    let relief = 0;
+    for (let i = 6; i <= 12; i++) relief = Math.max(relief, z(i) - (z(i - 2) + z(i + 2)) / 2);
+    return relief;
+  };
+  skinAt(actor, sampleFrame(dance, 475).actors[2]);
+  for (const side of ["R", "L"]) {
+    const peak = depth(side);
+    expect(peak, side).toBeGreaterThan(0.0018);
+    expect(peak, side).toBeLessThan(0.005);
+  }
+  skinAt(actor, { ...sampleAction("stand", 0, true), holdCard: false });
+  for (const side of ["R", "L"]) expect(depth(side), side).toBeLessThan(0.0015);
+});
+
+it("ADが身体を傾けて左肘を引くと、袖口の重力側が腕に沿って垂れる", () => {
+  const actor = cast.actors[2];
+  const skin = skinAt(actor, sampleFrame(dance, 598).actors[2]);
+  const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
+  const { uv, restPosition, _cloth: cut } = sleeve.geometry.attributes;
+  const { shoulder, upper } = armPose(skin, "L");
+  const gravity = new Vector3(0, -1, 0).projectOnPlane(upper).normalize();
+  const low: number[] = [],
+    high: number[] = [];
+  const section = armSection(skin);
+  for (let i = 0; i < uv.count; i++) {
+    const lining = uv.getY(i) === 1 && restPosition.getX(i) > 0 && cut.getW(i) < 0;
+    if (!lining) continue;
+    const edge = sleeve.getVertexPosition(i, new Vector3()).applyMatrix4(sleeve.matrixWorld).sub(shoulder);
+    const length = edge.dot(upper);
+    const radius = edge.projectOnPlane(upper).length();
+    const direction = edge.normalize();
+    const gap = radius - section(shoulder, upper, direction)(1000 * length);
+    expect(gap).toBeGreaterThan(0.0005);
+    expect(gap).toBeLessThan(0.018);
+    const down = direction.dot(gravity);
+    const onSide = Math.abs(down) < 0.7;
+    if (onSide) continue;
+    const sector = down > 0 ? low : high;
+    sector.push(length);
+  }
+  const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+  const drop = mean(low) - mean(high);
+  expect(drop).toBeGreaterThan(0.002);
+  expect(drop).toBeLessThan(0.008);
+});
+
 it("ADの立位・歩行・腕を前後に振る姿勢で三角筋が袖山に収まる", () => {
   const actor = cast.actors[2];
   const poses = [

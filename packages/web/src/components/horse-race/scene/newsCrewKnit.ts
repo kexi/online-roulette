@@ -174,19 +174,23 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     return start.distanceTo(tipOuter.fromBufferAttribute(rest, ids[outer]));
   });
   // たるみを袖口まで均等に配ると、折り返しまで波打つ。
-  // 前脇の二本の折り筋は型紙に固定し、圧縮に合わせて深さだけを変える。
+  // 脇の二本の折り筋は型紙に固定し、圧縮に合わせて深さだけを変える。
   const pleat = (x: number) => Math.exp(-(x * x)) - 0.52 * Math.exp(-(((x + 1.12) / 0.82) ** 2));
   const gathers = columns.flatMap(({ ids, rise, front: c }, j) => {
-    const weight = smoothstep(c, 0.31, 0.91);
+    const weight = smoothstep(Math.abs(c), 0.36, 0.87);
     if (!weight) return [];
     const restSq = lengths[j] ** 2;
+    // 肩甲骨の上は下地が支える。背中に前脇と同じ谷を刻むと下着に刺さる。
+    const back = c < 0;
+    const supported = back ? smoothstep(rise, -0.16, 0.36) : 0;
     const crease = Float32Array.from({ length: outer }, (_, i) => {
       const high = pleat((i - 8.2 - 5.5 * rise) / 2.2);
       const low = pleat((i - 13.6 - 3.7 * rise) / 1.9);
       const fade = smoothstep(i, 0, 4) * (1 - smoothstep(i, 13, outer));
-      return weight * fade * (high + 0.55 * low);
+      const relief = high + 0.57 * low;
+      return weight * fade * (relief + supported * Math.max(0, 0.2 - relief));
     });
-    return [{ ids, rise, restSq, crease }];
+    return [{ ids, rise, restSq, crease, back }];
   });
 
   function pullUnderarm(down: number, flex: number, inward: number, rearward: number, raise: number) {
@@ -298,6 +302,8 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     const flex = crewShoulderReach(axis, sign, down);
     const inward = flex * smoothstep(-axis.x * sign, 0.015, 0.23);
     const relaxedCap = down * (1 - flex);
+    // 肘を外へ開いたまま前に振ると、胸に腕を寄せる flex がゼロでも前脇は縮む。
+    const reach = relaxedCap * smoothstep(axis.z, 0.055, 0.4);
     // 後ろに引いた側も背中と袖を一緒にならす。縮む分のゆとりを
     // 先に確保しないと、三角筋の上で袖の内側に肌が出る。
     const rearward = crewShoulderRetraction(axis.z, down);
@@ -315,9 +321,13 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     // 袖全体を細くすると三角筋の下にくびれが残る。
     // 腕を内側に寄せたときは袖山の高さと幅を一緒に抑える。
     const taper = (0.002 + 0.004 * flex) * down;
-    const capWidth = (0.024 - 0.012 * rearward - 0.015 * flex - 0.0045 * smoothstep(axis.z, 0.14, 0.46)) * down;
+    const capWidth =
+      (0.024 - 0.012 * rearward - 0.0046 * reach - 0.015 * flex - 0.0045 * smoothstep(axis.z, 0.14, 0.46)) * down;
     const capHeight =
-      (0.0215 - 0.011 * rearward - 0.013 * flex) * down + 0.004 * spread + 0.0025 * horizontal - 0.006 * rearward;
+      (0.0215 - 0.011 * rearward - 0.0042 * reach - 0.013 * flex) * down +
+      0.004 * spread +
+      0.0025 * horizontal -
+      0.006 * rearward;
     const drawBack = 0.014 * flex - 0.003 * inward - 0.006 * rearward;
     const release = 7 + 3 * spread + 1.9 * horizontal;
     for (const { root, front: c, ids, crown, lower, wrinkle, fold, pinchEase, rear } of columns) {
@@ -338,6 +348,7 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
       const gather = 0.0018 * smoothstep(c, 0, 0.8) - 0.0026 * smoothstep(-c, 0, 0.8);
       const wrinkleDepth = 0.0015 + 0.0038 * spread + raise * gather;
       const atFront = 0.006 * rearward * smoothstep(c, 0.18, 0.77);
+      const armGap = clearance - 0.0025 * rearward * crown * crown * smoothstep(c, -0.61, 0.12);
       const contact = smoothstep(axis.z, 0.06, 0.44) * down * smoothstep(c, 0.32, 0.96);
       for (let i = 1; i < outer; i++) {
         const id = ids[i],
@@ -365,7 +376,7 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
         goal.addScaledVector(front, drawBack * rear * smoothstep(i, 0, 8) * (1 - smoothstep(i, 10, outer)));
         if (brace) {
           p.subVectors(goal, pivot).applyQuaternion(shoulder.quaternion);
-          const push = envelope.support(p, i, brace, clearance, flex);
+          const push = envelope.support(p, i, brace, armGap, flex);
           if (push) goal.addScaledVector(out, push.x).addScaledVector(up, push.y).addScaledVector(front, push.z);
         }
         position.setXYZ(id, goal.x, goal.y, goal.z);
@@ -396,16 +407,21 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     // 縫い線をならす前に折ると脇のしわまで消える。端点の距離が
     // 型紙より縮んだ分だけ面外へ曲げ、縫い線と袖口は動かさない。
     const lift = smoothstep(height, 0.02, 0.41);
-    const relaxed = flex + rearward + lift < 0.001;
+    const relaxed = flex + rearward + lift + reach < 0.001;
     if (relaxed) return;
-    for (const { ids, rise, restSq, crease } of gathers) {
+    const chestFold = 0.041 * reach + 0.026 * flex + 0.027 * rearward + 0.031 * lift;
+    const backFold = 0.017 * rearward + 0.012 * reach + 0.019 * lift;
+    for (const { ids, rise, restSq, crease, back } of gathers) {
+      const strain = back ? backFold : chestFold;
+      if (!strain) continue;
       start.fromBufferAttribute(position, ids[0]);
       tipOuter.fromBufferAttribute(position, ids[outer]);
       const slack = Math.sqrt(Math.max(0, restSq - start.distanceToSquared(tipOuter)));
       curve
         .copy(front)
+        .multiplyScalar(back ? -1 : 1)
         .addScaledVector(out, 0.38 * rise)
-        .multiplyScalar((0.026 * flex + 0.018 * rearward + 0.017 * lift) * slack);
+        .multiplyScalar(strain * slack);
       for (let i = 1; i < outer; i++) {
         goal.fromBufferAttribute(position, ids[i]).addScaledVector(curve, crease[i]);
         position.setXYZ(ids[i], goal.x, goal.y, goal.z);
