@@ -111,14 +111,24 @@ export function pinToLapel(body: THREE.Group, equipment: GLTF) {
   const lapel = body.children.find(object => object.name === "SuitM" || object.name === "JacketF") as
     | THREE.Mesh
     | undefined;
+  const blouse = body.children.find(object => object.name === "StudioBlouse") as
+    | THREE.Mesh<THREE.BufferGeometry, THREE.Material>
+    | undefined;
   const point = new THREE.Vector3();
   const initial = new THREE.Vector3();
+  if (blouse) {
+    // ジャケットとブラウスは傾きが異なる。金具の中心を回転軸にしてから付け替える。
+    initial.fromArray(equipment.scene.getObjectByName("AnchorF_Microphone")!.userData.lapelPoint);
+    for (const mesh of mic) mesh.geometry.translate(-initial.x, -initial.y, -initial.z);
+  }
   let index = 0;
   if (lapel) {
     const rest = lapel.geometry.attributes.restPosition;
-    const clip = new THREE.Box3()
-      .setFromBufferAttribute(mic[0].geometry.getAttribute("position") as THREE.BufferAttribute)
-      .getCenter(new THREE.Vector3());
+    const clip = blouse
+      ? initial
+      : new THREE.Box3()
+          .setFromBufferAttribute(mic[0].geometry.getAttribute("position") as THREE.BufferAttribute)
+          .getCenter(new THREE.Vector3());
     let nearest = Infinity;
     for (let i = 0; i < rest.count; i++) {
       const distance = point.fromBufferAttribute(rest, i).distanceToSquared(clip);
@@ -126,32 +136,50 @@ export function pinToLapel(body: THREE.Group, equipment: GLTF) {
       nearest = distance;
       index = i;
     }
-    initial.fromBufferAttribute(rest, index);
-  } else {
-    // 同じ機材を別の上着へ付け替える。収録用のブラウスでは採寸した留め具の基準点だけを使う。
-    initial.fromArray(equipment.scene.getObjectByName("AnchorF_Microphone")!.userData.lapelPoint);
+    if (!blouse) initial.fromBufferAttribute(rest, index);
   }
-  const blouse = body.children.find(object => object.name === "StudioBlouse") as THREE.Mesh | undefined;
+  if (!blouse) {
+    return () => {
+      if (!lapel) return;
+      point.fromBufferAttribute(lapel.geometry.attributes.position, index).sub(initial);
+      for (const mesh of mic) mesh.position.copy(point);
+    };
+  }
+  const cloth = blouse.geometry.attributes.restPosition;
+  const panel = blouse.geometry.attributes._cloth;
+  let closest = Infinity;
   let fabricIndex = 0;
-  if (blouse) {
-    const cloth = blouse.geometry.attributes.restPosition;
-    const panel = blouse.geometry.attributes._cloth;
-    let closest = Infinity;
-    for (let i = 0; i < cloth.count; i++) {
-      const sleeve = panel.getY(i) !== 0;
-      if (sleeve) continue;
-      point.fromBufferAttribute(cloth, i);
-      const d = (point.x - initial.x) ** 2 + (point.y - initial.y) ** 2;
-      const front = point.z > 0 && d < closest;
-      if (!front) continue;
-      closest = d;
-      fabricIndex = i;
-    }
+  for (let i = 0; i < cloth.count; i++) {
+    const sleeve = panel.getY(i) !== 0;
+    if (sleeve) continue;
+    point.fromBufferAttribute(cloth, i);
+    const d = (point.x - initial.x) ** 2 + (point.y - initial.y) ** 2;
+    const front = point.z > 0 && d < closest;
+    if (!front) continue;
+    closest = d;
+    fabricIndex = i;
   }
+  const forward = new THREE.Vector3(0, 0, 1);
+  const normal = new THREE.Vector3();
+  const turn = new THREE.Quaternion();
+  const shadow = blouse.material.userData.micSeat as THREE.Vector3 | undefined;
   return () => {
-    if (blouse?.visible) point.fromBufferAttribute(blouse.geometry.attributes.position, fabricIndex).sub(initial);
-    else if (lapel) point.fromBufferAttribute(lapel.geometry.attributes.position, index).sub(initial);
-    else return;
-    for (const mesh of mic) mesh.position.copy(point);
+    const fabric = blouse.visible ? blouse : lapel;
+    if (!fabric) return;
+    const pin = blouse.visible ? fabricIndex : index;
+    const surface = fabric.geometry.attributes;
+    point.fromBufferAttribute(surface.position, pin);
+    normal.fromBufferAttribute(surface.normal, pin).normalize();
+    // 試着用ラペルの折り返しは裏面を向いている。
+    const reversed = normal.z < 0;
+    if (reversed) normal.negate();
+    turn.setFromUnitVectors(forward, normal);
+    for (const mesh of mic) {
+      mesh.quaternion.copy(turn);
+      mesh.position.copy(point);
+    }
+    const pinned = blouse.visible && mic[0].visible;
+    if (pinned) shadow?.fromBufferAttribute(cloth, fabricIndex);
+    else shadow?.set(0, 0, 0);
   };
 }

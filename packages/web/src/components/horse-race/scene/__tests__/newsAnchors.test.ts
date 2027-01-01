@@ -3093,3 +3093,43 @@ it.each(cast)("%s の掌の模様は両手の指腹に届き、爪と前腕に�
   expect(palmMap.array.every((value, i) => value === rest[i])).toBe(true);
   actor.dispose();
 });
+
+it("着席とダンスでピンマイクが藤沢のブラウスに沿い、風防もコードの下端も布に埋もれない", async () => {
+  const actor = await buildActor("sub", false);
+  const mic = mesh(actor.group, "Mic");
+  const clip = mesh(actor.group, "Clip");
+  const blouse = mesh(actor.group, "StudioBlouse").geometry;
+  const surface = new THREE.Mesh(blouse, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  const wire = mic.geometry.attributes.position;
+  const point = new THREE.Vector3();
+  const facing = new THREE.Vector3();
+  const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, 0, -1));
+  for (const pose of [sampleAction("sit", 1.9), sampleFrame(dance, 192).actors[1], sampleFrame(dance, 513).actors[1]]) {
+    actor.update(1 / 30, pose, studioAir);
+    expect(mic.position.equals(clip.position)).toBe(true);
+    expect(mic.quaternion.equals(clip.quaternion)).toBe(true);
+    const { position, normal } = blouse.attributes;
+    let pin = -1;
+    for (let i = 0; i < position.count; i++) {
+      const seated = point.fromBufferAttribute(position, i).distanceTo(mic.position) < 1e-6;
+      if (seated) pin = i;
+    }
+    expect(pin).toBeGreaterThanOrEqual(0);
+    facing.set(0, 0, 1).applyQuaternion(mic.quaternion);
+    expect(facing.dot(point.fromBufferAttribute(normal, pin).normalize())).toBeGreaterThan(0.999);
+    let clearance = Infinity;
+    for (let i = 0; i < wire.count; i += 7) {
+      point.fromBufferAttribute(wire, i);
+      const underClip = Math.abs(point.y) < 0.004;
+      if (underClip) continue;
+      point.applyQuaternion(mic.quaternion).add(mic.position);
+      ray.ray.origin.set(point.x, point.y, 0.2);
+      const [cloth] = ray.intersectObject(surface);
+      clearance = Math.min(clearance, point.z - cloth.point.z);
+    }
+    expect(clearance).toBeGreaterThan(0);
+    expect(clearance).toBeLessThan(0.004);
+  }
+  surface.material.dispose();
+  actor.dispose();
+});

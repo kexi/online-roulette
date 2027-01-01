@@ -1398,13 +1398,16 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
     side: THREE.DoubleSide,
   });
   satin.defines = { ...satin.defines, USE_UV: "" };
+  const micSeat = new THREE.Vector3();
+  satin.userData.micSeat = micSeat;
   addDetail(satin, {
     texture,
     period: 0.038,
     space: "rest",
     dynamicNormals: true,
-    uniforms: { uSleeveColor: { value: new THREE.Color("#79a2d4") } },
+    uniforms: { uMicSeat: { value: micSeat }, uSleeveColor: { value: new THREE.Color("#79a2d4") } },
     declarations: /* glsl */ `
+      uniform vec3 uMicSeat;
       uniform vec3 uSleeveColor;
       varying vec4 vSleeve;
       // 襟とカフスの座標を先に混ぜると、肩の補間区間にも架空の縫い目ができる。
@@ -1511,6 +1514,26 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       float yarn = .082*glint+.074*crossYarn+.72*(detail.a-.5);
       detail.a = .5+(1.-.55*sleeve)*yarn+.78*mix(.22*stand,.15*tuck,sleeve)
                  +.41*ripple+.31*ribs-.14*underSeam+.096*welt+.27*fuzz+.23*seam.y-.10*seam.x;
+      // 広いスタジオの影マップでは数 mm のクリップの陰が消える。
+      // 留め具の下だけに、押さえ跡と、布から離れるコードの柔らかい影を残す。
+      vec3 pin = (cut-uMicSeat)*1000.;
+      float micShade = 0.;
+      if (dot(pin,pin)<1600.) {
+        vec2 at = mat2(.9925,-.122,.122,.9925)*pin.xy;
+        vec2 jaw = at-vec2(clamp(at.x,-9.,7.),-.85);
+        vec2 pad = at-vec2(5.3,9.6);
+        float loop = length(at-vec2(.95,-6.27))-6.83;
+        float slack = exp(-loop*loop*.19)*(1.-smoothstep(-5.,-2.,at.y));
+        float crease = exp(-.136*dot(jaw,jaw));
+        float draw = 1.-smoothstep(3.,31.,abs(at.y));
+        float dx = at.x+7.33+.19*at.y+.25*abs(at.y);
+        float sweep = dx-.83*abs(at.y)-2.12;
+        float tension = exp(-.065*sweep*sweep)*draw;
+        float grasp = exp(-.14*dx*dx)*draw;
+        float trough = exp(-.28*(dx-2.45)*(dx-2.45))*draw;
+        micShade = .42*crease+.20*exp(-.043*dot(jaw,jaw))+.19*exp(-.049*dot(pad,pad))+.12*slack+.29*trough-.07*grasp+.11*tension;
+        detail.a += 8.8*grasp-2.4*trough-2.65*tension-2.47*crease;
+      }
       float edgeCloth = sleeve*smoothstep(53.74,53.98,ring);
       float edgeWear = 1.-smoothstep(.04,.93,ring-54.);
       float cuffRow = cuffYarn*exp(-abs(ring-53.75)*35.)*(1.-smoothstep(.06,.21,fwidth(ring)));
@@ -1528,7 +1551,8 @@ function studioBlouse(color: THREE.Color, texture: THREE.Data3DTexture) {
       float redLight = clothLight.r*diffuseColor.b;
       float blueLight = clothLight.b*diffuseColor.r;
       float rimBlue = smoothstep(.105,.43,(blueLight-redLight)/max(.0001,redLight+blueLight));
-      outgoingLight += clothLight*rimBlue*vec3(.516,.043,-.333);`,
+      outgoingLight += clothLight*rimBlue*vec3(.516,.043,-.333);
+      outgoingLight *= 1.-micShade;`,
     bump: 0.0002,
   });
   const applyDetail = satin.onBeforeCompile;
@@ -1629,6 +1653,8 @@ export function personMaterial(
   const flesh = name === "Skin";
   if (name === "Fibers") return fibers(role, portrait.lamps);
   if (name === "Clip") {
+    if (role === "AnchorF")
+      return new THREE.MeshStandardMaterial({ color: "#515259", metalness: 0.6, roughness: 0.365 });
     const lapel = role === "AnchorM";
     return new THREE.MeshStandardMaterial({
       color: lapel ? "#39383e" : color,
@@ -1792,6 +1818,23 @@ export function personMaterial(
       side: THREE.DoubleSide,
     });
   if (name === "Mic") {
+    if (role === "AnchorF") {
+      const shield = new THREE.MeshPhysicalMaterial({
+        color: "#323135",
+        roughness: 0.9,
+        ior: 1.35,
+        specularIntensity: 0.21,
+      });
+      return addDetail(shield, {
+        texture: detail.wool,
+        period: 0.015,
+        space: "object",
+        color: `float porous = smoothstep(.005,.006,vDetailPos.y*.015);
+                diffuseColor.rgb *= .58+porous*.48+1.6*porous*(detail.r-.48);
+                detail.a = mix(.5,detail.g,porous);`,
+        bump: 0.00019,
+      });
+    }
     const foam = new THREE.MeshStandardMaterial({ color, roughness: 0.76 });
     if (role !== "AnchorM") return foam;
     return addDetail(foam, {

@@ -36,31 +36,93 @@ def microphone(body, jacket):
     if not body.female:
         return lapel_microphone(body, jacket, surface_depth)
     mic = body.layer("Microphone")
-    x = 0.066
-    y = body.shoulder - 0.074
-    lapel = "JacketF"
-    z = surface_depth(jacket, lapel, x, y) + 0.0046
-    pin = surface_depth(jacket, lapel, x - 0.009, y - 0.011)
-    mic.tube([(x - 0.009, y - 0.011, pin - 0.001), (x - 0.009, y - 0.011, z)], 0.00155, "Clip")
-    mic.ellipsoid((x, y, z), (0.0048, 0.0056, 0.005), "Mic", 18, 12)
-    mic.tube([(x, y - 0.009, z), (x, y - 0.003, z)], [0.002, 0.003], "Clip")
-    mic.box((x - 0.009, y - 0.011, z), (0.017, 0.0038, 0.0036), "Clip")
-    path = curve(
+    # A blouse has no lapel edge to hide a cut cable. Pin the spring to a gather
+    # and bring the slack back through its keeper, behind the front leaf.
+    x, y = 0.0635, body.shoulder - 0.0885
+    point = np.array([x, y, surface_depth(jacket, "JacketF", x, y)])
+    mic.extras["lapelPoint"] = (point - mic.origin).tolist()
+    a = np.radians(7.0)
+    basis = np.array([[np.cos(a), np.sin(a), 0], [-np.sin(a), np.cos(a), 0], [0, 0, 1]]) / 1000
+
+    def place(mm):
+        return point + mm @ basis
+
+    # Roll both lips of the spring so that even grazing light catches its rim.
+    leaf = curve(
         [
-            (x, y - 0.004, z),
-            (x - 0.005, y - 0.021, z + 0.003),
-            (x - 0.016, y - 0.018, z + 0.003),
-            (x - 0.017, y - 0.011, z),
+            [4, -1.3, 1.55],
+            [-3, -1.1, 1.35],
+            [-8.9, 0.6, 1.62],
+            [-10.3, 1.2, 1.58],
+            [-8.0, 2.1, 1.69],
+            [-3.1, 2.7, 2.06],
+            [2, 3.0, 2.31],
+            [6.7, 2.85, 2.12],
+            [9, 2.52, 1.28],
         ],
-        21,
+        25,
     )
-    mic.tube(path, 0.00086, "Mic", 8)
-    # The radio mic moves between two outfits in the fitting room. Store the
-    # rest point here so the on-air blouse does not require a second jacket.
-    clip = np.concatenate([group["POSITION"] for group, _ in mic.parts["Clip"]])
-    center = (clip.min(0) + clip.max(0)) * 0.5
-    front = np.concatenate([group["POSITION"] for group, _ in jacket.parts[lapel]])
-    mic.extras["lapelPoint"] = front[np.argmin(np.linalg.norm(front - center, axis=1))].tolist()
+    theta = np.arange(12) * np.pi / 6
+    dx, dz = np.gradient(leaf[:, :2], axis=0).T
+    norm = np.hypot(dx, dz)[:, None]
+    lx, lz, radius = leaf.T[:, :, None]
+    curve_z = 0.41 * np.sin(theta) * (1 + 0.42 * np.cos(theta) ** 2)
+    rolled = np.stack(
+        [lx - dz[:, None] * curve_z / norm, radius * np.cos(theta), lz + dx[:, None] * curve_z / norm], axis=2
+    )
+    mic.surface(place(rolled), "Clip", True)
+    mic.tube(
+        place([[0, 0, -1.5], [0, 0, 0.3], [0, 0, 2.7], [0, 0, 3.8]]),
+        [0.0019, 0.00165, 0.00155, 0.0018],
+        "Clip",
+    )
+    mic.tube(place([[0, 0, 3.7], [0, 0, 4.0]]), 0.00102, "Mic")
+    mic.tube(place([[6.5, 0, 2.5], [6.5, 0, 5.5]]), 0.00216, "Clip")
+
+    # Keep the grille and stem coaxial. An ellipsoid buried in a cone makes
+    # a sawtooth seam where the oblique triangles of the two shells meet.
+    def barrel(profile, material):
+        h, r = np.asarray(profile).T[:, :, None]
+        angle = np.arange(24) * np.pi / 12
+        section = np.stack(np.broadcast_arrays(7 + r * np.sin(angle), h, 6 + r * np.cos(angle)), axis=-1)
+        mic.surface(place(section), material, True)
+
+    barrel([[-4.9, 0.78], [-4.2, 1.00], [-3.26, 1.16], [-2.9, 1.21]], "Mic")
+    barrel(
+        [[-3.14, 1.22], [-3.1, 1.42], [-2.78, 1.60], [4.25, 1.8], [4.94, 2.22], [5.48, 2.31], [5.67, 2.21]],
+        "Clip",
+    )
+    barrel(
+        [
+            [5.67, 2.21],
+            [5.79, 2.92],
+            [6.3, 3.42],
+            [7.35, 3.84],
+            [10.9, 3.95],
+            [12.4, 3.72],
+            [13.6, 3.12],
+            [14.57, 2.1],
+            [15.1, 1.05],
+            [15.24, 0.01],
+        ],
+        "Mic",
+    )
+    slack = [
+        [7, -4.62, 6.0],
+        [6.83, -7.81, 5.8],
+        [5.32, -11.36, 5.42],
+        [2.54, -13.24, 5.12],
+        [-1.18, -13.13, 4.94],
+        [-4.49, -11.1, 4.39],
+        [-6.45, -7.31, 3.35],
+        [-6.92, -2.75, 1.87],
+        [-6.13, 0.34, -1.16],
+    ]
+    # The cable must turn behind the keeper even on the thick lapel.
+    lead = curve(slack, 28)
+    lead[-2:] += [[0.74, 0, -0.65], [2.15, 0, -1.7]]
+    mic.tube(place(lead), 0.000565, "Mic", 8)
+    mic.tube(place(lead[-5:-2]), [0.00072, 0.00102, 0.001], "Clip")
     return mic
 
 
