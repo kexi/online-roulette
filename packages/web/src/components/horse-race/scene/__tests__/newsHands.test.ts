@@ -1444,20 +1444,25 @@ it("ADが入場して右腕を振るとき、肘と前腕がポロシャツの�
   }
 });
 
-it("強い横風でADが腕を胸の前に寄せても、半袖の折り返しが身頃に潜らない", async ({ onTestFinished }) => {
+it("強い横風でADが腕を寄せても、肘と半袖の折り返しが身頃に潜らない", async ({ onTestFinished }) => {
   const local = await sampleActors();
   onTestFinished(() => local.dispose());
   const actor = local.actors[2];
   const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
   const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;
   const hem = (i: number) => sleeve.geometry.attributes.uv.getY(i) >= 0.62;
-  for (const frame of [455, 511]) {
-    for (let i = frame - 3; i <= frame; i++) {
+  const skin = actor.group.getObjectByName("Skin") as SkinnedMesh;
+  const arm = (i: number) => skin.geometry.attributes.uv1.getX(i) === 0;
+  for (const frame of [39, 455, 511]) {
+    const first = frame === 39 ? 0 : frame - 3;
+    for (let i = first; i <= frame; i++) {
       const air = { speed: 12, direction: (i * 11) % 360, gusts: true };
       actor.update(1 / dance.fps, sampleFrame(dance, i).actors[2], air);
     }
     actor.group.updateMatrixWorld(true);
-    expect(piercesCloth(sleeve, clothSurface(shirt), hem), String(frame)).toBe(false);
+    const panel = clothSurface(shirt);
+    expect(piercesCloth(sleeve, panel, hem), String(frame)).toBe(false);
+    expect(piercesCloth(skin, panel, arm), String(frame)).toBe(false);
   }
 });
 

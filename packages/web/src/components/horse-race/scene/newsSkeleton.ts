@@ -496,7 +496,9 @@ class Side {
     const width = 0.235;
     const gap = width - side * (0.55 * hipLine + 0.45 * elbow);
     const tight = smoothstep(gap, 0, 0.013) * (1 - smoothstep(Math.abs(elbowDepth), 0.068, 0.145));
-    arm.pole.addScaledVector(transverse, side * tight * Math.min(0.063, 1.21 * gap));
+    // 強い横風で膨らむポロシャツには、肘の逃げをもう2mm確保する。
+    const travel = crew ? 0.065 : 0.063;
+    arm.pole.addScaledVector(transverse, side * tight * Math.min(travel, 1.21 * gap));
     const presenter = this.desk !== undefined;
     if (presenter) {
       // 元映像に奥行きの観測値はない。手が当たる肩口と腿の外側でのみ、
