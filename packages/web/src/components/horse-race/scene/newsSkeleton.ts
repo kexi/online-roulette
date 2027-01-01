@@ -328,7 +328,7 @@ class Side {
       const down = 1 - smoothstep(axis.y, -0.77, 0.08);
       const scale = 1 - 0.22 * down;
       const flex = crewShoulderReach(axis, this.sign, down);
-      const rearward = crewShoulderRetraction(axis, down);
+      const rearward = crewShoulderRetraction(axis.z, down);
       // 袖だけを詰めると後部が布を突き抜ける。後ろに引くときは
       // 上腕骨を覆う厚みを残し、筋腹を下げずに肩甲骨側へ戻す。
       this.deltoid.position.copy(this.arm.first.position);

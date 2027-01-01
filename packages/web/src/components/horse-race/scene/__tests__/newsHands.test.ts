@@ -17,7 +17,7 @@ import {
 import { Octree } from "three/examples/jsm/math/Octree.js";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { sampleFrame, type Choreography } from "../newsDance";
-import { pattern } from "../newsCrewSeam";
+import { outer as outerRow, pattern } from "../newsCrewSeam";
 import { walkOnPose } from "../newsWalkOn";
 import { studioAir } from "../newsWind";
 import { handCloth } from "../newsHandCloth";
@@ -725,6 +725,20 @@ it("ADが横に腕を上げても袖山が肩から離れず、脇側には布�
       expect(depth - underarm(60), label).toBeLessThan(0.031);
     }
   }
+});
+
+it("ADの挙手で身頃も引かれ、袖下だけが型紙の3割を超えて伸びない", () => {
+  const actor = cast.actors[2];
+  const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
+  const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;
+  const { columns } = pattern(shirt, sleeve, 1)!;
+  const { ids } = columns.find(({ rise }) => rise < -0.999)!;
+  const rest = (i: number) => new Vector3().fromBufferAttribute(sleeve.geometry.attributes.restPosition, ids[i]);
+  const point = (i: number) => sleeve.getVertexPosition(ids[i], new Vector3());
+  skinAt(actor, sampleAction("raise", 1.4, true));
+  const span = point(0).distanceTo(point(outerRow));
+  const length = rest(0).distanceTo(rest(outerRow));
+  expect(span).toBeLessThan(length * 1.3);
 });
 
 it("ADが胸の前に手を寄せても、正面から見た上腕の傾きが映像と逆にならない", () => {

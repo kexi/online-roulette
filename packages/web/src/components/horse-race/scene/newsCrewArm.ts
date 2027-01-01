@@ -11,8 +11,8 @@ export function crewShoulderReach(axis: Vector3, sign: number, down: number) {
 }
 
 // 肩をすくめたり、腕を横に広げたりしたときは後ろに引く量を抑える。
-export function crewShoulderRetraction(axis: Vector3, down: number) {
-  return down * smoothstep(-axis.z, 0.01, 0.36);
+export function crewShoulderRetraction(forward: number, down: number) {
+  return down * smoothstep(-forward, 0.01, 0.36);
 }
 
 interface Arm {

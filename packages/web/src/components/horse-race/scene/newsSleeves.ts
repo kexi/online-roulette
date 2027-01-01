@@ -1,5 +1,6 @@
 import { complete, type Schedule } from "./newsAssembly";
 import { Bone, BufferAttribute, Group, MathUtils, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "three";
+import { crewShoulderRetraction } from "./newsCrewArm";
 import type { TissueState } from "./newsTissue";
 
 interface Arm {
@@ -625,6 +626,9 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
     const overhead = suit ? lift.reach : 0;
     // 前へ差し出した腕には胸のゆとりが要る。横へ開くほど縫い代は
     // 肩甲骨に沿って伸びるので、脇へ同じ厚みを残すと丸くせり出す。
+    const drawn = crew
+      ? crewShoulderRetraction(upper.dot(shoulderFront), 1 - smoothstep(upper.dot(shoulderUp), -0.77, 0.08))
+      : 0;
     const drawSide = crew
       ? smoothstep(upper.dot(shoulderUp), -0.42, 0.03) * smoothstep(upper.dot(shoulderOut), 0.24, 0.77)
       : 0;
@@ -945,17 +949,22 @@ function drapeSleeve(mesh: SkinnedMesh, lift: Lift, crew: boolean, occlusion?: B
           const radius = outward.length();
           outward.normalize();
           const below = lift.gravity.dot(outward);
+          const lateral = outward.dot(shoulderOut);
           // 横へ引いた袖では余り布だけが伸びる。袖全体を絞ると
           // 腕に触れる側の折り返しまで肌に入ってしまう。
           const ease = 1 - 0.44 * drawSide;
           const ripples = ease * (0.0017 * Math.cos(5 * phi + 0.18 * i) + 0.46 * outside);
           const slack =
-            0.0041 * pressure * pressure * ease +
-            0.0042 +
+            (0.0041 - 0.0024 * drawn) * pressure * pressure * ease +
+            0.0042 -
+            0.006 * drawn * smoothstep(lateral, -0.4, 0.76) +
             0.0026 * below +
-            0.004 * smoothstep(outward.dot(shoulderOut), 0.19, 0.79) * (1 - drawSide);
+            0.003 * lift.reach * smoothstep(below, 0.06, 0.72) +
+            0.004 * smoothstep(lateral, 0.19, 0.79) * (1 - drawSide);
           const gap = Math.max(0.0021, slack + (0.4 + 0.6 * pressure * pressure) * ripples);
-          const drop = 0.011 * pressure - 0.007 + 0.0015 * below + 0.0015 * s;
+          // 腕が上がると袖口の下半分に布が垂れ、その分だけ肩へずり落ちる。
+          const slide = 0.025 * lift.reach * smoothstep(below, -0.63, 0.51);
+          const drop = 0.011 * pressure - 0.007 - slide + 0.0015 * below + 0.0015 * s;
           // 表側と同じ位置まで裏を押し戻すと折り返しが潰れ、逆向きの面が重なる。
           p.addScaledVector(outward, hanging * (biceps.support(outward) + gap - radius - sample.turn));
           p.addScaledVector(upper, hanging * drop);
