@@ -1169,22 +1169,29 @@ const staffTwill = /* glsl */ `
   float localRoughness = .914+.072*fuzz+.65*nap-.087*fibers+(.095+.13*fuzz)*(detail.b-.49);
   diffuseColor.rgb *= (1.243+.018*fuzz)*wash*vec3(1.063,1.,1.036);
   detail.a = .5+.68*dye+(.17+.17*fuzz)*(detail.g-.5)+.064*ridge+.05*twist+.29*lint;
-  float edge = p.y-(.097+.005*vCut.y+.011*vCut.y*vCut.y+.002*vCut.x*sign(p.x));
+  // 裾返しの146点で測った地面からの高さ。立ち型の布目 vCut は折り返し前の向き。
+  float edge = p.y-(.100+.0051*vCut.y+.0069*vCut.y*vCut.y+(.0025-.0021*vCut.y)*vCut.x*sign(p.x));
   float turned = edge-.019;
   // 前開きのJ字は前中心から四分円をたどって、比翼の長辺に接続する。
   float fly = smoothstep(.793,.819,p.y)*smoothstep(.063,.12,p.z);
   vec2 tab = vec2(p.x,min(0.,p.y-.833));
   float j = length(tab)-.020;
   float lap = fly*smoothstep(-.002,.001,p.x);
-  float curve = max(0.,p.y-.833)+.020*atan(max(.00001,p.x),max(.00001,-tab.y));
+  float curve = max(0.,p.y-.833)+.020*atan(p.x,max(.00001,-tab.y));
   // 脇、口布、前開き、裾の順。針穴は糸を通した両端だけ暗くする。
   vec4 path = vec4(side-.0039,entry-.004,j,turned-.0015);
-  vec4 run = vec4(p.y,p.y,curve,grain.x);
+  // 脇で布目が切り替わる。裾の一周112針は横糸の中央を脇の縫い目に合わせて続ける。
+  float hemRun = (1.5708-arc*sign(p.x))*(1.-2.*back)*.05623 - .00233;
+  vec4 run = vec4(p.y,p.y,curve,hemRun);
   float fine = 1.-smoothstep(.00026,.00135,px);
   vec4 rows = vec4(outside*(1.-.48*mouth),mouth,lap,1.)*fine;
   vec4 end = abs(fract(run*317.)-.5);
-  vec4 width = abs(path);
-  vec4 core = 1.-smoothstep(.00006,.00038+.43*px,width);
+  float bend = min(1.,2500.*tab.y*tab.y);
+  vec4 width = abs(path)*vec4(1.,1.,1.-.31*bend,.94);
+  vec4 core = 1.-smoothstep(.00004,.000443+.385*px,width);
+  // 裾の糸は脇縫いの上を渡る。前立ての曲線は端の押さえで糸まで黒くしない。
+  rows.x *= 1.-.71*core.w;
+  core.zw *= vec2(1.+.13*bend,1.098);
   float stitch = dot(rows,core*(1.-smoothstep(.30,.448,end)));
   float hole = dot(rows,(1.-smoothstep(.00011,.00044+.3*px,width))*smoothstep(.35,.484,end));
   float tack = mouth*(1.-smoothstep(.0036,.005,abs(entry-.0017)));
@@ -1198,15 +1205,21 @@ const staffTwill = /* glsl */ `
   float ease = mouth*smoothstep(.688,.737,p.y)*(1.-smoothstep(.865,.892,p.y));
   float slit = ease*exp(min(0.,entry)*365.)*(1.-smoothstep(-.00025,.00055,entry));
   float lip = ease*exp(-abs(entry-.00115)*699.);
+  // 縁から約2.7mmだけ重なる布。口布の丸みを影と同じ幅にすると単なる溝に見える。
+  float roll = fine*mouth*(.37+.63*ease)*(1.-smoothstep(.00049,.00136,abs(entry-.0014)));
   float placket = fly*exp(-abs(p.x)*528.);
   float shade = .17*pinch+.34*seam+.20*exp(-abs(turned)*568.)+.589*slit+.085*facing*ease
       +.378*placket+.166*lap*exp(-abs(j)*547.);
   float raised = .066*exp(-abs(side-.003)*306.)*outside+.044*press+.092*exp(-abs(edge-.0027)*382.)
       +.118*lip+.105*fly*exp(-abs(p.x-.0037)*436.);
-  float thread = .506*stitch-.307*hole+.354*stay;
-  localRoughness -= .09*stitch;
+  // カンヌキは短い往復縫い。一本の線では端が平板になる。
+  float loops = stay*fine*(1.-smoothstep(.26,.58,735.*fwidth(entry)))*cos(entry*4620.);
+  float thread = (.506+.13*stitch)*stitch-.228*hole+.354*stay+.285*loops;
+  raised += .10*roll+.049*lip*fine;
+  shade += .093*slit*fine;
+  localRoughness -= .128*stitch;
   diffuseColor.rgb *= max(.14,1.+raised+thread-shade)*(gl_FrontFacing?1.:.25);
-  detail.a += (.51+.49*fine)*(thread+.46*stay+1.6*raised-1.14*shade+1.54*lip);
+  detail.a += (.51+.49*fine)*(thread+.46*stay+2.65*roll+.55*loops+1.6*raised-1.14*shade+1.54*lip);
 `;
 
 function fabric(role: Person, name: string, color: THREE.Color, portrait: Portrait, texture: THREE.Data3DTexture) {
