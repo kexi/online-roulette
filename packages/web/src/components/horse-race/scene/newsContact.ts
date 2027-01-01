@@ -507,6 +507,7 @@ function thighContact(mesh: SkinnedMesh, hip: Vector3, suit?: SkinnedMesh) {
   const legs = ["R", "L"].map(side => ({
     load: 0,
     bend: 0,
+    flex: 0,
     hip: skeleton.getBoneByName("Hip" + side)!,
     knee: skeleton.getBoneByName("Knee" + side)!,
     axis: new Vector3(),
@@ -516,6 +517,7 @@ function thighContact(mesh: SkinnedMesh, hip: Vector3, suit?: SkinnedMesh) {
     side: number;
     weight: number;
     panel: number;
+    rise: number;
     front: number;
     original: Vector3;
     normal: Vector3;
@@ -540,10 +542,27 @@ function thighContact(mesh: SkinnedMesh, hip: Vector3, suit?: SkinnedMesh) {
         smoothstep(y, -0.116, -0.07) *
         (1 - smoothstep(y, 0.031, 0.066))
       : 0;
-    const unused = !weight && !panel;
+    // 踏み込みで内股の前側だけに張力がかかる。股上全体を押すと骨盤との境に溝ができる。
+    const rise = inner
+      ? (1 - smoothstep(Math.abs(x), 0.05, 0.076)) *
+        smoothstep(z + 0.775 * y, 0.116, 0.145) *
+        (1 - smoothstep(length, 0.245, 0.345)) *
+        smoothstep(y, -0.011, 0.013) *
+        (1 - smoothstep(y, 0.049, 0.071))
+      : 0;
+    const unused = !weight && !panel && !rise;
     if (unused) continue;
     const front = smoothstep(y, -0.052, 0.011) * (1 - smoothstep(length, 0.22, 0.32));
-    samples.push({ i, side: Number(x > 0), weight, panel, front, original: new Vector3(), normal: new Vector3() });
+    samples.push({
+      i,
+      side: Number(x > 0),
+      weight,
+      panel,
+      rise,
+      front,
+      original: new Vector3(),
+      normal: new Vector3(),
+    });
   }
   let approach = 0;
   const touched: typeof samples = [];
@@ -590,15 +609,23 @@ function thighContact(mesh: SkinnedMesh, hip: Vector3, suit?: SkinnedMesh) {
         const inward = suit.visible ? (side ? -leg.axis.x : leg.axis.x) : 0;
         leg.load = 0.009 * (smoothstep(inward, 0.075, 0.16) + smoothstep(-inward, 0.35, 0.57));
         leg.bend = 0.009 * smoothstep(inward, 0.215, 0.38);
+        // 着席時に両腿を絞らず、内転で既に圧迫されている側には重ねて押し込まない。
+        const stride = leg.axis.z - legs[1 - side].axis.z;
+        leg.flex = suit.visible
+          ? 0.008 *
+            smoothstep(leg.axis.z, 0.3, 0.63) *
+            smoothstep(stride, 0.025, 0.21) *
+            (1 - smoothstep(inward, 0.14, 0.28))
+          : 0;
       }
-      return approach > 0 || legs[0].load > 0 || legs[1].load > 0;
+      return approach > 0 || legs.some(leg => leg.load > 0 || leg.flex > 0);
     },
     press(palette: Matrix4[]) {
       for (const sample of samples) {
         const { i, side, weight, original } = sample;
         const here = legs[side],
           other = legs[1 - side];
-        const indent = sample.panel * (here.load + sample.front * here.bend);
+        const indent = Math.min(0.018, sample.panel * (here.load + sample.front * here.bend) + sample.rise * here.flex);
         const free = !indent && !(approach && weight);
         if (free) continue;
         pose.read(p, i, palette).sub(hip);

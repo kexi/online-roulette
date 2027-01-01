@@ -1934,3 +1934,36 @@ it("杉浦のスラックスは開脚時も内腿の付け根から膝へ急に�
   }
   skinAt(actor, sampleAction("stand", 0));
 });
+
+it("杉浦のスラックスは踏み込んだ腿を包み、脱ぐと圧迫が残らない", () => {
+  const actor = cast.actors[0];
+  const pants = actor.group.getObjectByName("Trousers") as SkinnedMesh;
+  const layer = actor.group.getObjectByName("BaseLayer") as SkinnedMesh;
+  const { position, normal, uv1 } = layer.geometry.attributes;
+  const thigh = (i: number) => Math.abs(uv1.getX(i)) === 2 && uv1.getY(i) < 0.4;
+  const region = Array.from({ length: position.count }, (_, i) => i).filter(thigh);
+  const pose = sampleFrame(dance, 0).actors[0];
+  const undressed = () => {
+    pants.visible = false;
+    skinAt(actor, pose);
+    return region.flatMap(i => [
+      position.getX(i),
+      position.getY(i),
+      position.getZ(i),
+      normal.getX(i),
+      normal.getY(i),
+      normal.getZ(i),
+    ]);
+  };
+  const visible = pants.visible;
+  try {
+    const free = undressed();
+    pants.visible = true;
+    skinAt(actor, pose);
+    expect(piercesCloth(layer, clothSurface(pants), thigh)).toBe(false);
+    expect(undressed()).toEqual(free);
+  } finally {
+    pants.visible = visible;
+    skinAt(actor, sampleAction("stand", 0));
+  }
+});
