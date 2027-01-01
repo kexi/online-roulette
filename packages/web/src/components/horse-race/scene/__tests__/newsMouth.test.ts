@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
+import { Octree } from "three/examples/jsm/math/Octree.js";
 import { expect, it } from "vitest";
 import { expandNormals } from "../models";
 import { followLips, oralMaterial } from "../newsMouth";
@@ -143,6 +144,81 @@ it("キャスターの口角のすぐ外で、発話と笑顔が重なっても�
       }
       expect(count).toBeGreaterThan(100);
       expect(minimum, `${role} jaw=${jaw} smile=${smile} lips=${lips}`).toBeGreaterThan(0);
+    }
+    head.traverse(object => {
+      if (object instanceof THREE.Mesh) object.geometry.dispose();
+    });
+  }
+  basic.dispose();
+});
+
+// 上下の唇の先端までを調べる。口腔側は歯を包む面で、歯との接触が必要になる。
+it("3人の強い笑顔や丸めた母音で赤唇が裏返らず、歯が表に抜けない", async () => {
+  const [anchors, ad, equipment] = await Promise.all([load("anchors"), load("ad"), load("equipment")]);
+  const basic = new THREE.MeshBasicMaterial();
+  const ray = new THREE.Ray();
+  const hit = new THREE.Vector3();
+  const cut = (a: THREE.Vector3, b: THREE.Vector3, face: THREE.Triangle) => {
+    ray.origin.copy(a);
+    ray.direction.subVectors(b, a);
+    const point = ray.intersectTriangle(face.a, face.b, face.c, false, hit);
+    return point && a.distanceToSquared(hit) < a.distanceToSquared(b);
+  };
+  const crosses = ({ a, b, c }: THREE.Triangle, t: THREE.Triangle) => cut(a, b, t) || cut(b, c, t) || cut(c, a, t);
+  const box = new THREE.Box3();
+  const before = new THREE.Vector3(),
+    after = new THREE.Vector3();
+  for (const role of ["AnchorM", "AnchorF", "AD"] as const) {
+    const human = role === "AD" ? ad : anchors;
+    const head = new NewsHead({ human, equipment, wardrobe: equipment }, role, new THREE.Vector3(), () => basic);
+    const face = head.getObjectByName("Face") as THREE.Mesh;
+    const teeth = head.getObjectByName("Teeth") as THREE.Mesh;
+    const local = new THREE.Mesh(face.geometry, basic);
+    local.morphTargetInfluences = face.morphTargetInfluences;
+    const { position, uv1 } = face.geometry.attributes;
+    const rest = Array.from({ length: position.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(position, i));
+    const lip = rest.map((_, i) => uv1.getX(i) <= 1.7501 && Math.abs(uv1.getY(i)) < 0.08);
+    const index = face.geometry.index!.array;
+    const crown = teeth.geometry.index!.array;
+    for (const [jaw, smile, lips] of [
+      [0.65, 0.95, 0],
+      [0.45, 0.5, 0.75],
+      [0.8, 0.95, -0.75],
+    ]) {
+      head.setExpression(jaw, 0, smile, { lips });
+      const surface = new Octree();
+      surface.maxLevel = 5;
+      const points = Array.from({ length: teeth.geometry.attributes.position.count }, (_, i) =>
+        teeth.getVertexPosition(i, new THREE.Vector3())
+      );
+      for (let i = 0; i < crown.length; i += 3) {
+        surface.addTriangle(new THREE.Triangle(points[crown[i]], points[crown[i + 1]], points[crown[i + 2]]));
+      }
+      surface.build();
+      const moved = rest.map((p, i) => (lip[i] ? local.getVertexPosition(i, new THREE.Vector3()) : p));
+      const nearby: THREE.Triangle[] = [];
+      let minimum = 1,
+        count = 0,
+        pierced = 0;
+      for (let k = 0; k < index.length; k += 3) {
+        const a = index[k],
+          b = index[k + 1],
+          c = index[k + 2];
+        const visible = lip[a] && lip[b] && lip[c] && Math.max(uv1.getX(a), uv1.getX(b), uv1.getX(c)) > 0.5;
+        if (!visible) continue;
+        const triangle = new THREE.Triangle(moved[a], moved[b], moved[c]);
+        THREE.Triangle.getNormal(rest[a], rest[b], rest[c], before);
+        minimum = Math.min(minimum, before.dot(triangle.getNormal(after)));
+        count++;
+        nearby.length = 0;
+        surface.getBoxTriangles(box.setFromPoints([triangle.a, triangle.b, triangle.c]), nearby);
+        const overlap = nearby.some(t => crosses(t, triangle) || crosses(triangle, t));
+        if (overlap) pierced++;
+      }
+      const pose = `${role} jaw=${jaw} smile=${smile} lips=${lips}`;
+      expect(count, pose).toBeGreaterThan(100);
+      expect(pierced, pose).toBe(0);
+      expect(minimum, pose).toBeGreaterThan(0);
     }
     head.traverse(object => {
       if (object instanceof THREE.Mesh) object.geometry.dispose();

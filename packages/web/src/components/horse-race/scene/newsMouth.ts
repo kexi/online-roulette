@@ -6,15 +6,8 @@ import type { HairLights } from "./newsFibers";
 const stations = 9;
 const { lerp, clamp } = THREE.MathUtils;
 
-/** GNM の口唇の接触点。皮膚の外縁で測ると歯に落ちる影が唇の厚み分ずれる。 */
-export function followLips(face: THREE.Mesh, teeth: THREE.Mesh, inside: THREE.Mesh) {
-  const { geometry, morphTargetInfluences: weights } = face;
-  const deltas = geometry.morphAttributes.position;
+function lipMargins(geometry: THREE.BufferGeometry) {
   const { position, uv1 } = geometry.attributes;
-  const enamel = teeth.material as THREE.Material;
-  const mouth = inside.material as THREE.Material;
-  const opening = enamel.userData.occlusion as THREE.Vector4[] | undefined;
-  if (!opening || !weights || !deltas) return;
   const rims = [[] as number[], [] as number[]];
   for (let i = 0; i < position.count; i++) {
     const contact = Math.abs(uv1.getX(i) - 1.75) < 0.012;
@@ -24,6 +17,70 @@ export function followLips(face: THREE.Mesh, teeth: THREE.Mesh, inside: THREE.Me
   const missing = rims.some(row => row.length < 8);
   if (missing) throw new Error("Missing GNM lip margins");
   for (const row of rims) row.sort((i, j) => position.getX(i) - position.getX(j));
+  return rims;
+}
+
+// 口角では唇が折り返して上下の縁が合流する。歯列の幅が違う顔に
+// 同じ量の後退を与えると、開口時に犬歯が下唇を突き抜ける。
+export function fitMouth(geometry: THREE.BufferGeometry, person: Person, targets: Record<string, number>) {
+  const { position } = geometry.attributes;
+  const rims = lipMargins(geometry);
+  const left = rims.map(row => row[0]);
+  const right = rims.map(row => row.at(-1)!);
+  const corners = [
+    position.getX(left[0]) < position.getX(left[1]) ? left[0] : left[1],
+    position.getX(right[0]) > position.getX(right[1]) ? right[0] : right[1],
+  ];
+  const shapes = geometry.morphAttributes.position!;
+  const normals = geometry.morphAttributes.normal!;
+  const scale = person === "AnchorF" ? 1 : 0.8;
+  const depth = person === "AnchorF" ? 0.86 : person === "AD" ? 0.42 : 0.59;
+  const smile = shapes[targets.Smile];
+  const normal = normals[targets.Smile];
+  // 奥行きだけが縮む部位は、表面の傾きまで元のままだと陰が線状に残る。
+  for (let i = 0; i < smile.count; i++) {
+    smile.setXYZ(i, smile.getX(i) * scale, smile.getY(i) * scale, smile.getZ(i) * depth);
+    normal.setXYZ(i, normal.getX(i) * depth, normal.getY(i) * depth, normal.getZ(i) * scale);
+  }
+  // 上下に別々の母音変形を足すと、接点の微小な面が裏返る。
+  // 口角近傍だけ同じ動きに寄せ、中央の発音・歯・舌には伝えない。
+  const local = [
+    targets.Speech,
+    targets.Smile,
+    targets.Reveal,
+    targets.Round,
+    targets.Wide,
+    targets.Funnel,
+    targets.Focus,
+    targets.Concern,
+  ];
+  const from = new THREE.Vector3(),
+    shift = new THREE.Vector3();
+  for (let i = 0; i < position.count; i++) {
+    const corner = corners[position.getX(i) > 0 ? 1 : 0];
+    const distance = from.fromBufferAttribute(position, i).distanceTo(shift.fromBufferAttribute(position, corner));
+    const atCorner = distance < 0.008;
+    if (!atCorner) continue;
+    const blend = 1 - THREE.MathUtils.smoothstep(distance, 0.0015, 0.008);
+    for (const target of local) {
+      const shape = shapes[target];
+      from.fromBufferAttribute(shape, i);
+      shift.fromBufferAttribute(shape, corner).sub(from).multiplyScalar(blend).clampLength(0, 0.0008).add(from);
+      shape.setXYZ(i, shift.x, shift.y, shift.z);
+    }
+  }
+}
+
+/** GNM の口唇の接触点。皮膚の外縁で測ると歯に落ちる影が唇の厚み分ずれる。 */
+export function followLips(face: THREE.Mesh, teeth: THREE.Mesh, inside: THREE.Mesh) {
+  const { geometry, morphTargetInfluences: weights } = face;
+  const deltas = geometry.morphAttributes.position;
+  const { position } = geometry.attributes;
+  const enamel = teeth.material as THREE.Material;
+  const mouth = inside.material as THREE.Material;
+  const opening = enamel.userData.occlusion as THREE.Vector4[] | undefined;
+  if (!opening || !weights || !deltas) return;
+  const rims = lipMargins(geometry);
   const cache = new Float64Array(deltas.length).fill(NaN);
   const sample = Array.from({ length: Math.max(rims[0].length, rims[1].length) }, () => new THREE.Vector3());
   const shift = new THREE.Vector3();

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { complete, type Schedule } from "./newsAssembly";
 import type { CastAssets } from "./newsWardrobe";
-import { followLips } from "./newsMouth";
+import { fitMouth, followLips } from "./newsMouth";
 import { followEyelids } from "./newsEyes";
 import { lashes } from "./newsLashes";
 import { takeNode, type ModelPart } from "./models";
@@ -100,7 +100,10 @@ export class NewsHead extends THREE.Bone {
         if (!weights || missing) throw new Error(`Missing GNM expressions on ${person} ${mesh.name}`);
         mesh.morphTargetDictionary = { ...targets };
         this.expressions.push({ weights, targets: targets as FaceRig });
-        const margin = part.materialName === "Face" && files.human.scene.getObjectByName(this.name)?.userData.eyelids;
+        const skin = part.materialName === "Face";
+        if (!skin) continue;
+        fitMouth(geometry, person, targets);
+        const margin = files.human.scene.getObjectByName(this.name)?.userData.eyelids;
         if (margin) {
           const lashGeometry = lashes(person, geometry, margin, targets.Blink);
           const lashSurface = material({
@@ -189,10 +192,11 @@ export class NewsHead extends THREE.Bone {
     const pucker = clamp(lips, 0, 1);
     const effort = 1 - 0.47 * concern - 0.17 * tighten;
     this.blink = clamp(closure, 0, 1);
-    // GNM の頬上げは下瞼の縁を動かさない。笑いでは頬と口角が一緒に
-    // 上がるため、母音だけを伸ばすときと分けて眼輪筋の収縮を重ねる。
+    // 自動の目の細め方はどちらも頬の上がりから来る。同じ収縮を
+    // 二度足すと、強い笑顔で視線が隠れる。明示された力みだけ重ねる。
     const lift = smoothstep(Math.min(cheek, smile), 0.12, 1);
-    this.squeeze = tighten + (1 - tighten) * lift;
+    const automatic = articulation?.tighten === undefined;
+    this.squeeze = automatic ? Math.max(tighten, 0.82 * lift) : tighten + (1 - tighten) * lift;
     this.alert = articulation?.alert ?? 0.34 * Math.max(0, brows);
     this.followGaze();
     // まばたきの間も口角と歯列はそのまま。瞼に重なる筋肉だけを緩める。
