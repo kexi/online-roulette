@@ -477,6 +477,27 @@ it("ADが掌を返しても親指側だけが手首の手前で急に細くな�
   }
 });
 
+it("ADが拳を胸へ返しても尺骨の手前がこぶ状に膨らまない", async ({ onTestFinished }) => {
+  const dancers = await sampleActors();
+  onTestFinished(() => dancers.dispose());
+  for (const [frame, side] of [
+    [293, "R"],
+    [475, "R"],
+    [513, "R"],
+    [585, "L"],
+  ] as const) {
+    const skin = skinAt(dancers.actors[2], sampleFrame(dance, frame).actors[2]);
+    const { wrist, lower, joint } = armPose(skin, side);
+    const ulnar = joint("Little1").sub(joint("Index1")).projectOnPlane(lower).normalize();
+    const section = armSection(skin)(wrist, lower, ulnar);
+    const radii = [-75, -65, -55, -45, -35, -25, -15].map(section);
+    const label = frame + side;
+    expect(Math.min(...radii), label).toBeGreaterThan(0.027);
+    expect(Math.max(...radii), label).toBeLessThan(0.036);
+    expect(Math.max(...radii) - Math.min(...radii), label).toBeLessThan(0.0045);
+  }
+});
+
 it("ADが深く肘を曲げる途中で、折り目の奥に丸い隙間が残らない", async () => {
   // 共用の役者を進めると、後続の袖と呼吸の位相まで変わる。
   const dancers = await sampleActors();
@@ -812,8 +833,11 @@ it.each([
   }
 });
 
-it("ADが左肘を引いたとき、袖と背中の実際の面が縫い目で鋭角に折れない", () => {
-  const actor = cast.actors[2];
+it("ADが左肘を引いたとき、袖と背中の実際の面が縫い目で鋭角に折れない", async ({ onTestFinished }) => {
+  // 他の動作の風と呼吸が残ると、縫い線の奥行きが実行順で変わる。
+  const dancers = await sampleActors();
+  onTestFinished(() => dancers.dispose());
+  const actor = dancers.actors[2];
   const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
   const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;
   const { columns } = pattern(shirt, sleeve, 1)!;
@@ -1263,10 +1287,45 @@ it("ダンスで握った四指の腹が掌に沿い、親指が他の指を貫�
   }
 });
 
+it("3人が手を返すとき、正面から見た人差し指と小指の並びが収録値に従い前腕が逆にねじれない", () => {
+  for (const [actor, frame, side] of [
+    [0, 570, "R"],
+    [1, 545, "R"],
+    [2, 472, "L"],
+    [2, 475, "R"],
+    [2, 485, "L"],
+    [2, 513, "R"],
+  ] as const) {
+    const { joint, lower, upper, hand } = armPose(danceAt(actor, frame)("Skin"), side);
+    const span = joint("Little1").sub(joint("Index1"));
+    const right = side === "R";
+    const projected = (right ? 1 : -1) * (hand.y * span.x - hand.x * span.y);
+    const pronation = sampleFrame(dance, frame).actors[actor].dance!.hands[right ? 0 : 1][1];
+    const label = `${actor}/${frame}${side}`;
+    expect(projected * pronation, label).toBeGreaterThan(0.006);
+    const toShoulder = upper.negate().projectOnPlane(lower);
+    const radial = span.negate().projectOnPlane(lower);
+    expect(radial.angleTo(toShoulder), label).toBeLessThan(Math.PI / 2);
+  }
+});
+
+it("藤沢の左手が肘の真上を通っても掌の法線が1/4コマで12度以上跳ねない", () => {
+  for (const peak of [238, 373]) {
+    let previous: Vector3 | undefined;
+    for (let frame = peak - 0.75; frame <= peak + 0.25; frame += 0.25) {
+      const { joint, hand } = armPose(danceAt(1, frame)("Skin"), "L");
+      const normal = joint("Index1").sub(joint("Little1")).cross(hand).normalize();
+      if (previous) expect(normal.angleTo(previous), String(frame)).toBeLessThan(Math.PI / 15);
+      previous = normal;
+    }
+  }
+});
+
 it("指先を伸ばして両手を返しても、手首から小指の末節まで互いを突き抜けない", () => {
   for (const [actor, frames] of [
-    [1, [544, 544.375, 544.5, 544.75, 544.875, 545, 545.125, 545.375]],
-    [2, [449, 449.25, 505, 505.5, 506, 515, 515.25, 515.5]],
+    [0, [298.125, 298.25, 462]],
+    [1, [395.5, 478, 544, 544.375, 544.5, 544.75, 544.875, 545, 545.125, 545.375, 561.5]],
+    [2, [448.75, 449, 449.25, 477, 505, 505.5, 506, 515, 515.25, 515.5, 589.5, 589.625, 590.125]],
   ] as const) {
     for (const frame of frames) {
       const mesh = danceAt(actor, frame);
@@ -1379,10 +1438,12 @@ it("藤沢の腕を下ろすと袖口は折り返しの厚みを保って手首�
   }
 });
 
-it("踊りで小指がズボンやブラウスを突き抜けない", () => {
+it("踊りで親指から小指までがズボンやブラウスを突き抜けない", () => {
   for (const [index, frame] of [
     [0, 187],
+    [1, 372.9375],
     [1, 373],
+    [1, 373.0625],
     [1, 374],
   ] as const) {
     const mesh = danceAt(index, frame);

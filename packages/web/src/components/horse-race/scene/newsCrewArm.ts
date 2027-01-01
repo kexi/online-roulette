@@ -84,6 +84,13 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
   const crease = lower.clone().sub(upper).normalize();
   const outside = lower.clone().cross(upper).normalize();
   const rotation = new Quaternion();
+  const handAxis = skeleton
+    .getBoneByName("Middle1" + sideName)!
+    .position.clone()
+    .normalize()
+    .applyQuaternion(unbend);
+  const flexion = new Vector3(),
+    bisector = new Vector3();
   const samples = sites.map(i => {
     const t = uv1.getX(i) === 0 ? uv1.getY(i) : 1;
     const weight = skinIndex.getY(i) === wrist ? skinWeight.getY(i) : skinIndex.getX(i) === wrist ? 1 : 0;
@@ -110,7 +117,11 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     const distal = smoothstep(span, 0.24, 0.55) * (1 - smoothstep(span, 0.7, 0.98));
     const thumb = folded.dot(radial) / r;
     const ellipse = thumb * thumb;
-    const contour = 0.037 - 0.0131 * smoothstep(span, 0.24, 0.91) + 0.0056 * ellipse * smoothstep(span, 0.38, 0.82);
+    const contour =
+      0.037 +
+      0.00265 * (1 - ellipse) -
+      0.0131 * smoothstep(span, 0.24, 0.91) +
+      0.0056 * ellipse * smoothstep(span, 0.38, 0.82);
     // 親指の側面を一様に太らせると、横から見た手関節にこぶができる。
     // 前腕の橈骨側から母指球に向きを移し、掌の固定点に達する前に補正を抜く。
     const ridge = smoothstep(span, 0.43, 0.67) * (1 - smoothstep(span, 0.69, 0.89)) * smoothstep(thumb, 0.03, 0.56);
@@ -122,7 +133,9 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     const fullness = t > joint ? 0.78 * distal * (contour / r - 1) + 0.064 * ridge + 0.096 * heel : 0;
     const side = Math.sign(t - joint) * smoothstep(Math.abs(t - joint), 0.033, 0.11);
     return {
+      wristFit: smoothstep(span, 0.42, 0.47) * (1 - smoothstep(weight, 0.81, 1)),
       weight,
+      radialShift: 0.006 * weight * (1 - weight),
       arc,
       fullness,
       contact: contact * (0.5 - arc),
@@ -159,6 +172,9 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     last.copy(hinge);
     lastWrist.copy(hand);
     bendWrist.copy(unbend).multiply(hand).multiply(bind);
+    flexion.copy(handAxis).applyQuaternion(bendWrist);
+    bisector.addVectors(upper, flexion).normalize();
+    flexion.projectOnPlane(upper);
     wristAxis.set(bendWrist.x, bendWrist.y, bendWrist.z);
     const wristAngle = 2 * Math.atan2(wristAxis.length(), Math.abs(bendWrist.w));
     wristAxis.normalize().multiplyScalar(bendWrist.w < 0 ? -1 : 1);
@@ -182,16 +198,16 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     twist.copy(swing).invert().multiply(hinge).multiply(bind);
     const sine = twist.x * upper.x + twist.y * upper.y + twist.z * upper.z;
     const roll = 2 * Math.atan2(twist.w < 0 ? -sine : sine, Math.abs(twist.w));
-    // 紙を支える姿勢の屈筋は原型に含まれる。前腕を返して橈骨が回るときと
-    // 原型より深くたたむときだけ、肘の内側へ寄る肉の厚みを補う。
+    // 掌が正面に戻るだけで肘の内側が痩せないよう、前腕の捻りは
+    // 手首側の厚みだけに使い、上腕と前腕の接触は曲げ角で決める。
     const turned = smoothstep(Math.abs(roll - swivel), 0.52, 1.92);
-    const flex = smoothstep(angle, 1.05, 2.25) * Math.max(closed, turned);
+    const flex = smoothstep(angle, 1.05, 2.25);
     const triceps = 0.0065 * flex * smoothstep(angle, 1.98, 2.5);
     // 腕ごとに回転軸を共有し、各頂点で同じ球面補間の角度を求め直さない。
     for (let k = 0; k < samples.length; ++k) {
       const sample = samples[k];
       p.copy(sample.folded).addScaledVector(sample.extend, extension);
-      const spread = turned * sample.fullness;
+      const spread = (0.76 + 0.24 * turned) * sample.fullness;
       if (spread) {
         const height = p.dot(upper);
         p.multiplyScalar(1 + spread).addScaledVector(upper, -spread * height);
@@ -201,6 +217,25 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
         p.sub(pivot)
           .applyQuaternion(rotation.setFromAxisAngle(wristAxis, wristAngle * sample.weight))
           .add(pivot);
+      // 原型は手も曲げた状態なので、手首の回転だけを滑らかにしても
+      // 親指の側が細くくびれる。前腕と中指の二等分線に沿って荷重を移す。
+      if (sample.wristFit) {
+        const d = p.sub(pivot).dot(bisector);
+        const ease = smoothstep(d, -0.114, -0.051) * (1 - smoothstep(d, -0.018, 0.007));
+        const shift = MathUtils.lerp(-0.017, 0.0045, smoothstep(d, -0.051, -0.018));
+        p.addScaledVector(flexion, sample.wristFit * ease * shift).addScaledVector(radial, sample.radialShift);
+        // 手根部まで一様に細くすると関節を失う。尺骨の頭を残し、
+        // その手前で骨軸から離れすぎた皮膚だけを滑らかに押し戻す。
+        const length = p.dot(upper);
+        const support = smoothstep(-length, 0.002, 0.044) * (1 - smoothstep(-length, 0.073, 0.119));
+        if (support) {
+          const radius = Math.sqrt(Math.max(1e-8, p.lengthSq() - length * length));
+          const excess = radius - (0.031 + 0.002 * smoothstep(-length, 0.026, 0.081));
+          const sink = (0.5 * support * (excess + Math.hypot(excess, 0.002))) / radius;
+          p.multiplyScalar(1 - sink).addScaledVector(upper, sink * length);
+        }
+        p.add(pivot);
+      }
       twist.setFromAxisAngle(upper, sample.lift * swivel + sample.roll * roll);
       rotation.setFromAxisAngle(bendAxis, angle * (sample.arc + sample.contact * compression)).multiply(twist);
       p.applyQuaternion(rotation);
