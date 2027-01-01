@@ -355,7 +355,7 @@ const faceColor = /* glsl */ `
   albedo *= 1.-skinFront*rootShadow*vec3(.34,.40,.44);
   // 顎のすぐ下では上からの光を顎が遮る。首の前面から側面へ連続的に弱める。
   float throat = neck*smoothstep(-15.,29.,p.z)*smoothstep(74.,102.,-p.y);
-  albedo *= 1.-sub*throat*vec3(.28,.365,.4);
+  albedo *= 1.-sub*throat*vec3(.099,.146,.27);
   // 正面42コマでの色差。鼻翼は明度、鼻筋とあごは主に色温度を補正する。
   // 頬まで一律に補正すると、薄いチークに赤が重なる。
   vec2 midFace = vec2(p.x, -p.y);
@@ -365,7 +365,7 @@ const faceColor = /* glsl */ `
   float chinPad = exp(-dot((midFace-vec2(0.,88.))/vec2(28.,15.),(midFace-vec2(0.,88.))/vec2(28.,15.)));
   albedo *= 1.+skinFront*(1.-lip)*(
      vec3(.05,-.068,-.124)*line - vec3(.125,.174,.144)*baseNose
-    -vec3(.012,.152,.186)*philtrum+vec3(.015,-.038,-.063)*chinPad);
+    -vec3(.012,.152,.186)*philtrum+vec3(.097,-.103,-.18)*chinPad);
   // 鼻筋の左右は色と明度の差が異なる。正面の明るい筋を塗ると、
   // 顔を回した時にハイライトまで皮膚に貼り付いてしまう。
   float bridgeSkin = skinFront*smoothstep(87.,101.,p.z)*(1.-smoothstep(14.,20.,abs(p.x)));
@@ -387,7 +387,7 @@ const faceColor = /* glsl */ `
   // 下顎から首へ落ちる影は正面ほど濃く、下を向いたときに髪の裏で消える。
   float underChin = smoothstep(92.,109.,-p.y)*(1.-smoothstep(54.,78.,p.z))*smoothstep(24.,46.,p.z);
   float jawContact = exp(-pow(abs(p.y+108.+.20*abs(p.x))/16.,2.));
-  albedo *= 1.-sub*underChin*jawContact*vec3(.29,.385,.455);
+  albedo *= 1.-sub*underChin*jawContact*vec3(.197,.249,.296);
   // 襟の上端を頭部の座標に投影して採寸。机側の白い襟には回り込みを
   // 残し、ADの丸首は首の後ろまで密着した陰を落とす。
   float throatHeight = -p.y;
@@ -432,7 +432,7 @@ const faceColor = /* glsl */ `
   // 写真の肌理が届かないこめかみと首は、頬と同じ空間の毛穴へ連続させる。
   float portrait = smoothstep(.15,.95,front);
   float skinTexture = mix(.82,.21,portrait)*mix(.86,1.,mainAnchor);
-  float neckGrain = (1.-.50*sub)*neck;
+  float neckGrain = (1.-.18*sub)*neck;
   float pinna = ear*(1.-earCanal);
   float skinWeight = mix(skinTexture,1.,sub)+.34*neckGrain;
   float surfaceMask = mix(skinWeight,.98,ear)*(1.-inside)*(1.-cavity);
@@ -2020,6 +2020,23 @@ export function personMaterial(
            blocked *= (1.-.76*alaSkin)*(1.-.52*stretch);
            vec3 ambientVisibility = 1.-vec3(.76,.84,.92)*blocked;
            reflectedLight.indirectDiffuse *= ambientVisibility;
+           // 顎下と襟で遮蔽が重なる。暗い首元には回り込む光を戻し、横からの直射は保つ。
+           float neckShade = throat*(1.-earTissue)*(1.-smoothstep(.18,.59,reflectedLight.directDiffuse.r));
+           reflectedLight.indirectDiffuse *= 1.+vec3(.405,.468,.375)*neckShade;
+           // 正面の肌には血色を残す。頬骨と鼻筋の一番強い照りだけを抑える。
+           float faceSkin = (1.-lip)*(1.-neck)*(1.-cavity)*front;
+           reflectedLight.indirectDiffuse *= 1.+faceSkin*vec3(.184,.141,.109);
+           float keyPeak = smoothstep(.43,1.12,reflectedLight.directDiffuse.r)*(1.-lip)*(1.-neck);
+           float powder = faceSkin*min(1.,cheek+line)*(1.-.76*apex);
+           reflectedLight.directDiffuse *= 1.-(.264+.12*powder)*keyPeak;
+           reflectedLight.directSpecular *= 1.-(.49+.28*powder)*keyPeak;
+           reflectedLight.indirectSpecular *= 1.-.46*powder;
+           // 顎や首の縁に反射光が白い筋としてつながるのを防ぐ。
+           float facing = dot(normalize(vNormal),normalize(vViewPosition));
+           float glancing = 1.-smoothstep(.065,.58,abs(facing));
+           float jawRim = glancing*smoothstep(20.,49.,throatHeight)*(1.-earTissue);
+           reflectedLight.directSpecular *= 1.-.77*jawRim;
+           reflectedLight.indirectSpecular *= 1.-.59*jawRim;
            // 小鼻の裏側では頬から回った拡散光を足し、鼻腔の奥は暗いままにする。
            float slopeY = transformDirectionByInverseViewMatrix(normalize(vNormal),viewMatrix).y;
            float turnUnder = 1.-smoothstep(-.65,.16,slopeY);
@@ -2030,7 +2047,7 @@ export function personMaterial(
            reflectedLight.indirectDiffuse *= 1.+.51*bridgeSkin*nasalBounce*smoothstep(7.,14.,abs(bridgeX));
            // こめかみの青いリムライトが目頭と鼻梁にも回り込む。
            // 側面に入った光だけを和らげ、正面の反射と瞳の光を保つ。
-           float grazingNose = bridgeSkin*(1.-smoothstep(.12,.64,dot(normalize(vNormal),normalize(vViewPosition))));
+           float grazingNose = bridgeSkin*(1.-smoothstep(.12,.64,facing));
            // 鼻孔の内側では鼻翼が面光源を遮る。暗い内壁の一点だけが白く光るのを抑える。
            float aperture = smoothstep(.07,.5,cavity)*smoothstep(89.,101.,p.z);
            reflectedLight.directSpecular *= (1.-.89*grazingNose)*(1.-.93*aperture);

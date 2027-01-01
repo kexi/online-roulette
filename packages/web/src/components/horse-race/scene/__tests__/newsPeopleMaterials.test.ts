@@ -14,8 +14,8 @@ const suiting = {
 };
 const detail = { hair: new THREE.Data3DTexture(), skin: new THREE.Data3DTexture(), wool: new THREE.Data3DTexture() };
 
-function compile(role: Person, materialName: string) {
-  const part = { materialName, geometry: new THREE.BufferGeometry(), color: new THREE.Color() };
+function compile(role: Person, materialName: string, geometry = new THREE.BufferGeometry()) {
+  const part = { materialName, geometry, color: new THREE.Color() };
   const material = personMaterial(role, part, { skin, views, suiting }, detail)!;
   const shader = { ...THREE.ShaderLib.physical, uniforms: {} } as Parameters<typeof material.onBeforeCompile>[0];
   material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
@@ -155,6 +155,19 @@ it("3人の肌だけ光源側に影の標本を固定し、PCF以外では標準
   }
   for (const name of ["HairM", "StaffShirt"]) {
     expect(compile("AD", name).fragmentShader).not.toContain("skinShadow");
+  }
+});
+
+it("藤沢の顔の遮蔽を使う時だけ、顎の縁の反射と首元の間接光を分ける", () => {
+  const baked = new THREE.BufferGeometry();
+  baked.setAttribute("uv2", new THREE.Float32BufferAttribute([0.2, 0.7], 2));
+  const { fragmentShader, vertexShader } = compile("AnchorF", "Face", baked);
+  expect(vertexShader).toContain("vBlocked = uv2");
+  expect(fragmentShader).toContain("float neckShade");
+  expect(fragmentShader).toContain("float jawRim");
+  expect(compile("AnchorF", "Face").fragmentShader).not.toContain("float neckShade");
+  for (const role of ["AnchorM", "AD"] as const) {
+    expect(compile(role, "Face", baked).fragmentShader).not.toContain("float neckShade");
   }
 });
 
