@@ -663,6 +663,32 @@ it("ADは歩行中も強い横風の中で立っても、両腕と指先が腰�
   }
 });
 
+it("杉浦が膝に置いた左右の薬指はスラックスの折り目から浮かず、布を突き抜けない", () => {
+  const actor = cast.actors[0];
+  const pants = actor.group.getObjectByName("Trousers") as SkinnedMesh;
+  for (const time of [2.1, 2.8, 3.6]) {
+    const skin = skinAt(actor, { ...sampleAction("sit", time), holdCard: false });
+    const { uv1 } = skin.geometry.attributes;
+    const cloth = clothSurface(pants);
+    expect(
+      piercesCloth(skin, cloth, i => uv1.getX(i) !== 0),
+      String(time)
+    ).toBe(false);
+    const down = new Ray(new Vector3(), new Vector3(0, -1, 0));
+    const gap = [Infinity, Infinity];
+    for (let i = 0; i < uv1.count; i++) {
+      const tag = uv1.getX(i);
+      const ring = Math.ceil(Math.abs(tag) / 3) === 4;
+      if (!ring) continue;
+      skin.getVertexPosition(i, down.origin).applyMatrix4(skin.matrixWorld);
+      const hit = cloth.rayIntersect(down);
+      const side = Number(tag > 0);
+      if (hit) gap[side] = Math.min(gap[side], hit.distance);
+    }
+    expect(Math.max(...gap)).toBeLessThan(0.0015);
+  }
+});
+
 it("ADは座って両掌と全ての指腹を太腿に預け、立ち座りでズボンを突き抜けない", () => {
   const actor = cast.actors[2];
   const pants = actor.group.getObjectByName("StaffPants") as SkinnedMesh;

@@ -276,6 +276,9 @@ export function trouserKnees(mesh: SkinnedMesh) {
     const bind = mesh.skeleton.boneInverses[mesh.skeleton.bones.indexOf(knee)].clone().invert();
     const rest = new Vector3().setFromMatrixPosition(bind);
     const chair = seatedKnee(mesh, rest, a, b);
+    const ring = wool && mesh.skeleton.getBoneByName("Ring3" + side);
+    const tip = new Vector3();
+    const press: { i: number; amount: number }[] = [];
     const bridge = kneeBridge(mesh, rest, a, b);
     const folds: { i: number; ny: number; nz: number }[] = [];
     let weight = 0;
@@ -297,6 +300,9 @@ export function trouserKnees(mesh: SkinnedMesh) {
     for (let i = 0; i < cut.count; i++) {
       // figure.ease_knee の膝高 0.465 m を裾からの裁断丈へ移した位置。
       const y = cut.getW(i) - 0.344;
+      // 上に手を置く座位では、薬指が当たるセンタープレスの山を薄く沈める。
+      const top = ring && uv1.getX(i) === 2 * sign && Math.abs(y - 0.078) < 0.052 && cut.getY(i) > 0.87;
+      if (top) press.push({ i: 3 * i, amount: 0.00076 * lobe((y - 0.078) / 0.025) * lobe(cut.getX(i) / 0.29) });
       const near = uv1.getX(i) === 2 * sign && y < 0.298 && y > -0.157 && cut.getY(i) < 0.98;
       if (!near) continue;
       const x = cut.getX(i),
@@ -384,6 +390,12 @@ export function trouserKnees(mesh: SkinnedMesh) {
       const round = loose * smoothstep(bend, 0, 0.89);
       const easeIn = open * (wool ? loose : round);
       const output = position.array;
+      const touches = ring && sitting > 0;
+      if (touches) {
+        const gap = tip.setFromMatrixPosition(ring.matrixWorld).distanceToSquared(center);
+        const force = sitting * (1 - smoothstep(gap, 0.129 ** 2, 0.145 ** 2));
+        for (const entry of press) output[entry.i + 1] -= force * entry.amount;
+      }
       for (const { i, x, y, z, slack, pull, ease, spread, dy, dz, sideY, sideZ, shin } of strip) {
         const front = normal.x * x + normal.y * y + normal.z * z;
         const free = 1 - smoothstep(front, 0.48, 0.97);
