@@ -1702,7 +1702,10 @@ export function personMaterial(
         vec3 p = vDetailPos*.021;
         // 頬の色だけを平均化して合わせる。写真を腕に投影すると細部が伸びて帯になる。
         vec3 cheek = textureLod(uSkinMap,vec2(.655,.464),4.6).rgb;
-        vec3 hand = mix(diffuseColor.rgb,cheek,.48)*vec3(.84,.77,.76);
+        // 動画の左右の手の平均を使う。左右別の色を固定すると、振り向いたとき光の向きが逆になる。
+        float subHand = max(0.,-uPalmVariation);
+        vec3 skinBalance = mix(vec3(.84,.77,.76),vec3(.756,.853,1.058),subHand);
+        vec3 hand = mix(diffuseColor.rgb,cheek,.48)*skinBalance;
         vec3 dermis = texture(uDetail, vDetailPos*.346+vec3(.23,.61,.08)).rgb;
         float pixel = 1000.*max(length(dFdx(p)),length(dFdy(p)));
         float fine = (1.-smoothstep(.23,.79,pixel))*(1.-nail);
@@ -1770,6 +1773,12 @@ export function personMaterial(
         detail.b += 1.12*relief+.071*pores;
         hand *= 1.-.14*fold-joint*vec3(.0,.109,.106);
         palmSkin(hand,detail,palm);
+        // 指の関節と先に残る赤みは、手首や爪まで広げると手全体が赤くなる。
+        float fingerMask = max(smoothstep(36.,46.,vPalm.x),smoothstep(78.,92.,vPalm.y));
+        float tip = fingerMask*smoothstep(2.,2.43,vPalm.w);
+        float fingerFlush = subHand*(1.-nail)*saturate(.81*joint+.74*tip+.66*fold);
+        hand *= 1.+vec3(.061,-.111,-.142)*fingerFlush;
+        detail.b += .13*fingerFlush+.109*subHand*(1.-nail)*smoothstep(.08,.68,-vPalm.z);
         ${crew ? "elbowSkin(hand,detail);" : ""}
         float shadow = 1.-(.29-.19*palm)*smoothstep(.26,1.04,joint);
         // 机の上の静止座標だけで判定すると、挙手中も小指側に接触影が残る。
@@ -1793,7 +1802,11 @@ export function personMaterial(
           float film = clamp(.71+.42*(density-.5)+.84*flow.x+.27*crease,.36,.91);
           outgoingLight -= max(.32*wrist,forearm)*film*reflectedLight.directSpecular;
           outgoingLight -= .22*forearm*(1.-wrist*grazing)*reflectedLight.indirectSpecular;`
-          : undefined,
+          : /* glsl */ `
+          // 逆光の手に青みが戻る。明るい指の腹まで一律に持ち上げると節の陰が消える。
+          float skinShade = subHand*(1.-smoothstep(.047,.34,reflectedLight.directDiffuse.r))*(1.-nail);
+          vec3 fill = min(vec3(.16),reflectedLight.indirectDiffuse*vec3(1.18,1.39,1.26));
+          outgoingLight += fill*skinShade;`,
         bump: 0.00026,
       }),
       skinLight,
