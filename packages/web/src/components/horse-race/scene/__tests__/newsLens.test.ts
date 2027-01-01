@@ -41,6 +41,14 @@ it("シーンと同じ深度で合焦させ、造形の検査ではピントの�
   lens.dispose();
 });
 
+it("毛の被覆に応じて下地の接触影だけを減らし、合焦用の透過率を保つ", () => {
+  const lens = new NewsLens();
+  const shader = lens.material.fragmentShader;
+  expect(shader).toContain("src.a*shadow(px,z)");
+  expect(shader).toContain("lens(px,z,color,src.a)");
+  lens.dispose();
+});
+
 it("手前の毛は合焦させ、奥の毛は顔と一緒にぼかす。鏡や別カットを挟んでも焦点に追従する", () => {
   const fiber = fibers("AnchorF");
   expect(fiber.depthWrite).toBe(false);

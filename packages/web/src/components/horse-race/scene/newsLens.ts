@@ -85,7 +85,9 @@ const fragmentShader = /* glsl */ `
     float z=depthAt(vUv);
     vec3 color=src.rgb;
     if(z<focus+.55) {
-      color*=1.-shadow(px,z)*vec3(.88,.97,1.);
+      // 深度は毛束の下地までしかない。そこに生じた遮蔽を画素全体に掛けると、
+      // 手前の細い毛にも下地の隙間が黒い点列として写る。αは毛を透過した割合。
+      color*=1.-src.a*shadow(px,z)*vec3(.88,.97,1.);
     }
     if(aperture>0.) {
       color=lens(px,z,color,src.a);
