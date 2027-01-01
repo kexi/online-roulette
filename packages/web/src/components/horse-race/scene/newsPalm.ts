@@ -66,17 +66,28 @@ export function bindPalms(geometry: THREE.BufferGeometry, hands: Hand[]) {
 }
 
 export function palmMaterial(material: THREE.MeshPhysicalMaterial, crew: boolean) {
+  // 折り目の濃さをテクスチャに焼き込むと、腕を伸ばしても溝が残る。
+  // 頂点の再転送を避け、左右の曲げ角だけを渡す。
+  const elbows = crew ? new THREE.Vector2() : null;
+  if (elbows) {
+    material.onBeforeRender = (_renderer, _scene, _camera, _geometry, mesh) => {
+      elbows.set(mesh.userData.elbowR ?? 0, mesh.userData.elbowL ?? 0);
+    };
+  }
   const compile = material.onBeforeCompile;
   material.onBeforeCompile = (shader, renderer) => {
     compile.call(material, shader, renderer);
+    if (elbows) shader.uniforms.uElbowBend = { value: elbows };
     const armAttribute = crew
-      ? "attribute vec3 armMap; varying vec3 vArm;"
+      ? "attribute vec3 armMap; varying vec3 vArm; uniform vec2 uElbowBend; varying float vElbowBend;"
       : `
 #ifndef USE_UV1
 attribute vec2 uv1;
 #endif
 varying float vSleeveReach;`;
-    const armPosition = crew ? "vArm = armMap * vec3(80., 300., 80.);" : "vSleeveReach = uv1.x == 0. ? uv1.y : 1.;";
+    const armPosition = crew
+      ? "vArm = armMap * vec3(80., 300., 80.); vElbowBend = restPosition.x > 0. ? uElbowBend.y : uElbowBend.x;"
+      : "vSleeveReach = uv1.x == 0. ? uv1.y : 1.;";
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
@@ -262,6 +273,7 @@ export const palmPattern = /* glsl */ `
 // 皮膚に沿った距離（mm）を使い、伸ばしたときも折り目を関節に残す。
 export const armPattern = /* glsl */ `
   varying vec3 vArm;
+  varying float vElbowBend;
   // 前腕の毛孔と皮溝。発生位置を区画の内側に限り、境界で高さが途切れないようにする。
   vec3 armCell(vec3 q) {
     vec3 seed = fract(floor(q)*vec3(.1031,.13787,.0973));
@@ -313,6 +325,26 @@ export const armPattern = /* glsl */ `
     float lift = span(y,3.,161.)*(1.-smoothstep(12.,30.,abs(vArm.z)))
       *pad(vec2(x-30.+.047*y,y-84.),vec2(12.,58.));
     float relief = .133*ulna+.173*head-.125*hollow+.081*lift;
+    // 関節の内側は曲げるにつれて光が届かなくなる。外側の細かいしわは逆に伸びる。
+    float bend = smoothstep(.4,1.81,vElbowBend);
+    float facing = smoothstep(-3.,22.,vArm.z) * (1. - smoothstep(22.,39.,abs(x)));
+    float angle = arc + .054*x + .74*noise;
+    float blocked = bend * facing * groove(angle, 11.+12.*bend);
+    float flexLine = bend * smoothstep(-3.,15.,vArm.z) * (1.-smoothstep(19.,36.,abs(x)));
+    crease *= .55+.45*bend;
+    crinkle *= 1.34-.48*bend;
+    float press = flexLine * (.85+.26*sin(.18*x+.052*y)+.21*noise) * (groove(angle,1.08) + .5 * groove(angle-2.4+.065*x, 4.));
+    float roll = flexLine * (groove(angle-13., 8.) + .7*groove(angle+17., 10.));
+    relief += .099 * bend * (.76*head-.68*hollow+.41*lift);
+    // 上腕三頭筋の腱は伸展時に浮き、深く曲げると肘頭の両脇がくぼむ。
+    float back = outside * groove(y+23.,33.);
+    float tendonLine = x + .084*y - 1.4*noise;
+    float bridge = back*(.96*groove(tendonLine,8.2)-.56*groove(abs(tendonLine)-13.,6.7));
+    float pocket = side*groove(y-7.+.15*x,12.)*groove(vArm.z+2.,14.);
+    relief += .084 * (1.-.32*bend) * bridge - .103 * bend * pocket;
+    detail.a += .26 * bridge - .11 * pocket;
+    hand *= 1. + .036 * roll - .19 * blocked - .195 * press;
+    detail.a += .19*roll-.24*press;
     hand *= 1.+relief-vec3(.047,.138,.136)*cap - vec3(.094,.16,.153)*crook
       - dry*vec3(.046,.034,.022) + .057*bank - vec3(.14,.195,.176)*(crease+.71*crinkle) - vec3(.059,.014,.005)*vein+.033*tendon;
     detail.a += 1.19*relief+.18*tendon+.11*vein - .39*crease - .21*crinkle;

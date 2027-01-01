@@ -4,6 +4,8 @@ import {
   Camera,
   Material,
   Mesh,
+  MeshPhysicalMaterial,
+  type Vector2,
   Scene,
   ShaderLib,
   type WebGLRenderer,
@@ -20,6 +22,7 @@ import { sampleFrame, type Choreography } from "../newsDance";
 import { outer as outerRow, pattern } from "../newsCrewSeam";
 import { walkOnPose } from "../newsWalkOn";
 import { studioAir } from "../newsWind";
+import { palmMaterial } from "../newsPalm";
 import { handCloth } from "../newsHandCloth";
 import { scriptPads } from "../newsDeskShading";
 import { sampleActors } from "../../../../../tools/newsSampleActors";
@@ -521,6 +524,33 @@ it("ADの肘を深く曲げても先端が一点に尖らず、左右に骨の�
     expect(width, label).toBeLessThan(0.07);
     expect(prominence, label).toBeGreaterThan(0.0005);
     expect(prominence, label).toBeLessThan(0.0034);
+  }
+});
+
+it("ADの肘の陰影に、左右それぞれの実際の曲げ角が渡る", async ({ onTestFinished }) => {
+  const dancers = await sampleActors();
+  const actor = dancers.actors[2];
+  const material = palmMaterial(new MeshPhysicalMaterial(), true);
+  onTestFinished(() => {
+    material.dispose();
+    dancers.dispose();
+  });
+  const renderer = {} as WebGLRenderer;
+  const scene = new Scene(),
+    camera = new Camera();
+  const shader = { ...ShaderLib.physical, uniforms: {} } as Parameters<typeof material.onBeforeCompile>[0];
+  material.onBeforeCompile(shader, renderer);
+  for (const frame of [26, 475, 598]) {
+    const skin = skinAt(actor, sampleFrame(dance, frame).actors[2]);
+    material.onBeforeRender(renderer, scene, camera, skin.geometry, skin, actor.group);
+    const bends = shader.uniforms.uElbowBend.value as Vector2;
+    for (const [side, angle] of [
+      ["R", bends.x],
+      ["L", bends.y],
+    ] as const) {
+      const { upper, lower } = armPose(skin, side);
+      expect(angle, frame + side).toBeCloseTo(upper.angleTo(lower), 4);
+    }
   }
 });
 

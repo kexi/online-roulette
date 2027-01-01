@@ -110,6 +110,8 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
   const pivot = arm.tip.position.clone().applyQuaternion(unbend);
 
   const sideName = arm.start.x > 0 ? "L" : "R";
+  const bendKey = "elbow" + sideName;
+  mesh.userData[bendKey] = held;
   const radial = skeleton
     .getBoneByName("Index1" + sideName)!
     .position.clone()
@@ -221,6 +223,7 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     swing.setFromUnitVectors(upper, forearm);
     bendAxis.set(swing.x, swing.y, swing.z).normalize();
     const angle = upper.angleTo(forearm);
+    mesh.userData[bendKey] = angle;
     const extension = Math.max(0, 1 - (angle / held) ** 2);
     // 前腕の回内を肘頭まで渡すと、掌を返すだけで上腕の内側が裏へ回る。
     // 伸び切ったときは曲げる面が定まらないので、上腕の軸回転を止める。
