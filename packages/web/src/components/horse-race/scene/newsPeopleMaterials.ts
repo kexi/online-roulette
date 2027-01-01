@@ -1629,6 +1629,7 @@ export function personMaterial(
   if (flesh) {
     const hands = new THREE.MeshPhysicalMaterial({ color: skin, roughness: 0.6, ior: 1.4 });
     hands.defines = { ...hands.defines, USE_UV: "" };
+    if (crew) hands.defines.NEWS_CREW_SKIN = "";
     const material = directLight(
       addDetail(hands, {
         texture: detail.skin,
@@ -1661,26 +1662,44 @@ export function personMaterial(
           crew
             ? `// 手首では肘の内外を示す成分がゼロになるため、肘からの距離も使って前腕を選ぶ。
         float arm = smoothstep(2.,20.,length(vArm*vec3(1.,.12,1.)));
-        vec4 tissue = texture(uDetail,axes*vDetailPos*1.37+4.7*warp.yzx);
-        blood = mix(blood,.17*blood+.31*(tissue.b-.5),arm);
+        float fingers = smoothstep(0.,1.,dot(vPalm.xyz,vPalm.xyz));
+        arm = max(arm,fingers*(1.-smoothstep(2.,45.,vPalm.y)));
+        vec4 tissue = texture(uDetail,axes*vDetailPos*3.07+5.1*warp.yzx);
+        blood = mix(blood,.23*blood+.28*(tissue.b-.5),arm);
         detail.r = mix(detail.r,.5+.42*(tissue.r-.5)+.21*(detail.b-.5),arm);
         detail.a = mix(detail.a,.5,.56*arm);
         float volar = smoothstep(-25.,26.,vArm.z)-.78;
         vec3 tint = vec3(.047,.067,.091)*volar+vec3(.38,.54,.63)*(.37*(dermis.b-.5)+.4*(tissue.r-.5));
         vec2 flow = .58*(dermis.rb-.5)+.42*(tissue.br-.5);
         tint += vec3(.56,-.16,-.47)*flow.x+vec3(-.27,.09,.52)*flow.y;
-        hand *= 1.+arm*tint;
-        detail.b += arm*(.54*flow.x-.047);
+        // 手首でテクスチャを切り替えると生地の継ぎ目のような段差が見える。
+        float surface = max(arm,fingers)*(1.-nail)*(1.-.70*palm);
+        float sun = surface*(.76-.15*volar*arm);
+        float poreSpan = surface*(1.-smoothstep(.39,1.24,pixel));
+        float flush = .32*(tissue.r-.5)+.13*(tissue.b-.5);
+        float density = smoothstep(.464,.546,dermis.b+.51*(detail.r-.5));
+        float follicle = (1.-smoothstep(.404,.497,tissue.g))*(.17+.71*density);
+        // 毛穴だけで凹凸を強めると鳥肌に見える。皮溝は深さの違う二つの連続な等高線で作る。
+        vec2 whorl = 32.*(tissue.rb-.5)+7.*(grain.br-.5)+6.*(dermis.br-.5);
+        vec2 width = .145+.58*fwidth(whorl);
+        vec2 ridge = .126/width*(1.-smoothstep(.13*width,width,abs(whorl)));
+        float crease = max(ridge.x,.71*ridge.y)-.118;
+        float dorsal = smoothstep(.03,.74,-vPalm.z)*(1.-nail);
+        crease *= .86+.31*dorsal;
+        hand *= 1.+arm*tint - vec3(.046,.028,.024)*sun
+          + poreSpan*(vec3(.50,.61,.68)*flush-.047*follicle-.041*crease);
+        detail.a += poreSpan*(.06*flush-.024*follicle-.061*crease);
+        detail.b += arm*(.54*flow.x-.077)-.099*dorsal+poreSpan*(.41*flush+.073*follicle+.238*crease);
         // 皮溝の細かな起伏は先に消す。遠景で毛孔と同じ強さまで残すと、動く腕がざらつく。
-        float reveal = arm*(1.-smoothstep(.11,.568,pixel));
+        float reveal = surface*(.75+.25*arm)*(1.-smoothstep(.15,.79,pixel));
         fine *= 1.-arm;
         if (reveal > 0.) {
           vec3 base = armCell(axes*p*747.+6.9*warp.zxy);
           vec3 ridges = armCell(axes*p.zxy*1163.+8.2*warp.xyz)*(1.-smoothstep(.10,.39,pixel));
           float grooves = .030*base.z+.021*ridges.z;
-          float cavities = base.y+.34*ridges.y;
-          hand *= 1.+reveal*(.141*base.x+.81*grooves-.049*cavities);
-          detail.a += reveal*(.057*base.x+.011*ridges.x+grooves-.052*cavities);
+          float cavities = (.23+.62*density)*(base.y+.34*ridges.y);
+          hand *= 1.+reveal*(.093*base.x+.69*grooves-.033*cavities);
+          detail.a += reveal*(.042*base.x+.011*ridges.x+grooves-.029*cavities);
           detail.b += reveal*(.24*base.x+.095*cavities+.29*ridges.x-2.6*grooves);
         }`
             : ""
@@ -1703,7 +1722,9 @@ export function personMaterial(
         ${crew ? "" : "shadow *= mix(.79+.21*smoothstep(0.,24.,vPalm.y),.68+.32*smoothstep(.912,.948,vSleeveReach),-uPalmVariation);"}
         shadeNail(hand,detail,nail,vUv.x);
         diffuseColor.rgb = hand*shadow;`,
-        roughness: "roughnessFactor += .37*(detail.b-.5) - .238*nail;",
+        roughness: crew
+          ? "roughnessFactor += .37*(detail.b-.5) - .238*nail - surface*(.051+.046*density);"
+          : "roughnessFactor += .37*(detail.b-.5) - .238*nail;",
         bump: 0.00026,
       }),
       skinLight,

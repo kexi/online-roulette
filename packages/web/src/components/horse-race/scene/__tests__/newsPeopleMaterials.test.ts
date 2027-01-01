@@ -92,7 +92,9 @@ it("matches the sheen across the black tee's sleeves without borrowing the skirt
 
 it("手と前腕は頬の平均色を引き継ぎ、毛穴はポーズに追従する立体テクスチャから取る", () => {
   for (const role of ["AnchorF", "AnchorM", "AD"] as const) {
-    const { uniforms, vertexShader, fragmentShader } = compile(role, "Skin");
+    const { material, uniforms, vertexShader, fragmentShader } = compile(role, "Skin");
+    const hasCrewSkin = (material as THREE.MeshPhysicalMaterial).defines?.NEWS_CREW_SKIN !== undefined;
+    expect(hasCrewSkin).toBe(role === "AD");
     expect(uniforms.uDetail.value).toBe(detail.skin);
     const source = role === "AD" ? "restPosition" : "transformed";
     expect(vertexShader).toContain(`vec3 detailSource = ${source};`);
