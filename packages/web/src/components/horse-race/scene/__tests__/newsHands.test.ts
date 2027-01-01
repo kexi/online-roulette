@@ -1444,6 +1444,23 @@ it("ADが入場して右腕を振るとき、肘と前腕がポロシャツの�
   }
 });
 
+it("強い横風でADが腕を胸の前に寄せても、半袖の折り返しが身頃に潜らない", async ({ onTestFinished }) => {
+  const local = await sampleActors();
+  onTestFinished(() => local.dispose());
+  const actor = local.actors[2];
+  const sleeve = actor.group.getObjectByName("StaffSleeve") as SkinnedMesh;
+  const shirt = actor.group.getObjectByName("StaffShirt") as SkinnedMesh;
+  const hem = (i: number) => sleeve.geometry.attributes.uv.getY(i) >= 0.62;
+  for (const frame of [455, 511]) {
+    for (let i = frame - 3; i <= frame; i++) {
+      const air = { speed: 12, direction: (i * 11) % 360, gusts: true };
+      actor.update(1 / dance.fps, sampleFrame(dance, i).actors[2], air);
+    }
+    actor.group.updateMatrixWorld(true);
+    expect(piercesCloth(sleeve, clothSurface(shirt), hem), String(frame)).toBe(false);
+  }
+});
+
 it("藤沢が着席しても踊っても、袖ぐりの下で上腕の布が身頃に入り込まない", () => {
   const actor = cast.actors[1];
   const blouse = actor.group.getObjectByName("StudioBlouse") as SkinnedMesh;

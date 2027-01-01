@@ -291,6 +291,44 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
   const row = Array.from({ length: outer + 1 }, () => new Vector3());
   const arc = row.map((_, i) => 0.115 * smoothstep(i, 2, 5) * (1 - smoothstep(i, 12, outer - 3)));
 
+  const windward = neighbors.filter(({ index, pressure }) => pressure && panel.restPosition.getZ(index) > 0.105);
+  const rim = columns.filter(({ rise, front }) => rise < -0.82 && front <= 0.01).map(({ ids }) => ids[outer]);
+  const blended = new Vector3();
+  // 袖口を固定半径で押すと、横風では貫通し、無風では胸がへこむ。
+  // 折り返し手前の内側の弧と身頃の膨らみから、風で詰まった分を測る。
+  function clearHem(reach: number) {
+    if (!reach) return;
+    let bound = 0,
+      drift = 0;
+    for (const id of rim) {
+      edge.fromBufferAttribute(position, id).sub(pivot).projectOnPlane(upper);
+      bound = Math.max(bound, edge.lengthSq());
+      p.fromBufferAttribute(sleeve.geometry.attributes.simulatedPosition, id).sub(goal.fromBufferAttribute(rest, id));
+      drift = Math.max(drift, p.dot(edge.normalize()));
+    }
+    const support = Math.sqrt(bound) + 0.002;
+    for (const { index, pressure } of windward) {
+      const inflated = Math.max(drift, panel.simulatedPosition.getZ(index) - panel.restPosition.getZ(index));
+      const settled = inflated <= 0.003;
+      if (settled) continue;
+      shirt.getVertexPosition(index, p).applyMatrix4(local).sub(pivot);
+      const along = p.dot(upper);
+      const weight = smoothstep(along, 0.063, 0.099) * (1 - smoothstep(along, 0.156, 0.193));
+      if (!weight) continue;
+      p.addScaledVector(upper, -along);
+      const radius = Math.max(p.length(), 0.001);
+      const overlap = pressureDepth(support - radius);
+      if (!overlap) continue;
+      const depth = overlap * weight * pressure * reach * smoothstep(inflated, 0.003, 0.006);
+      // 縫い目をならした後で押すと身頃の面が裏返る。
+      // 先に変位を身頃のウェイトで戻し、袖ぐりまで圧力を分散する。
+      p.multiplyScalar(depth / radius).applyQuaternion(shoulder.quaternion);
+      p.lerp(blended.copy(p).applyQuaternion(shoulder.parent!.quaternion), panel.skinWeight.getX(index));
+      p.add(goal.fromBufferAttribute(panel.position, index));
+      panel.position.setXYZ(index, p.x, p.y, p.z);
+    }
+  }
+
   function drape() {
     smooth(0, 3);
     // 身頃を上腕の型紙座標に戻し、脇から袖先に向かって曲面を張る。
@@ -324,6 +362,7 @@ function sleeveSide(shirt: SkinnedMesh, sleeve: SkinnedMesh, inner: SkinnedMesh,
     const openArm = down * smoothstep(axis.x * sign, 0, 0.1) * (1 - smoothstep(rearward, 0.03, 0.56));
     const settleShoulder = 0.0045 * openArm * (1 - 0.6 * flex);
     pullUnderarm(down, flex, inward, rearward, raise, settleShoulder);
+    clearHem(flex);
     if (brace) envelope.measure(local, shoulder.quaternion);
     const clearance =
       0.006 +
