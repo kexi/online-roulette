@@ -103,6 +103,10 @@ const skinShadow = /* glsl */ `
 
 const skinLight = /* glsl */ `
   float wrap = saturate((cosine + 0.48) / 1.48) - saturate(cosine);
+  #ifdef NEWS_CREW_SKIN
+    // 顔と同じ強さで散乱させると、骨の裏の陰影まで明るくなり肘の張りが消える。
+    wrap *= 1.-.26*exposedForearm();
+  #endif
   float forward = pow(saturate(dot(-light.direction, v)), 6.0);
   reflected.directDiffuse += light.color * surface.diffuseColor * RECIPROCAL_PI *
     (vec3(0.83, 0.42, 0.26) * wrap + vec3(0.24, 0.045, 0.02) * forward * saturate(-cosine));
@@ -1679,6 +1683,10 @@ export function personMaterial(
         float poreSpan = surface*(1.-smoothstep(.39,1.24,pixel));
         float flush = .32*(tissue.r-.5)+.13*(tissue.b-.5);
         float density = smoothstep(.464,.546,dermis.b+.51*(detail.r-.5));
+        float forearm = exposedForearm();
+        float mottling = forearm*(.31*flow.x+.23*flow.y+.019*(density-.5));
+        hand *= 1.+mottling;
+        detail.a += .23*mottling;
         float follicle = (1.-smoothstep(.404,.497,tissue.g))*(.17+.71*density);
         // 毛穴だけで凹凸を強めると鳥肌に見える。皮溝は深さの違う二つの連続な等高線で作る。
         vec2 whorl = 32.*(tissue.rb-.5)+7.*(grain.br-.5)+6.*(dermis.br-.5);
@@ -1729,9 +1737,13 @@ export function personMaterial(
         lighting: crew
           ? /* glsl */ `
           // 手と前腕が重なる接線方向では、環境マップが手自身の遮蔽を含まず白い輪になる。
-          float wrist = max(smoothstep(107.,208.,vArm.y),fingers*(1.-smoothstep(26.,74.,vPalm.y)));
+          float wrist = max(smoothstep(107.,208.,vArm.y),fingers*(1.-smoothstep(57.,112.,vPalm.y))*(1.-nail));
           float grazing = 1.-smoothstep(.07,.67,abs(dot(normalize(vNormal),normalize(vViewPosition))));
-          outgoingLight -= .79*wrist*grazing*reflectedLight.indirectSpecular;`
+          outgoingLight -= .86*wrist*grazing*reflectedLight.indirectSpecular;
+          // 前腕に強い反射がつながると、曲げた肘が筒状の樹脂に見える。
+          float film = clamp(.71+.42*(density-.5)+.84*flow.x+.27*crease,.36,.91);
+          outgoingLight -= max(.32*wrist,forearm)*film*reflectedLight.directSpecular;
+          outgoingLight -= .22*forearm*(1.-wrist*grazing)*reflectedLight.indirectSpecular;`
           : undefined,
         bump: 0.00026,
       }),

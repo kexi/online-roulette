@@ -273,6 +273,11 @@ export const armPattern = /* glsl */ `
     float crease = smoothstep(.016,.093,abs(dot(uvw,seed.yzx)))-.66;
     return vec3(seed.x*fade, follicle, crease*fade);
   }
+  float exposedForearm() {
+    // 掌の根元では armMap が補間でゼロへ戻り、前腕と同じ値を再び通る。
+    float elbow = smoothstep(9.,324.,dot(vArm,vArm))*smoothstep(-131.,-39.,vArm.y);
+    return elbow*(1.-smoothstep(159.,241.,vArm.y))*(1.-smoothstep(1.,9.,vPalm.y));
+  }
   void elbowSkin(inout vec3 hand, inout vec4 detail) {
     float x = vArm.x;
     float y = vArm.y;
@@ -309,7 +314,7 @@ export const armPattern = /* glsl */ `
       *pad(vec2(x-30.+.047*y,y-84.),vec2(12.,58.));
     float relief = .133*ulna+.173*head-.125*hollow+.081*lift;
     hand *= 1.+relief-vec3(.047,.138,.136)*cap - vec3(.094,.16,.153)*crook
-      - dry*vec3(.046,.034,.022) + .057*bank - vec3(.14,.195,.176)*(crease+.61*crinkle) - vec3(.059,.014,.005)*vein+.033*tendon;
+      - dry*vec3(.046,.034,.022) + .057*bank - vec3(.14,.195,.176)*(crease+.71*crinkle) - vec3(.059,.014,.005)*vein+.033*tendon;
     detail.a += 1.19*relief+.18*tendon+.11*vein - .39*crease - .21*crinkle;
     detail.b += .18*cap+.22*crease+.34*dry+.164*crinkle-.24*relief;
   }
