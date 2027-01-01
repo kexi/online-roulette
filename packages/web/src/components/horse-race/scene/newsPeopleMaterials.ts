@@ -1520,10 +1520,11 @@ export function personMaterial(
              detail.a+=.13*knit;
              // 裾の落ち影が脛を横切ると段差に見える。膝と履き口の接触影を
              // 残し、離れたふくらはぎでは光源の広がりに合わせて半影を広げる。
-             float calf = smoothstep(.145,.28,stocking.y) * (1.-smoothstep(.305,.437,stocking.y));
-             float shade = 1. - .59*calf;
+             float calf = smoothstep(.145,.28,stocking.y) * (1.-smoothstep(.31,.448,stocking.y));
              float spread = 1. + 2.15*calf;
-             #define getShadow(m,s,p,b,r,c) getShadow(m,s,(p)*shade,b,(r)*spread,c)
+             // 一律に弱めると、半影が狭いときまで裾と脚が離れて見える。
+             // 元のPCFの面積に応じて弱め、広い光でも落ち影を残す。
+             #define getShadow(m,s,p,b,r,c) getShadow(m,s,(p)*(1.-clamp(.056*(r)*(r),.32,.81)*calf),b,(r)*spread,c)
              `
           : "diffuseColor.rgb = mix(uSock,diffuseColor.rgb,smoothstep(.18,.21,vDetailPos.y*.042));",
       bump: 0.00015,
