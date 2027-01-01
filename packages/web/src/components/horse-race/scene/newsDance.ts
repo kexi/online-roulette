@@ -115,10 +115,12 @@ const distance = 4.72;
 export function frameCamera(camera: PerspectiveCamera, optical: number[], wide: boolean) {
   const [x, y, zoom] = optical;
   const size = unit / zoom;
-  // 元の縦長の映像より細い画面でも左右の2人を落とさない。
-  const base = (wide ? 3.45 : 972 * size * 0.974) * Math.max(1, 864 / 972 / camera.aspect);
+  // 全景は3人の横幅と頭上・靴底の余白を確保する。縦の画角を固定すると、
+  // 横長の録画で右袖の待機位置まで映り、肝心の振りが小さくなる。
+  const aspectRatio = 864 / 972 / camera.aspect;
+  const base = wide ? Math.max(2.24, 3.45 * aspectRatio) : 972 * size * 0.974 * Math.max(1, aspectRatio);
   const cx = wide ? 0 : lead + (432 - x) * size;
-  const cy = wide ? 0.98 : (y - 486) * size - 0.052;
+  const cy = wide ? 0.9 : (y - 486) * size - 0.052;
   const eye = wide ? 1.22 : 1.5;
   camera.position.set(cx, stage + eye, danceDepth + distance);
   camera.lookAt(cx, stage + cy, danceDepth);
@@ -230,6 +232,8 @@ export class DanceDirector {
   }
 
   draw(frame: number, dt: number, wide: boolean) {
-    this.studio.render(this.pose(frame, dt, wide));
+    // 横長の試写では元動画の外側にも床が続く。合流の瞬間に人物が出現しないよう放送時の動線を使う。
+    const includesWings = this.studio.camera.aspect > 1;
+    this.studio.render(this.pose(frame, dt, wide, includesWings));
   }
 }

@@ -8,7 +8,7 @@ import { ClothClock } from "../newsClothClock";
 import { NewsStudio } from "../newsStudio";
 import { loadChoreography, planNewsEnding } from "../newsEnding";
 import { lastPoseSeconds, walkOnPose, walkOnSeconds } from "../newsWalkOn";
-import { sampleFrame, trioStartFrame, type Choreography } from "../newsDance";
+import { DanceDirector, sampleFrame, trioStartFrame, type Choreography } from "../newsDance";
 
 const score: Choreography = JSON.parse(
   readFileSync(new URL("../../../../../public/models/news/dance.json", import.meta.url), "utf8")
@@ -92,6 +92,40 @@ function program(withAD = true) {
   });
   return { studio, anchors, crew, monitor, chair };
 }
+
+it("横長の試写は合流前から右袖に出演者を置き、全景では頭と靴を画面に収める", () => {
+  const { studio, anchors, crew } = program();
+  vi.spyOn(studio, "render").mockImplementation(() => {});
+  const director = new DanceDirector(studio, score);
+  const { camera } = studio;
+  const draw = (frame: number, wide = true) => {
+    director.draw(frame, 1 / score.fps, wide);
+    camera.updateMatrixWorld();
+  };
+  draw(38);
+  const fixed = camera.projectionMatrix.clone();
+  expect(anchors.sub.group.visible).toBe(true);
+  expect(anchors.sub.group.position.clone().project(camera).x).toBeGreaterThan(1);
+  draw(288, false);
+  expect(crew!.group.visible).toBe(true);
+  expect(crew!.group.position.clone().project(camera).x).toBeGreaterThan(1);
+  draw(352);
+  expect(crew!.group.visible).toBe(true);
+  expect(crew!.group.position.clone().project(camera).x).toBeGreaterThan(1);
+  draw(trioStartFrame);
+  expect(camera.projectionMatrix.equals(fixed)).toBe(true);
+  for (const { group } of [anchors.main, anchors.sub, crew!]) {
+    for (const height of [0, 1.85]) {
+      const point = group.position
+        .clone()
+        .add(new THREE.Vector3(0, height, 0.45))
+        .project(camera);
+      expect(Math.abs(point.x)).toBeLessThan(1);
+      expect(Math.abs(point.y)).toBeLessThan(1);
+    }
+  }
+  director.close();
+});
 
 it("処理が遅れたときは布の更新を交互にし、放送終了で解除する", () => {
   const { studio } = program();

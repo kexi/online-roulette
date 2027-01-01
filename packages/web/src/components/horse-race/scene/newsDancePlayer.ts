@@ -43,7 +43,8 @@ async function start() {
     {
       id: ending ? "closing" : "headline",
       seconds: ending ? closingSeconds : score.tracks.length / score.fps,
-      shot: ending ? "closing" : "twoShot",
+      // twoShot では天板に反射カメラが向き、全身を映す試写で床の反射が消える。
+      shot: ending ? "closing" : "opening",
       speaker: ending ? "sub" : null,
       telop: null,
       script: null,
@@ -158,7 +159,7 @@ async function start() {
   };
   element("wide").onclick = () => {
     wide = !wide;
-    draw();
+    resize();
   };
   element("bones").onclick = () => {
     bones = !bones;
@@ -181,6 +182,7 @@ async function start() {
     if (event.key === "ArrowLeft") seek(Math.floor(frame) - 1);
   };
   function resize() {
+    document.documentElement.classList.toggle("wide", wide);
     const width = canvas.clientWidth,
       height = canvas.clientHeight;
     renderer.setSize(width, height, false);
