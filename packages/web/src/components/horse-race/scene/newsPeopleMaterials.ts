@@ -639,9 +639,11 @@ const bobTips = /* glsl */ `
   float endsAt = .925 + .016*sin(27.*turn+1.6*sin(11.*turn))+.009*sin(91.*turn)+.009*fine;
   float under = (1.-smoothstep(-96.,-77.,p.y))*(1.-smoothstep(16.,60.,p.z));
   diffuseColor.a *= 1.-.25*closeHair*under*smoothstep(endsAt-.039,endsAt+.027,vUv.y);
-  // 頬に沿う地毛の終端は細い毛束を通して肌が見える。
+  // 頬の前で下地を広く半透明にすると、耳の明るい反射が格子状に透ける。
+  // 下地の端だけを束ごとにずらし、その先の細い毛は透過したまま残す。
   float overCheek = smoothstep(45.,64.,-p.x)*smoothstep(38.,66.,p.z)*(1.-smoothstep(27.,69.,abs(p.y+31.)));
-  diffuseColor.a *= 1.-.44*overCheek*closeHair*smoothstep(.81,.97,vUv.y+.028*clump);
+  float cheekEdge = 1.-smoothstep(.967,.973,vUv.y+.009*clump);
+  diffuseColor.a = mix(diffuseColor.a,cheekEdge,smoothstep(.15,.65,overCheek)*closeHair);
 `;
 
 // 先端の細い繊維が同じ高さで途切れないよう、束の横断方向に長さを変える。

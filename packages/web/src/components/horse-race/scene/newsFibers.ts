@@ -195,7 +195,8 @@ export function fibers(role: Person, lamps?: HairLights) {
           float ripple=band+.029*drift;
           float bodyWave=(.56*sin(23.*ripple+.9*sin(9.*band))+.30*sin(61.*ripple+.7)+.18*drift)
                        *smoothstep(18.,57.,length(mm.xz));
-          float browWave=.66*sin(.38*sweep+sin(.12*sweep))+.34*sin(.95*sweep);
+          // 前髪の起伏を横髪と同じ強さにすると、寝た毛束の反射が等間隔の縞になる。
+          float browWave=.31*sin(.38*sweep+sin(.12*sweep))+.16*sin(.95*sweep);
           float bundle=mix(bodyWave,browWave,fringe);
           // 元映像の光沢の中心は横顔の頭頂から約16px、後頭部では約22px下。
           // 反射角を一律にすると後頭部の光沢が頭頂に集まりすぎる。
@@ -330,7 +331,8 @@ export function fibers(role: Person, lamps?: HairLights) {
           shine+=.21*ends*sky*smoothstep(-.19,.66,facing)*(.81+.53*lock+.39*bundle);
           float looseEnds=(1.-smoothstep(-86.,-34.,mm.y))*smoothstep(-29.,46.,mm.z);
           shine*=1.-looseEnds*(.57-.18*sky);
-          shine*=1.-.18*fringe;
+          float frontFill=smoothstep(.74,.98,frontal)*smoothstep(-86.,-26.,mm.y);
+          shine*=1.-fringe*(.18+.20*frontFill*(1.-strip));
           vec3 diffuseHair=hair*(.43+seed*1.17)*chestnut*(1.+(.49-.31*rear)*bodyWave+.14*lock);
           diffuseHair*=1.+.39*ends+.25*rear*shadeMask;
           tint=(diffuseHair+(vec3(.284,.233,.203)+vec3(.009,-.004,-.014)*resolved)*shine*(.39+seed))*(1.-occlusion);
@@ -366,7 +368,6 @@ export function fibers(role: Person, lamps?: HairLights) {
           float foldedSide=sideLock*smoothstep(-61.,11.,mm.z)*smoothstep(.08,.58,facing);
           float belowGlint=1.-smoothstep(44.,80.,mm.y+6.*bundle);
           tint*=1.-(.56*foldedSide+.14*litSide)*belowGlint;
-          float frontFill=smoothstep(.74,.98,frontal)*smoothstep(-86.,-26.,mm.y);
           tint+=vec3(.031,.020,.013)*frontFill*shadeMask*(.88+.34*bodyWave);
           tint+=vec3(.011,.007,.005)*sideLock*sky*(1.-around)*shadeMask;
           tint+=vec3(.079,.060,.048)*kicker*(.95+.68*lock+.34*variation);
