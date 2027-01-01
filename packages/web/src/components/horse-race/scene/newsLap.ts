@@ -5,11 +5,38 @@ import type { Person } from "./newsHead";
 type Leg = { first: Bone; hinge: Bone; tip: Bone; start: Vector3 };
 const { smoothstep } = MathUtils;
 
+// 腿とともに接平面は動くが、腿の周上でどの角度から支えるかは型紙で決まる。
+// 頂点別の補助オブジェクトを増やさず、毎フレーム計算したときの倍精度を保つ。
+function hemProfile(points: { angle: number; weight: number }[]) {
+  const { length } = points;
+  const across = new Float64Array(length);
+  const over = new Float64Array(length);
+  const inset = new Float64Array(length);
+  const slipEase = new Float64Array(length);
+  const wrinkle = new Float64Array(length);
+  const sideHang = new Float64Array(length);
+  for (let k = 0; k < length; ++k) {
+    const { angle } = points[k];
+    const theta = (smoothstep(angle, 0.68, 1.57) * Math.PI) / 2;
+    const valley = 1 - smoothstep(angle, 0, 0.54);
+    const lateralEase = smoothstep(angle, 0.91, 1.42);
+    across[k] = Math.sin(theta);
+    over[k] = Math.cos(theta);
+    inset[k] = 0.013 * valley + 0.012 * lateralEase;
+    slipEase[k] = smoothstep(over[k], 0, 0.85);
+    wrinkle[k] = smoothstep(angle, 0.36, 0.82);
+    sideHang[k] = smoothstep(angle, 1.02, 1.53) * (1 - smoothstep(angle, 1.65, 2.21));
+  }
+  return { points, across, over, inset, slipEase, wrinkle, sideHang };
+}
+
 class Thigh {
   private readonly axis = new Vector3();
   private sin = 0;
   private cos = 1;
   private swing = 0;
+  private flex = 0;
+  private roll = 0;
   private lateral = 0;
   pressLift = 0;
   settle = 0;
@@ -28,6 +55,8 @@ class Thigh {
     this.sin = Math.sin(a);
     this.cos = Math.cos(a);
     this.swing = this.axis.x;
+    this.flex = smoothstep(this.sin, 0.15, 0.78);
+    this.roll = smoothstep(this.sin, 0.38, 0.98);
     this.lateral = smoothstep(this.swing * Math.sign(this.leg.start.x), 0.18, 0.55);
     this.settle = 0.0086 * (1 - smoothstep(this.cos, 0.18, 0.254));
     this.pressLift = 0.01 * smoothstep(this.sin, 0.28, 0.55) * (1 - smoothstep(this.sin, 0.65, 0.91));
@@ -65,38 +94,40 @@ class Thigh {
   }
 
   // 太ももの外周まで押し出し、余った丈を膝の方向に逃がす。
-  project(point: Vector3, outer: number, side: number, angle: number, weight: number) {
-    const { sin, cos } = this;
+  project(point: Vector3, outer: number, side: number, hem: ReturnType<typeof hemProfile>, k: number) {
+    const { sin, cos, flex } = this;
     // 直立時まで腰の後ろを大腿前面に投影すると、背面の裾が逆に開く。
-    const flex = smoothstep(sin, 0.15, 0.78);
     if (!flex) return;
+    const { angle, weight } = hem.points[k];
+    const across = hem.across[k],
+      over = hem.over[k];
     const origin = this.leg.start;
     const deltaY = point.y - origin.y;
     const deltaZ = point.z - origin.z;
-    const axial = deltaZ * sin - deltaY * cos;
+    const axial = Math.max(0, deltaZ * sin - deltaY * cos);
     const height = deltaY * sin + deltaZ * cos;
-    const lateral = (point.x - origin.x - this.swing * Math.max(0, axial)) * side;
-    const theta = (smoothstep(angle, 0.68, 1.57) * Math.PI) / 2;
-    const across = Math.sin(theta),
-      over = Math.cos(theta);
-    const valley = 1 - smoothstep(angle, 0, 0.54);
-    const lateralEase = smoothstep(angle, 0.91, 1.42);
-    const radius = this.radius + outer - 0.046 * Math.max(0, axial) - (0.013 * valley + 0.012 * lateralEase) * sin;
+    const lateral = (point.x - origin.x - this.swing * axial) * side;
+    const radius = this.radius + outer - 0.046 * axial - hem.inset[k] * sin;
     const overlap = radius - height * over - lateral * across;
     const push = 0.5 * (overlap + Math.hypot(overlap, 0.012)) * weight * flex;
-    const slip = push * this.drape * over * sin * smoothstep(over, 0, 0.85);
+    const slip = push * this.drape * over * sin * hem.slipEase[k];
     // 接平面まで押すだけでは脇に余った布が水平に飛び出す。太ももの
     // 丸みに沿って重力で落ちる分を、円弧からの距離で決める。
-    const x = lateral + push * across;
+    const x = Math.max(0, lateral + push * across);
     const h = height + push * over;
-    const roll = smoothstep(sin, 0.38, 0.98) * smoothstep(push, 0, 0.045) * weight;
-    const slack = Math.max(0, Math.hypot(Math.max(0, x), h) - radius + 0.043 * slip);
-    const tuck = (roll * slack) / (radius + slack);
-    const crease = 0.0028 * Math.sin(82 * slip + 4.5 * angle + side) * roll * smoothstep(angle, 0.36, 0.82);
+    const roll = this.roll * smoothstep(push, 0, 0.045) * weight;
+    // 巻き込みがない姿勢でも、腿に沿った押し戻しと布の滑りは残す。
+    let tuck = 0,
+      crease = 0;
+    if (roll) {
+      const distance = x ? Math.hypot(x, h) : Math.abs(h);
+      const slack = Math.max(0, distance - radius + 0.043 * slip);
+      tuck = (roll * slack) / (radius + slack);
+      if (hem.wrinkle[k]) crease = 0.0028 * Math.sin(82 * slip + 4.5 * angle + side) * roll * hem.wrinkle[k];
+    }
     const rise = over * push - h * tuck + crease;
-    const flank = smoothstep(angle, 1.02, 1.53) * (1 - smoothstep(angle, 1.65, 2.21));
-    const hang = flank * (1 - smoothstep(deltaY, -0.05, 0.085)) * sin * flex;
-    point.x += side * (across * push - Math.max(0, x) * tuck - 0.019 * hang);
+    const hang = hem.sideHang[k] * (1 - smoothstep(deltaY, -0.05, 0.085)) * sin * flex;
+    point.x += side * (across * push - x * tuck - 0.019 * hang);
     point.y += rise * sin - slip * cos - 0.021 * hang;
     point.z += rise * cos + slip * sin;
   }
@@ -192,6 +223,7 @@ export class LapContact {
       }
       const seam = new Vector3();
       const vertices = samples;
+      const profile = hemProfile(vertices);
       const turned = new Vector3();
       // 裾にも胴のウェイトがある。スキニング後の布を押し出し、補正を元の座標へ戻す。
       this.panels.push(() => {
@@ -206,18 +238,21 @@ export class LapContact {
         const leftRest = split ? leftLeg.settle : 0;
         const drift = smoothstep(Math.abs(sway), 0.182, 0.53);
         const seated = crew ? 0.009 * smoothstep(Math.min(right.bend, leftLeg.bend), 0.78, 0.965) : 0;
-        for (const { i, offset, x, angle, weight, crease, flank, press, drop, corner, spine } of vertices) {
+        for (let k = 0; k < vertices.length; k++) {
+          const { i, offset, x, crease, flank, press, drop, corner, spine } = vertices[k];
           p.fromBufferAttribute(position, i);
-          turned.copy(p).sub(hip).applyQuaternion(this.rotation).add(hip);
-          p.lerp(turned, spine);
+          if (spine) {
+            turned.copy(p).sub(hip).applyQuaternion(this.rotation).add(hip);
+            p.lerp(turned, spine);
+          }
           // 両脚が前後にずれる姿勢でも、中心線で折れ線が生じないようにする。
           const mid = sway * Math.max(0, p.z - hip.z) * 1.83;
           const left = smoothstep(x - mid, -transition, transition);
           if (left < 1) {
             seam.copy(p);
-            right.project(seam, offset - rightRest * press + crease * right.pressLift, -1, angle, weight);
+            right.project(seam, offset - rightRest * press + crease * right.pressLift, -1, profile, k);
           }
-          if (left > 0) leftLeg.project(p, offset - leftRest * press + crease * leftLeg.pressLift, 1, angle, weight);
+          if (left > 0) leftLeg.project(p, offset - leftRest * press + crease * leftLeg.pressLift, 1, profile, k);
           if (left < 1) p.lerp(seam, 1 - left);
           if (flank) this.legs[x < 0 ? 0 : 1].rollSide(p, offset, flank);
           // 両脚を同じ方向へ払ったとき、支持を失った側は腿に捕まらず
@@ -237,8 +272,10 @@ export class LapContact {
             p.y -= 0.34 * fold;
             p.z -= 0.18 * fold;
           }
-          turned.copy(p).sub(hip).applyQuaternion(this.undo).add(hip);
-          p.lerp(turned, spine);
+          if (spine) {
+            turned.copy(p).sub(hip).applyQuaternion(this.undo).add(hip);
+            p.lerp(turned, spine);
+          }
           position.setXYZ(i, p.x, p.y, p.z);
         }
         position.needsUpdate = true;
