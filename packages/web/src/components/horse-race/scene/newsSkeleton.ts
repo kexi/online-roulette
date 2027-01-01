@@ -6,6 +6,7 @@ import { deskContact } from "./newsDeskContact";
 import { bindPalms } from "./newsPalm";
 import { fingerFit } from "./newsFingerFit";
 import { crewArm, crewShoulderReach, crewShoulderRetraction } from "./newsCrewArm";
+import { danceGrip } from "./newsDanceGrip";
 import { gripCueCard } from "./newsCardGrip";
 import { deskPose } from "./newsHandPose";
 import { SleeveFit } from "./newsSleeves";
@@ -253,6 +254,7 @@ class Side {
   private readonly wristAxis: THREE.Vector3;
   private readonly palmCenter = new THREE.Vector3();
   readonly open: THREE.Quaternion[];
+  private readonly fingerPose: ReturnType<typeof danceGrip>;
   private readonly grip = new THREE.Quaternion();
   private readonly desk?: ReturnType<typeof deskPose>;
   readonly cardGrip: ReturnType<typeof gripCueCard>;
@@ -278,6 +280,7 @@ class Side {
     this.palm.z *= this.sign;
     this.cardGrip = gripCueCard(this, role);
     const presenter = role !== "AD";
+    this.fingerPose = danceGrip(this, presenter);
     if (presenter) this.desk = deskPose(this, this.skirted);
     for (const [id, name] of ["Thumb", "Index", "Middle", "Ring", "Little"].entries()) {
       let parent = this.arm.tip,
@@ -487,35 +490,13 @@ class Side {
         : 0.027 * thigh * smoothstep(Math.abs(arm.goal.x - pelvis.position.x), 0.193, 0.262);
     }
     const hand = dance.hands[side > 0 ? 1 : 0];
-    const [wrist, pronation, spread] = hand;
+    const [wrist, pronation] = hand;
     this.turn.setFromAxisAngle(forward, Math.PI).multiply(this.palm);
     this.grip.setFromAxisAngle(up, -side * (1.3 - 0.74 * pronation)).multiply(this.turn);
     toHand.y -= 0.011;
     this.grip.premultiply(this.turn.setFromUnitVectors(down, toHand.normalize()));
     this.grip.premultiply(this.turn.setFromAxisAngle(forward, 0.62 * wrist));
-    for (const [i, joint] of this.fingers.entries()) {
-      const digit = Math.floor(i / 3);
-      const curl = hand[3 + digit];
-      const thumb = i < 3;
-      if (thumb) {
-        joint.quaternion.identity().slerp(this.open[i], 1 - 0.95 * curl);
-        continue;
-      }
-      // 第2関節の回転軸は指の開き成分を含まない。指先を軽く握り込む。
-      const flex = this.open[i - (i % 3) + 1];
-      const axis = this.target.set(flex.x, flex.y, flex.z).normalize();
-      // 握り込むほど付け根も屈曲する。曲げ角の合計を保ったまま
-      // 中節の圧縮を減らして、拳の内側の面の反転を防ぐ。
-      const share = 0.2 * smoothstep(curl, 0.47, 1);
-      const bend = (i % 3 === 0 ? 1.03 + share : i % 3 === 1 ? 1.46 - share : 0.85) * curl;
-      joint.quaternion.copy(this.open[i]);
-      joint.quaternion.premultiply(this.turn.setFromAxisAngle(axis, -bend));
-      const base = i % 3 === 0;
-      if (base)
-        joint.quaternion.premultiply(this.turn.setFromAxisAngle(forward, side * (digit - 2.5) * spread * 0.105));
-    }
-    // 握り込むと親指が掌へ回り込み、開くと親指の爪が外を向く。
-    this.rollThumb(1.08 * (1 - smoothstep(hand[3], 0, 0.85)));
+    this.rollThumb(this.fingerPose(this.fingers, hand));
     return this.target.copy(this.palmCenter).applyQuaternion(this.grip).add(this.arm.goal);
   }
 

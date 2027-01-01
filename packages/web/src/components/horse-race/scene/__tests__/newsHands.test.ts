@@ -1219,6 +1219,50 @@ it("踊りで肘を腰に寄せるときも、袖口と前腕がスカートへ�
   }
 });
 
+it("ダンスで握った四指の腹が掌に沿い、親指が他の指を貫かず人差し指か中指に重なる", () => {
+  for (const [actor, frame, side] of [
+    [0, 125, -1],
+    [1, 295, 1],
+    [1, 401, -1],
+    [1, 538, 1],
+    [2, 475, 1],
+    [2, 515, -1],
+  ] as const) {
+    const mesh = danceAt(actor, frame)("Skin");
+    const { uv, uv1, palmMap } = mesh.geometry.attributes;
+    const digit = (i: number) => Math.ceil((side * uv1.getX(i)) / 3);
+    const depth = (i: number) => palmMap.getW(i);
+    const palm = clothSurface(mesh, i => digit(i) > 0 && depth(i) < (digit(i) === 1 ? 1.45 : 0.08));
+    const fingers = clothSurface(mesh, i => (digit(i) === 2 || digit(i) === 3) && depth(i) > 0.08);
+    const label = `${actor} / ${frame}`;
+    expect(
+      piercesCloth(mesh, fingers, i => digit(i) === 1 && depth(i) > 1.45),
+      label
+    ).toBe(false);
+    expect(
+      piercesCloth(mesh, palm, i => digit(i) > 1 && depth(i) > 1.95),
+      label
+    ).toBe(false);
+
+    const gap = [Infinity, Infinity, Infinity, Infinity, Infinity];
+    const box = new Box3(),
+      closest = new Vector3(),
+      p = new Vector3();
+    const nearby: Triangle[] = [];
+    for (let i = 0; i < uv1.count; i++) {
+      const d = digit(i);
+      const pad = d > 0 && depth(i) > 1.95 && palmMap.getZ(i) > 0.1 && uv.getX(i) < 0.5;
+      if (!pad) continue;
+      mesh.getVertexPosition(i, p).applyMatrix4(mesh.matrixWorld);
+      const target = d === 1 ? fingers : palm;
+      nearby.length = 0;
+      target.getBoxTriangles(box.set(p, p).expandByScalar(0.006), nearby);
+      for (const t of nearby) gap[d - 1] = Math.min(gap[d - 1], t.closestPointToPoint(p, closest).distanceTo(p));
+    }
+    expect(Math.max(...gap), label).toBeLessThan(0.006);
+  }
+});
+
 it("指先を伸ばして両手を返しても、手首から小指の末節まで互いを突き抜けない", () => {
   for (const [actor, frames] of [
     [1, [544, 544.375, 544.5, 544.75, 544.875, 545, 545.125, 545.375]],
