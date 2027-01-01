@@ -1668,10 +1668,11 @@ export function personMaterial(
         blood = mix(blood,.23*blood+.28*(tissue.b-.5),arm);
         detail.r = mix(detail.r,.5+.42*(tissue.r-.5)+.21*(detail.b-.5),arm);
         detail.a = mix(detail.a,.5,.56*arm);
-        float volar = smoothstep(-25.,26.,vArm.z)-.78;
+        // 手首側で armMap.z がゼロに変わる頂点列より先に、肘の内外の色差を減らす。
+        float volar = smoothstep(-25.,26.,vArm.z*(1.-smoothstep(125.,168.,vArm.y)))-.78;
         vec3 tint = vec3(.047,.067,.091)*volar+vec3(.38,.54,.63)*(.37*(dermis.b-.5)+.4*(tissue.r-.5));
         vec2 flow = .58*(dermis.rb-.5)+.42*(tissue.br-.5);
-        tint += vec3(.56,-.16,-.47)*flow.x+vec3(-.27,.09,.52)*flow.y;
+        tint += vec3(.86,-.29,-.73)*flow.x+vec3(-.49,.21,.8)*flow.y;
         // 手首でテクスチャを切り替えると生地の継ぎ目のような段差が見える。
         float surface = max(arm,fingers)*(1.-nail)*(1.-.70*palm);
         float sun = surface*(.76-.15*volar*arm);
@@ -1689,7 +1690,7 @@ export function personMaterial(
         hand *= 1.+arm*tint - vec3(.046,.028,.024)*sun
           + poreSpan*(vec3(.50,.61,.68)*flush-.047*follicle-.041*crease);
         detail.a += poreSpan*(.06*flush-.024*follicle-.061*crease);
-        detail.b += arm*(.54*flow.x-.077)-.099*dorsal+poreSpan*(.41*flush+.073*follicle+.238*crease);
+        detail.b += arm*(.81*flow.x+.014)-.099*dorsal+poreSpan*(.41*flush+.073*follicle+.238*crease);
         // 皮溝の細かな起伏は先に消す。遠景で毛孔と同じ強さまで残すと、動く腕がざらつく。
         float reveal = surface*(.75+.25*arm)*(1.-smoothstep(.15,.79,pixel));
         fine *= 1.-arm;
@@ -1725,6 +1726,13 @@ export function personMaterial(
         roughness: crew
           ? "roughnessFactor += .37*(detail.b-.5) - .238*nail - surface*(.051+.046*density);"
           : "roughnessFactor += .37*(detail.b-.5) - .238*nail;",
+        lighting: crew
+          ? /* glsl */ `
+          // 手と前腕が重なる接線方向では、環境マップが手自身の遮蔽を含まず白い輪になる。
+          float wrist = max(smoothstep(107.,208.,vArm.y),fingers*(1.-smoothstep(26.,74.,vPalm.y)));
+          float grazing = 1.-smoothstep(.07,.67,abs(dot(normalize(vNormal),normalize(vViewPosition))));
+          outgoingLight -= .79*wrist*grazing*reflectedLight.indirectSpecular;`
+          : undefined,
         bump: 0.00026,
       }),
       skinLight,

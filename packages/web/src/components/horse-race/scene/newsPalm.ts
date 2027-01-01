@@ -227,10 +227,11 @@ export const palmPattern = /* glsl */ `
       float ridge = min(abs(bendArc-1.),abs(bendArc-2.));
       float padFold = back*digit*(groove(ridge-.073,.031)+.52*groove(ridge-.131,.022));
       float roll = back*digit*groove(ridge,.098);
-      float transverse = y-7.3+.11*x+.003*x*x+.78*sin(.17*x)+bend;
-      float wristFold = back*(span(x,-29.,27.)*groove(transverse,1.04)
-        +.65*span(x,-17.,24.)*groove(transverse-5.2-.13*x+.46*sin(.29*x),.72));
-      hand *= 1.+vec3(.043,-.018,-.031)*roll-vec3(.079,.135,.122)*(.96*wristFold+.88*padFold);
+      // 手首の外側まで平行な溝を続けると、捻った手で輪に見える。
+      float transverse = y-7.3+.08*x+.006*x*x+.61*sin(.17*x)+bend;
+      float wristFold = back*(.54*span(x,-24.,14.)*groove(transverse,1.18)
+        +.24*span(x,1.,25.)*groove(transverse-3.1-.1*x,.84));
+      hand *= 1.+vec3(.043,-.018,-.031)*roll-vec3(.079,.135,.122)*(1.04*wristFold+.88*padFold);
       detail.a += .168*roll-.238*padFold-.24*wristFold;
       // 指背と母指球の鋭い反射だけを散らす。手首の柔らかな光沢は残す。
       float pressure = max(digit*(.72+.28*back),pad(vec2(x-36.,y-47.),vec2(23.,29.))*smoothstep(1.,22.,y));
@@ -238,7 +239,7 @@ export const palmPattern = /* glsl */ `
       // 中手骨の頭で腱が広がる。指の根元を一つの面として光らせない。
       float ridgeBase = y-84.+.009*x*x-.15*x+1.6*sin(.31*x)+grain;
       float heads = dorsal*groove(ridgeBase,9.)*(.53+.47*sin(.33*x-1.39));
-      float bank = back*span(x,-24.,23.)*groove(transverse+2.,1.6);
+      float bank = .52*back*span(x,-21.,12.)*groove(transverse+2.,1.73);
       hand *= 1.+vec3(.029,-.074,-.061)*heads+.042*bank;
       detail.a += .18*heads+.084*bank;
       detail.b += .15*heads-.053*bank;
@@ -277,7 +278,7 @@ export const armPattern = /* glsl */ `
     float y = vArm.y;
     float noise = 1.35 * (detail.b-.5) + .46 * (detail.g-.5);
     float inside = smoothstep(8.,33.,vArm.z);
-    float outside = 1.-smoothstep(-22.,-3.,vArm.z);
+    float outside = (1.-smoothstep(-22.,-3.,vArm.z))*(1.-smoothstep(126.,167.,y));
     float cap = outside*pad(vec2(x+2.,y-3.),vec2(31.,35.));
     float crook = inside*pad(vec2(x,y+3.),vec2(28.,17.));
     float arc = y+2.-.19*x+.006*x*x+.53*sin(.32*x)+noise;
@@ -300,9 +301,16 @@ export const armPattern = /* glsl */ `
       +.35*groove(arcSide-7.-.19*x,.79));
     float bank = cap*(groove(tip+1.,6.7)-.60*groove(tip-8.,5.9));
     float tendon = outside*span(y,82.,204.)*groove(x+13.-.061*y+noise,3.2);
-    hand *= 1.-vec3(.047,.138,.136)*cap - vec3(.065,.125,.124)*crook
+    // 肘頭から手首へ皮下で続く尺骨は、線状の陰影よりも広い面で光を拾う。
+    float ulna = outside*span(y,-15.,172.)*groove(x-1.+.097*y,10.+.063*max(0.,y));
+    float head = dry*pad(vec2(abs(x)-16.,y+4.),vec2(11.5,13.5));
+    float hollow = dry*pad(vec2(abs(x)-18.,y-20.),vec2(14.,16.));
+    float lift = span(y,3.,161.)*(1.-smoothstep(12.,30.,abs(vArm.z)))
+      *pad(vec2(x-30.+.047*y,y-84.),vec2(12.,58.));
+    float relief = .133*ulna+.173*head-.125*hollow+.081*lift;
+    hand *= 1.+relief-vec3(.047,.138,.136)*cap - vec3(.094,.16,.153)*crook
       - dry*vec3(.046,.034,.022) + .057*bank - vec3(.14,.195,.176)*(crease+.61*crinkle) - vec3(.059,.014,.005)*vein+.033*tendon;
-    detail.a += .18*tendon + .11*vein - .39*crease - .21*crinkle;
-    detail.b += .17*cap+.22*crease+.338*dry+.164*crinkle;
+    detail.a += 1.19*relief+.18*tendon+.11*vein - .39*crease - .21*crinkle;
+    detail.b += .18*cap+.22*crease+.34*dry+.164*crinkle-.24*relief;
   }
 `;
