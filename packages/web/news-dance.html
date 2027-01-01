@@ -162,9 +162,62 @@
           gap: 5px;
         }
       }
+      @media (max-width: 490px) {
+        footer nav {
+          width: 100%;
+        }
+        button,
+        select {
+          min-height: 38px;
+          flex: 1;
+        }
+      }
       @media (max-width: 400px) {
         header span {
           display: none;
+        }
+      }
+      @media (min-width: 520px) and (max-height: 540px) and (min-aspect-ratio: 3/2) {
+        main {
+          grid-template-columns: minmax(0, 1fr) clamp(240px, 32vw, 294px);
+          grid-template-rows: 1fr auto auto 1fr;
+          column-gap: 14px;
+          padding: 0 12px;
+        }
+        section {
+          grid-area: 1 / 1 / -1;
+        }
+        header {
+          grid-area: 2 / 2;
+          height: auto;
+        }
+        header span {
+          font-size: 12px;
+          padding-left: 7px;
+        }
+        header b {
+          font-size: 18px;
+        }
+        footer {
+          grid-area: 3 / 2;
+          padding: 15px 0 0;
+        }
+        header,
+        footer {
+          flex-direction: column;
+          align-items: stretch;
+          gap: 10px;
+        }
+        nav,
+        .time {
+          gap: 6px;
+          justify-content: space-between;
+        }
+        button,
+        select {
+          flex: 1;
+          padding: 9px 6px;
+          font-size: 12px;
         }
       }
       html.capture main {
@@ -216,6 +269,7 @@
           </select>
         </nav>
         <nav>
+          <button id="trio" aria-pressed="false">3人でループ</button>
           <button id="wide" aria-pressed="false">全景固定</button><button id="bones" aria-pressed="false">関節</button>
         </nav>
       </footer>

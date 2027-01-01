@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { DanceDirector } from "./newsDance";
+import { DanceDirector, trioStartFrame } from "./newsDance";
+import { walkOnSeconds } from "./newsWalkOn";
 import { loadChoreography } from "./newsEnding";
 import { NewsStudio, createNewsScreens, loadNewsModels } from "./newsStudio";
 
@@ -37,10 +38,11 @@ async function start() {
     rows: [],
     cueCard: () => ({ lines: [], accent: [] }),
   });
+  const closingSeconds = 5;
   const segment = studio.setSegment(
     {
       id: ending ? "closing" : "headline",
-      seconds: ending ? 5 : score.tracks.length / score.fps,
+      seconds: ending ? closingSeconds : score.tracks.length / score.fps,
       shot: ending ? "closing" : "twoShot",
       speaker: ending ? "sub" : null,
       telop: null,
@@ -64,15 +66,28 @@ async function start() {
   });
   const timeline = element("timeline");
   const frames = Math.round(segment.seconds * score.fps);
-  element("duration").textContent = segment.seconds.toFixed(2) + " s";
+  const leadIn = ending ? Math.round((closingSeconds + walkOnSeconds) * score.fps) : 0;
   if (ending) {
     element("title").textContent = "ニュースの締めとダンス";
     const link = document.querySelector<HTMLAnchorElement>("#switch")!;
     link.textContent = "ダンスのみ";
     link.href = location.pathname;
   }
-  timeline.max = String(frames - 1);
-  let frame = THREE.MathUtils.clamp(Number(params.get("frame")) || 0, 0, frames - 1);
+  const trioButton = element("trio");
+  trioButton.disabled = score.tracks.length <= trioStartFrame;
+  let first = 0,
+    end = frames;
+  function setLoop(trio: boolean) {
+    // 締めからの試写でもコマ番号は変えず、最後にポーズを止める時間はループから外す。
+    first = trio ? leadIn + trioStartFrame : 0;
+    end = trio ? leadIn + score.tracks.length : frames;
+    timeline.min = String(first);
+    timeline.max = String(end - 1);
+    element("duration").textContent = ((end - first) / score.fps).toFixed(2) + " s";
+    trioButton.setAttribute("aria-pressed", String(trio));
+  }
+  setLoop(params.has("trio") && !trioButton.disabled);
+  let frame = THREE.MathUtils.clamp(Number(params.get("frame")) || 0, first, end - 1);
   let wide = params.has("wide");
   let bones = params.has("bones");
   let playing = !params.has("pause");
@@ -89,18 +104,25 @@ async function start() {
       studio.render();
     }
     timeline.value = String(Math.floor(frame));
-    element("now").textContent = (frame / score.fps).toFixed(2);
+    element("now").textContent = ((frame - first) / score.fps).toFixed(2);
     element("frame").textContent = String(Math.floor(frame)).padStart(3, "0") + " F";
     element("play").textContent = playing ? "一時停止" : "再生";
     element("wide").setAttribute("aria-pressed", String(wide));
     element("bones").setAttribute("aria-pressed", String(bones));
   }
+  // 終端と先頭では姿勢が飛ぶ。直前の慣性で袖や髪が跳ねないようにする。
+  function restart(offset = 0) {
+    frame = first + offset;
+    for (const actor of studio.performers) actor?.resume();
+  }
   function tick(now: number) {
     const interval = previous ? (now - previous) * 0.001 : 0;
     const seconds = interval * Number(element("speed").value);
     previous = now;
-    frame = (frame + score.fps * seconds) % frames;
-    draw(seconds, interval);
+    frame += score.fps * seconds;
+    const wrapped = frame >= end;
+    if (wrapped) restart((frame - first) % (end - first));
+    draw(wrapped ? 0 : seconds, interval);
     if (playing) pending = requestAnimationFrame(tick);
   }
   function pause() {
@@ -110,7 +132,7 @@ async function start() {
   }
   function seek(to: number) {
     pause();
-    frame = THREE.MathUtils.clamp(Math.round(to), 0, frames - 1);
+    frame = THREE.MathUtils.clamp(Math.round(to), first, end - 1);
     draw();
   }
   function toggle() {
@@ -125,6 +147,15 @@ async function start() {
   element("play").onclick = toggle;
   element("prev").onclick = () => seek(Math.floor(frame) - 1);
   element("next").onclick = () => seek(Math.floor(frame) + 1);
+  trioButton.onclick = () => {
+    const enable = first === 0;
+    setLoop(enable);
+    if (enable) {
+      previous = 0;
+      restart();
+    }
+    draw();
+  };
   element("wide").onclick = () => {
     wide = !wide;
     draw();

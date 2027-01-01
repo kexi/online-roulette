@@ -5,6 +5,9 @@ import { showPerformer } from "./newsInShot";
 import { studioAir } from "./newsWind";
 
 const { clamp, lerp, smoothstep, radToDeg } = MathUtils;
+// ADが右袖から定位置に着くコマ。試写のループ開始もこの着地点に合わせる。
+export const trioStartFrame = 410;
+
 type Frame = [number[], number[], number[], number[]];
 
 export interface Choreography {
@@ -53,7 +56,7 @@ export function sampleFrame(data: Choreography, frame: number) {
     const hips = Math.atan2(joints[17] - joints[19], Math.max(joints[18] - joints[16], 20));
     const sway = Math.atan2(wx - hx, Math.max(wy - hy, 65));
     const bounce = clamp((wy - 125) / 37, 0, 1);
-    const enter = column === 1 ? 1 : column === 2 ? smoothstep(f, 38, 82) : smoothstep(f, 352, 410);
+    const enter = column === 1 ? 1 : column === 2 ? smoothstep(f, 38, 82) : smoothstep(f, 352, trioStartFrame);
     // 手が正面を横切る間に、奥行きだけが一コマで反転するのを防ぐ。
     const forward = (left: boolean) => {
       let sum = 0;

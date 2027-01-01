@@ -8,7 +8,7 @@ import { ClothClock } from "../newsClothClock";
 import { NewsStudio } from "../newsStudio";
 import { loadChoreography, planNewsEnding } from "../newsEnding";
 import { lastPoseSeconds, walkOnPose, walkOnSeconds } from "../newsWalkOn";
-import type { Choreography } from "../newsDance";
+import { sampleFrame, trioStartFrame, type Choreography } from "../newsDance";
 
 const score: Choreography = JSON.parse(
   readFileSync(new URL("../../../../../public/models/news/dance.json", import.meta.url), "utf8")
@@ -35,6 +35,17 @@ it("抽選区間の先頭1/3だけが振付を読み込み、再描画しても�
   await Promise.resolve();
   for (let i = 0; i < 4; i++) expect(programs.map(read => !!read())).toEqual([true, true, false, false]);
   expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("3人のループはADが定位置に着いた最初のコマから、入場を挟まず最終コマまで続く", () => {
+  expect(sampleFrame(score, trioStartFrame - 1).actors[2].dance!.entry).toBeGreaterThan(0);
+  expect(trioStartFrame).toBeLessThan(score.tracks.length);
+  for (let i = trioStartFrame; i < score.tracks.length; i++) {
+    expect(
+      sampleFrame(score, i).actors.map(pose => pose.dance!.entry),
+      String(i)
+    ).toEqual([0, 0, 0]);
+  }
 });
 
 it("一人分の手の追跡が欠落していれば本番開始前に弾く", async () => {
