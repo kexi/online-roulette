@@ -201,7 +201,9 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     // 掌が正面に戻るだけで肘の内側が痩せないよう、前腕の捻りは
     // 手首側の厚みだけに使い、上腕と前腕の接触は曲げ角で決める。
     const turned = smoothstep(Math.abs(roll - swivel), 0.52, 1.92);
-    const flex = smoothstep(angle, 1.05, 2.25);
+    // 原型はカンペを持った肘。そこに屈筋を重ねると紙を支える度に深い溝ができる。
+    const moved = 1 - smoothstep(lower.dot(forearm), 0.93, 0.998);
+    const flex = smoothstep(angle, 1.05, 2.25) * Math.max(moved, closed);
     const triceps = 0.0065 * flex * smoothstep(angle, 1.98, 2.5);
     // 腕ごとに回転軸を共有し、各頂点で同じ球面補間の角度を求め直さない。
     for (let k = 0; k < samples.length; ++k) {
