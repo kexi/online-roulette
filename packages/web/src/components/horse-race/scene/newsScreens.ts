@@ -89,6 +89,8 @@ const fitText = (ctx: CanvasRenderingContext2D, text: string, size: number, maxW
   return font;
 };
 
+type ScreenMode = NewsWall | "backdrop" | "dance";
+
 export class NewsScreens {
   readonly wall: THREE.CanvasTexture;
   readonly side: THREE.CanvasTexture;
@@ -97,8 +99,9 @@ export class NewsScreens {
   private readonly wallCtx: CanvasRenderingContext2D;
   private readonly sideCtx: CanvasRenderingContext2D;
   private readonly floorCtx: CanvasRenderingContext2D;
+  private readonly logoCtx: CanvasRenderingContext2D;
   private info: NewsWallInfo | null = null;
-  private mode: NewsWall | "backdrop" = "logo";
+  private mode: ScreenMode = "logo";
 
   constructor(private readonly art: NewsScreenArt) {
     const wall = createCanvas(WALL_WIDTH, WALL_HEIGHT);
@@ -116,7 +119,8 @@ export class NewsScreens {
     this.floor = toTexture(floor.canvas);
 
     const logo = createCanvas(1200, 320);
-    logo.ctx.drawImage(art.logo, 0, 0, 1200, 320);
+    this.logoCtx = logo.ctx;
+    this.logoCtx.drawImage(art.logo, 0, 0, 1200, 320);
     this.logo = toTexture(logo.canvas);
 
     this.draw();
@@ -124,13 +128,23 @@ export class NewsScreens {
 
   setInfo(info: NewsWallInfo) {
     this.info = info;
-    this.drawSide(info);
+    this.drawSide();
     this.draw();
   }
 
-  setMode(mode: NewsWall | "backdrop") {
-    if (mode === this.mode) return;
+  setMode(mode: ScreenMode) {
+    const unchanged = mode === this.mode;
+    if (unchanged) return;
+    const changeSet = this.mode === "dance" || mode === "dance";
     this.mode = mode;
+    if (changeSet) {
+      this.drawSide();
+      // 歩く足の間からロゴの一文字だけが覗かないよう、デスクにも同じスタンドの遠景を送る。
+      const dancing = mode === "dance";
+      if (dancing) this.logoCtx.drawImage(this.art.wall, 0, -382, 2352, 1323);
+      else this.logoCtx.drawImage(this.art.logo, 0, 0, 1200, 320);
+      this.logo.needsUpdate = true;
+    }
     this.draw();
   }
 
@@ -144,11 +158,16 @@ export class NewsScreens {
   private draw() {
     const ctx = this.wallCtx;
     const single = this.mode === "backdrop";
-    if (single) {
-      // 寄りの画角で馬の鼻先と髪の輪郭が接しないよう、スタンド側の遠景を送る。
-      ctx.drawImage(this.art.wall, 0, -WALL_HEIGHT * 0.82, WALL_WIDTH * 1.92, WALL_HEIGHT * 1.92);
+    const distant = single || this.mode === "dance";
+    if (distant) {
+      // 寄りの画角や3人が踊るときは、馬の鼻先やロゴが頭に重ならないようスタンド側の遠景を送る。
+      const scale = single ? 1.92 : 2.05;
+      const top = single ? 0.82 : 0.93;
+      ctx.drawImage(this.art.wall, 0, -WALL_HEIGHT * top, WALL_WIDTH * scale, WALL_HEIGHT * scale);
       const shade = ctx.createLinearGradient(0, 0, 0, WALL_HEIGHT);
-      shade.addColorStop(0, "rgba(21,42,64,.06)");
+      shade.addColorStop(0, single ? "rgba(21,42,64,.06)" : "rgba(78,131,181,.31)");
+      // 黒髪が空、紺の上着がスタンドの影に重なる高さだけ明るくする。
+      if (!single) shade.addColorStop(0.61, "rgba(95,139,176,.27)");
       shade.addColorStop(1, "rgba(9,23,43,.39)");
       ctx.fillStyle = shade;
       ctx.fillRect(0, 0, WALL_WIDTH, WALL_HEIGHT);
@@ -156,7 +175,7 @@ export class NewsScreens {
     const info = this.info;
     if (this.mode === "photo" && info?.photo) this.drawPhoto(ctx, info, info.photo);
     else if (this.mode === "result" && info) this.drawResult(ctx, info);
-    else if (!single) this.drawLogo(ctx);
+    else if (!distant) this.drawLogo(ctx);
     this.wall.needsUpdate = true;
     // 返しモニターと卓上端末には、仮の時刻や別レースを残さず同じ映像を送る。
     if (info) {
@@ -178,9 +197,22 @@ export class NewsScreens {
 
   // 発走ごとに更新する。サイドは斜めから小さく映るので、順位表の全行を
   // 縮小せず写真・レース名・距離に絞る。
-  private drawSide(info: NewsWallInfo) {
+  private drawSide() {
     const ctx = this.sideCtx;
+    this.side.needsUpdate = true;
+    const dancing = this.mode === "dance";
+    if (dancing) {
+      // カメラが左右に振れると、縦位置のモニターにも床の反射にもレース名の一部だけが映る。
+      ctx.drawImage(this.art.side, 0, -360, 540, 1320);
+      ctx.save();
+      ctx.globalAlpha = 0.76;
+      ctx.drawImage(this.art.wall, -1020, 0, 1707, 960);
+      ctx.restore();
+      return;
+    }
     ctx.drawImage(this.art.side, 0, 0, 540, 960);
+    const info = this.info;
+    if (!info) return;
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 194, 540, 510);
@@ -206,7 +238,6 @@ export class NewsScreens {
     ctx.fillStyle = "#bed2e4";
     fitText(ctx, info.course, 36, 450, "500");
     ctx.fillText(info.course, 270, 823);
-    this.side.needsUpdate = true;
   }
 
   private drawLogo(ctx: CanvasRenderingContext2D) {

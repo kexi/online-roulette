@@ -182,6 +182,7 @@ export class NewsStudio {
   private readonly keys: THREE.SpotLight[] = [];
   private readonly rims: THREE.SpotLight[] = [];
   private depth = -0.55;
+  private readonly dimmers: ((progress: number) => void)[] = [];
   private readonly reflection = new PlanarReflection(STAGE_TOP);
   private anchors!: Record<AnchorRole, NewsAnchor>;
   private crew: NewsCrew | null = null;
@@ -338,6 +339,8 @@ export class NewsStudio {
   lightDancers(depth: number, progress = 1) {
     const mix = (start: number, end: number) => THREE.MathUtils.lerp(start, end, progress);
     this.depth = mix(-0.55, depth);
+    // 卓の発光を残すと、前に出た出演者の靴の間に床の反射が白く浮く。
+    for (const dim of this.dimmers) dim(progress);
     this.keys.forEach((light, i) => {
       const main = i === 0;
       const sign = main ? -1 : 1;
@@ -355,7 +358,7 @@ export class NewsStudio {
       rim.position.set(mix(main ? 0.91 : -0.97, -sign * 1.45), mix(2.49, 3.55), mix(-2.83, depth - 2.65));
       rim.target.position.set(mix(seat, 0.54 * sign), mix(1.3, 1.35), mix(-0.5, depth));
       rim.angle = THREE.MathUtils.degToRad(mix(22, 30));
-      rim.intensity = mix(main ? 42 : 41, 29);
+      rim.intensity = mix(main ? 42 : 41, 46);
     });
   }
 
@@ -520,13 +523,17 @@ export class NewsStudio {
     }
   }
 
-  render(focus?: number) {
+  render(danceDistance?: number) {
     const results = this.segment?.shot === "wall" || (this.segment?.shot === "blooper" && !this.crew);
     if (results) {
       // Take the results graphics feed directly to air, at the actual screen resolution.
       this.renderer.render(this.graphics, this.graphicsCamera);
       return;
     }
+    // 試写は引数で、本番は歩き出しからダンス終了まで同じ画面を使う。
+    const danceFocus = danceDistance ?? this.danceFocus;
+    const dancing = danceFocus !== undefined;
+    if (dancing) this.screens.setMode("dance");
     this.bounce.updateWall(this.screens.wall, this.depth);
     this.scene.updateMatrixWorld();
     // The mirror renders first, so it cannot rely on RenderPass to update
@@ -539,7 +546,7 @@ export class NewsStudio {
     const backstage = shot === "blooper";
     if (backstage) this.reflection.clear();
     else this.reflection.render(this.renderer, this.scene, this.camera, this.reflectors, atDesk ? DESK_TOP : STAGE_TOP);
-    this.expose(focus ?? this.danceFocus ?? this.camera.position.distanceTo(this.pose.target), false);
+    this.expose(danceFocus ?? this.camera.position.distanceTo(this.pose.target), false);
   }
 
   expose(distance: number, preview = true) {
@@ -661,6 +668,7 @@ export class NewsStudio {
           material = this.cached("DeskLogo", () => {
             const m = new THREE.MeshBasicMaterial({ map: this.screens.logo });
             m.color.setScalar(1.4);
+            this.dimmers.push(progress => m.color.setScalar(THREE.MathUtils.lerp(1.4, 0.8, progress)));
             return m;
           });
         } else {
@@ -718,9 +726,16 @@ export class NewsStudio {
   }
 
   private createMaterial(name: string, color: THREE.Color): THREE.Material {
-    const glow = (hex: string, intensity: number) => {
+    const glow = (hex: string, intensity: number, stage?: number) => {
       const m = new THREE.MeshBasicMaterial({ color: hex });
+      const base = m.color.clone();
       m.color.multiplyScalar(intensity);
+      const dimmable = stage !== undefined;
+      if (dimmable) {
+        this.dimmers.push(progress =>
+          m.color.copy(base).multiplyScalar(THREE.MathUtils.lerp(intensity, stage, progress))
+        );
+      }
       return m;
     };
     const physical = (params: THREE.MeshPhysicalMaterialParameters) =>
@@ -731,9 +746,13 @@ export class NewsStudio {
     switch (name) {
       // ----- 床 -----
       case "StageFloor":
-      case "StudioFloor":
+      case "StudioFloor": {
+        const floor = physical({ roughness: 0.2, clearcoat: 0.4, clearcoatRoughness: 0.12, envMapIntensity: 0.25 });
+        this.dimmers.push(progress => {
+          floor.roughness = THREE.MathUtils.lerp(0.2, 0.26, progress);
+        });
         return addPlanarReflection(
-          addDetail(physical({ roughness: 0.2, clearcoat: 0.4, clearcoatRoughness: 0.12, envMapIntensity: 0.25 }), {
+          addDetail(floor, {
             texture: detail.floor,
             period: 1.6,
             space: "world",
@@ -746,6 +765,7 @@ export class NewsStudio {
           name === "StageFloor" ? 0.53 : 0.36,
           STAGE_TOP
         );
+      }
       // ----- デスク -----
       case "DeskTop":
         return addPlanarReflection(
@@ -814,9 +834,9 @@ export class NewsStudio {
         return physical({ roughness: 0.4 });
       // ----- 光るもの（ブルームでにじむよう明るく） -----
       case "NeonLine":
-        return glow("#a8dcff", 3.2);
+        return glow("#a8dcff", 3.2, 0.67);
       case "StageRim":
-        return glow("#86c8ff", 3);
+        return glow("#86c8ff", 3, 0.96);
       case "Halo":
         return glow("#f4f8ff", 4);
       case "LightLens":

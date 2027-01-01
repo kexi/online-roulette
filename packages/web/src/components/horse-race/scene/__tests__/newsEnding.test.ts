@@ -6,6 +6,7 @@ import { RaceScene } from "../RaceScene";
 import { MotionBudget } from "../newsMotionBudget";
 import { ClothClock } from "../newsClothClock";
 import { NewsStudio } from "../newsStudio";
+import { NewsScreens } from "../newsScreens";
 import { loadChoreography, planNewsEnding } from "../newsEnding";
 import { lastPoseSeconds, walkOnPose, walkOnSeconds } from "../newsWalkOn";
 import { DanceDirector, sampleFrame, trioStartFrame, type Choreography } from "../newsDance";
@@ -83,6 +84,7 @@ function program(withAD = true) {
     crew,
     motion: new MotionBudget(),
     keys: [],
+    dimmers: [],
     contacts: [],
     screens: { setMode: vi.fn() },
     onAir: true,
@@ -176,6 +178,65 @@ it("ダンスを含む実尺で録画を終え、カンペは通常の締めま�
 it("AD不在・間に合わなかった放送は5秒の締めのまま", () => {
   expect(program(false).studio.setSegment(closing, 5, score)).toBe(closing);
   expect(program().studio.setSegment(closing, 5)).toBe(closing);
+});
+
+it("ダンスだけデスクと背景から番組の文字を外し、巻き戻すと最新のレース名と照明に戻す", () => {
+  const { studio } = program();
+  const fillText = vi.fn();
+  const drawImage = vi.fn();
+  const dim = vi.fn();
+  const context = {
+    drawImage,
+    fillText,
+    fillRect: vi.fn(),
+    save: vi.fn(),
+    restore: vi.fn(),
+    clip: vi.fn(),
+    beginPath: vi.fn(),
+    rect: vi.fn(),
+    translate: vi.fn(),
+    scale: vi.fn(),
+    measureText: () => ({ width: 80 }),
+    createLinearGradient: () => ({ addColorStop: vi.fn() }),
+  };
+  vi.stubGlobal("document", { createElement: () => ({ getContext: () => context }) });
+  const image = () => document.createElement("canvas");
+  const art = { wall: image(), side: image(), floor: image(), logo: image() };
+  const screens = new NewsScreens(art);
+  const info = {
+    photo: null,
+    race: "第1レース",
+    course: "芝 1200m",
+    corner: "結果",
+    resultTitle: "成績",
+    winner: "",
+    time: "",
+    rows: [],
+    cueCard: () => ({ lines: [], accent: [] }),
+  };
+  Object.assign(studio, { screens, dimmers: [dim], bounce: { updateWall: vi.fn() }, reflection: { render: vi.fn() } });
+  vi.spyOn(studio, "expose").mockImplementation(() => {});
+  studio.setInfo(info);
+  studio.setSegment(closing, 5, score);
+  studio.update(5 + walkOnSeconds);
+  fillText.mockClear();
+  drawImage.mockClear();
+  studio.render();
+  expect(dim).toHaveBeenLastCalledWith(1);
+  const desktop = screens.logo.version;
+  const side = screens.side.version;
+  studio.render();
+  expect([screens.logo.version, screens.side.version]).toEqual([desktop, side]);
+  studio.setInfo({ ...info, race: "第2レース" });
+  expect(fillText).not.toHaveBeenCalled();
+  expect(drawImage.mock.calls.some(([source]) => source === art.logo)).toBe(false);
+  studio.update(0);
+  studio.render();
+  expect(dim).toHaveBeenLastCalledWith(0);
+  expect(fillText.mock.calls.map(([title]) => title)).toContain("第2レース");
+  expect(drawImage.mock.calls.some(([source]) => source === art.logo)).toBe(true);
+  expect(screens.logo.version).toBeGreaterThan(desktop);
+  screens.dispose();
 });
 
 it.each([6, 10, 18, 32])("開始後 %i 秒でスキップしても椅子と機材と3人は次の放送の位置に戻る", time => {
