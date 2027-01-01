@@ -203,6 +203,7 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
   const p = new Vector3();
   const along = new Vector3();
   const inward = new Vector3();
+  const fullBend = new Quaternion();
   const swing = new Quaternion();
   const twist = new Quaternion();
   return () => {
@@ -224,6 +225,7 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     bendAxis.set(swing.x, swing.y, swing.z).normalize();
     const angle = upper.angleTo(forearm);
     mesh.userData[bendKey] = angle;
+    fullBend.setFromAxisAngle(bendAxis, angle);
     const extension = Math.max(0, 1 - (angle / held) ** 2);
     // 前腕の回内を肘頭まで渡すと、掌を返すだけで上腕の内側が裏へ回る。
     // 伸び切ったときは曲げる面が定まらないので、上腕の軸回転を止める。
@@ -250,6 +252,8 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     const foldedBack = smoothstep(angle, 1.41, 2.26);
     const slack = 1 - smoothstep(angle, 1.64, 2.14);
     const triceps = 0.0065 * flex * smoothstep(angle, 1.98, 2.5);
+    const folded = triceps > 0 || closed > 0;
+    const innerEdge = 0.012;
     // 腕ごとに回転軸を共有し、各頂点で同じ球面補間の角度を求め直さない。
     for (let k = 0; k < samples.length; ++k) {
       const sample = samples[k];
@@ -284,12 +288,15 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
         p.add(pivot);
       }
       twist.setFromAxisAngle(upper, sample.lift * swivel + sample.roll * roll);
-      rotation.setFromAxisAngle(bendAxis, angle * (sample.arc + sample.contact * compression)).multiply(twist);
-      p.applyQuaternion(rotation);
-      const insideBend = flex > 0 && sample.reach > 0;
+      // 肘を過ぎると曲げは全量で、前腕の捻りだけが頂点ごとに変わる。
+      const arc = sample.arc + sample.contact * compression;
+      const bend = arc === 1 ? fullBend : rotation.setFromAxisAngle(bendAxis, angle * arc);
+      p.applyQuaternion(rotation.multiplyQuaternions(bend, twist));
+      // 肘を深く畳むまでは、内側の圧力がゼロの頂点に対して緩和曲線を評価しない。
+      const y = flex && sample.reach ? p.dot(inward) : 0;
+      const insideBend = sample.reach && (folded || y > innerEdge);
       if (insideBend) {
-        const x = p.dot(along),
-          y = p.dot(inward);
+        const x = p.dot(along);
         const depth = y * opening - Math.abs(x) * half;
         // 横の面まで押し込むと、押し出された肘の先端に段差が残る。
         const lateral = p.dot(bendAxis);
@@ -309,13 +316,18 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
             smoothstep(outsideForearm, 0.006, 0.037) *
             Math.exp(-prominence * prominence)
           : 0;
-        const pressure = weight * smoothstep(depth, -0.024, 0.013) * smoothstep(y, 0.012, 0.052);
-        const volume = pressure * Math.exp(-(((y - 0.071) / 0.042) ** 2));
-        const settle = Math.exp(-(((y - 0.05) / 0.044) ** 2) - (x / 0.037) ** 2);
+        const pressure = weight * smoothstep(depth, -0.024, 0.013) * smoothstep(y, innerEdge, 0.052);
+        let volume = 0,
+          settle = 0,
+          gather = x;
+        if (pressure) {
+          volume = pressure * Math.exp(-(((y - 0.071) / 0.042) ** 2));
+          settle = Math.exp(-(((y - 0.05) / 0.044) ** 2) - (x / 0.037) ** 2);
+          // 深く畳んだときも谷底は動かさない。面が向き合った部分だけを寄せる。
+          gather -= (0.018 + 0.022 * compression) * volume * Math.tanh(x / 0.028);
+        }
         p.addScaledVector(inward, (relief + ulna) * opening + (0.013 - 0.002 * closed) * pressure * settle);
-        // 深く畳んだときも谷底は動かさない。面が向き合った部分だけを寄せる。
-        const gather = x - (0.018 + 0.022 * compression) * volume * Math.tanh(x / 0.028);
-        const height = p.dot(inward);
+        const height = closed ? p.dot(inward) : 0;
         const separation = closed ? pressFold(gather, y, height, lateralSq, volume, closed, sample) : gather;
         // 中央だけを寄せると、横からは上腕と前腕の間が楔形に抜けて見える。
         // 接触部の両脇に厚みを戻し、二等分面のすぐ近くには折り目を残す。
@@ -343,10 +355,14 @@ export function crewArm(mesh: SkinnedMesh, arm: Arm) {
     const outward = normals(points);
     for (let k = 0; k < count; ++k) {
       const i = sites[k];
-      p.fromArray(points, 3 * k).add(elbow);
-      position.setXYZ(i, p.x, p.y, p.z);
-      p.fromArray(outward, 3 * k).normalize();
-      normal.setXYZ(i, p.x, p.y, p.z);
+      const offset = 3 * k;
+      position.setXYZ(i, points[offset] + elbow.x, points[offset + 1] + elbow.y, points[offset + 2] + elbow.z);
+      // 各頂点を一時ベクトルに転記せず、Vector3.normalize と同じ順で正規化する。
+      const x = outward[offset],
+        y = outward[offset + 1],
+        z = outward[offset + 2];
+      const scale = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+      normal.setXYZ(i, x * scale, y * scale, z * scale);
     }
     position.needsUpdate = normal.needsUpdate = true;
   };
