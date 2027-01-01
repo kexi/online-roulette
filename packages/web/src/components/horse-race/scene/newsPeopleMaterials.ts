@@ -630,6 +630,7 @@ const hairColor = /* glsl */ `
   diffuseColor.rgb = (color * 1.16 + vec3(.072,.067,.06)*silver) *
     (.43 + .76*detail.r + .57*detail.g + (.26-.13*bob)*fine);
   detail.a += .1*fine;
+  float cheekBounce = 0.;
 `;
 
 // 裏側まで一枚の面を残すと、曲げた裾の下に水平な縁が出る。
@@ -642,8 +643,11 @@ const bobTips = /* glsl */ `
   // 頬の前で下地を広く半透明にすると、耳の明るい反射が格子状に透ける。
   // 下地の端だけを束ごとにずらし、その先の細い毛は透過したまま残す。
   float overCheek = smoothstep(45.,64.,-p.x)*smoothstep(38.,66.,p.z)*(1.-smoothstep(27.,69.,abs(p.y+31.)));
-  float cheekEdge = 1.-smoothstep(.967,.973,vUv.y+.009*clump);
-  diffuseColor.a = mix(diffuseColor.a,cheekEdge,smoothstep(.15,.65,overCheek)*closeHair);
+  float cheekMask = smoothstep(.15,.65,overCheek)*closeHair;
+  float edgeAt = vUv.y+.005*clump;
+  diffuseColor.a = mix(diffuseColor.a,1.-smoothstep(.965,.975,edgeAt),cheekMask);
+  // 半透明の範囲を広げると網目が戻る。毛先に届く頬の反射で境界をなじませる。
+  cheekBounce = smoothstep(.925,.972,edgeAt)*cheekMask;
 `;
 
 // 先端の細い繊維が同じ高さで途切れないよう、束の横断方向に長さを変える。
@@ -1935,6 +1939,7 @@ export function personMaterial(
           float cheek = closeHair*smoothstep(29.,66.,p.z)*smoothstep(46.,69.,abs(p.x));
           float rolled = cheek*(1.-smoothstep(23.,57.,abs(p.y+12.)))*smoothstep(.7,.93,vUv.y);
           outgoingLight += vec3(.052,.027,.017)*rolled*(1.+.6*clump+.13*fine);
+          outgoingLight += vec3(.086,.044,.031)*cheekBounce;
           // 表層の束が離れた隙間でも、直下の毛束は同じ面光源を受ける。
           float arc = closeHair*smoothstep(28.,71.,p.z)*smoothstep(15.,48.,p.y)*(1.-smoothstep(78.,108.,p.y));
           vec3 fringeLight = vec3(.32,.184,.128)*(1.+.38*clump+.11*fine);

@@ -196,7 +196,7 @@ export function fibers(role: Person, lamps?: HairLights) {
           float bodyWave=(.56*sin(23.*ripple+.9*sin(9.*band))+.30*sin(61.*ripple+.7)+.18*drift)
                        *smoothstep(18.,57.,length(mm.xz));
           // 前髪の起伏を横髪と同じ強さにすると、寝た毛束の反射が等間隔の縞になる。
-          float browWave=.31*sin(.38*sweep+sin(.12*sweep))+.16*sin(.95*sweep);
+          float browWave=.31*sin(.38*sweep+sin(.12*sweep))+.16*sin(.95*sweep)+.27*variation;
           float bundle=mix(bodyWave,browWave,fringe);
           // 元映像の光沢の中心は横顔の頭頂から約16px、後頭部では約22px下。
           // 反射角を一律にすると後頭部の光沢が頭頂に集まりすぎる。
@@ -230,6 +230,11 @@ export function fibers(role: Person, lamps?: HairLights) {
           float down=(1.-smoothstep(.0003,.00045,uv1.y))*smoothstep(.06,.081,restPosition.z);
           down*=smoothstep(.114,.135,restPosition.y)*(1.-smoothstep(.156,.180,restPosition.y));
           coverage*=1.-(.57+.32*(seed-.5))*down;
+          // こめかみ付近では、下から横へ伸びた短い生え際の毛を長い前髪が覆う。
+          // 深度を書かないまま同じ密度で重ねると、斜めから見て横筋が並ぶ。
+          float underBangs=smoothstep(21.,43.,-mm.x)*smoothstep(32.,62.,mm.z)*smoothstep(7.,29.,mm.y);
+          float shortRoots=smoothstep(-.49,-.08,axis.y)*(1.-smoothstep(.00058,.00079,uv1.y));
+          coverage*=1.-.95*shortRoots*underBangs;
           float rootEdge=fringe*smoothstep(17.,35.,mm.y)*(1.-smoothstep(54.,72.,sweep+3.*bundle));
           coverage*=1.-.57*rootEdge*(1.-down)*(.74+.26*seed);
           // 分け目直下では短い毛が同じ画素に重なる。産毛の先まで
@@ -375,7 +380,7 @@ export function fibers(role: Person, lamps?: HairLights) {
           float layered=smoothstep(-70.,-19.,mm.y)*(1.-smoothstep(23.,56.,highlightY));
           tint*=1.-vec3(.131,.188,.228)*layered*(1.-smoothstep(-12.,71.,mm.z));
           // 強い反射が隣の毛と重なると白く均される。寄りに限って毛筋の濃淡を残す。
-          tint*=1.+resolved*(1.-fringe)*(.046*bodyWave+.17*variation+.24*(seed-.62));
+          tint*=1.+resolved*(.046*bodyWave+.17*variation+.24*(seed-.62));
         #else
           vec3 halfVector=normalize(view+normalize(vec3(-.48,.85,.65)));
           float mu=dot(along,halfVector)+.11+.08*seed;
