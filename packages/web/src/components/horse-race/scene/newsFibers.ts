@@ -158,6 +158,12 @@ export function fibers(role: Person, lamps?: HairLights) {
             float band = smoothstep(.115, .130, strandPosition.y) * (1.-smoothstep(.017,.026,abs(strandPosition.z-.008)));
             spread = mix(spread, min(spread,.00037), max(seal,band));
           }
+        #elif BOB
+          // 頬の手前の細い毛がガイドごとに重なると、肌に平行な縞が出る。
+          // 裾と生え際は動かさず、接触面を解く前に広がりを最大0.58mmだけ増やす。
+          float cheekEdge=smoothstep(.046,.066,-restPosition.x)*smoothstep(.018,.053,restPosition.z);
+          cheekEdge*=(1.-smoothstep(.014,.059,abs(restPosition.y-.063)))*(1.-smoothstep(.00048,.00073,uv1.y));
+          spread+=min(.00058,1.24*spread)*cheekEdge;
         #endif
         vec3 center=strandPosition+(cos(phi)*lateral+sin(phi)*radial)*spread;
         // 中心線だけ止めても、そこから広がる細い毛が頬や耳に入る。
@@ -278,6 +284,11 @@ export function fibers(role: Person, lamps?: HairLights) {
           float inner=(1.-smoothstep(.051,.083,abs(strandPosition.x)))*(1.-smoothstep(.025,.074,strandPosition.y));
           // 後頭部の内側に入るほど隣の毛の遮蔽が増える。光源側の表層には反射を残す。
           float back=1.-smoothstep(-.05,.07,strandPosition.z);
+          // 耳の後ろで横切る毛の裏まで光ると、頬の隙間が網状になる。
+          // 縦に落ちる束まで一律に弱めると、襟足の内側が黒く潰れる。
+          float innerEar=back*(1.-smoothstep(-.30,-.06,facing))*(1.-smoothstep(-15.,37.,mm.y));
+          innerEar*=1.-.94*smoothstep(.25,.82,abs(axis.y));
+          coverage*=1.-.86*innerEar;
           float shade=(1.-smoothstep(.086,.164,strandPosition.y))*back;
           float tip=smoothstep(.002,.055,strandPosition.y);
           float buried=(1.-smoothstep(.058,.081,abs(strandPosition.x)))*(1.-smoothstep(.028,.061,strandPosition.z));
@@ -379,6 +390,7 @@ export function fibers(role: Person, lamps?: HairLights) {
           // 細い繊維の間に入る光は、髪が厚く重なる後頭部の中央ほど弱くなる。
           float layered=smoothstep(-70.,-19.,mm.y)*(1.-smoothstep(23.,56.,highlightY));
           tint*=1.-vec3(.131,.188,.228)*layered*(1.-smoothstep(-12.,71.,mm.z));
+          tint=mix(tint,vec3(.024,.013,.0084)*(.72+.55*seed+.13*bodyWave),.92*innerEar);
           // 強い反射が隣の毛と重なると白く均される。寄りに限って毛筋の濃淡を残す。
           tint*=1.+resolved*(.046*bodyWave+.17*variation+.24*(seed-.62));
         #else
