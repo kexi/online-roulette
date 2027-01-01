@@ -190,7 +190,7 @@ function kneeRotation(mesh: SkinnedMesh, angle: number) {
 }
 
 // 膝を曲げると、裏側の布は太腿とふくらはぎを最短距離でつなぐ。
-// 屈曲の中心を鋭く折らず、約26mmにわたって連続的に丸める。
+// 屈曲の中心を鋭く折らず、スーツは約26mm、綿パンは約37mmにわたって連続的に丸める。
 function kneeBridge(mesh: SkinnedMesh, knee: Vector3, thigh: number, shin: number) {
   const { restPosition: origin } = mesh.geometry.attributes;
   const wool = mesh.name === "Trousers";
@@ -210,9 +210,11 @@ function kneeBridge(mesh: SkinnedMesh, knee: Vector3, thigh: number, shin: numbe
     const axial = -ca * py + sa * pz;
     const depth = sa * py + ca * pz;
     const breadth = (wool ? 0.07 : 0.069) + 0.008 * smoothstep(-y, -0.032, 0.084) + 0.006 * smoothstep(y, 0.064, 0.132);
-    const bridge = (z * breadth - Math.sin(flex * 0.5) * Math.sqrt(axial * axial + 0.00068)) / Math.cos(flex * 0.5);
+    const bridge =
+      (z * breadth - Math.sin(flex * 0.5) * Math.sqrt(axial * axial + (wool ? 0.00068 : 0.0014))) /
+      Math.cos(flex * 0.5);
     const face = smoothstep(-z, 0.28, 0.86) * (1 - smoothstep(Math.abs(y), 0.075, 0.146));
-    const push = MathUtils.clamp(bridge - depth, -0.018, 0.001) * face * inv;
+    const push = MathUtils.clamp(bridge - depth, wool ? -0.018 : -0.026, 0.001) * face * inv;
     return { sideY: push * (u * sa + v * ca), sideZ: push * (u * ca - v * sa) };
   };
 }
@@ -303,7 +305,7 @@ export function trouserKnees(mesh: SkinnedMesh) {
       // 上に手を置く座位では、薬指が当たるセンタープレスの山を薄く沈める。
       const top = ring && uv1.getX(i) === 2 * sign && Math.abs(y - 0.078) < 0.052 && cut.getY(i) > 0.87;
       if (top) press.push({ i: 3 * i, amount: 0.00076 * lobe((y - 0.078) / 0.025) * lobe(cut.getX(i) / 0.29) });
-      const near = uv1.getX(i) === 2 * sign && y < 0.298 && y > -0.157 && cut.getY(i) < 0.98;
+      const near = uv1.getX(i) === 2 * sign && y < 0.298 && y > -0.157 && (!wool || cut.getY(i) < 0.98);
       if (!near) continue;
       const x = cut.getX(i),
         z = cut.getY(i);
@@ -321,7 +323,7 @@ export function trouserKnees(mesh: SkinnedMesh) {
       const tension = (wool ? 0.0045 : 0.0052) * smoothstep(z, 0.06, 0.64) * (1 - smoothstep(z, 0.88, 0.98));
       const down = (y + 0.055 - 0.053 * flank + 0.02 * (z - 0.65) + 0.006 * sign) / 0.022;
       const up = (y - 0.056 + 0.036 * flank - 0.012 * (z - 0.65) - 0.005 * sign) / 0.023;
-      const lowerPull = tension * lobe(down) * (0.595 + 0.405 * smoothstep(flank, -0.5, 0.28)),
+      const lowerPull = (wool ? 1 : 0.63) * tension * lobe(down) * (0.595 + 0.405 * smoothstep(flank, -0.5, 0.28)),
         upperPull = 0.7 * tension * lobe(up);
       const pull = lowerPull + upperPull;
       // 布の格子より狭い斜めの引き皺は頂点の移動だけでは斜面が均される。
@@ -347,11 +349,19 @@ export function trouserKnees(mesh: SkinnedMesh) {
       // 脚を開いた時に内股からの張力で太腿の中央がせり出す。内側の縫い目だけ
       // 布を膝寄りに移し、膝頭や外側の折れ線はそのまま残す。
       const seam = smoothstep(-flank, 0.64, 0.96);
+      // 綿の内側は中間骨の前後で回転の配分が変わる。膝の上下に分けて
+      // ゆとりを配り、中央の盛り上がりには重ねすぎない。
       const spread =
         seam *
         (wool
           ? 0.0015 * lobe((y - 0.022) / 0.039) - 0.0034 * lobe((y - 0.08) / 0.044) * smoothstep(z, -0.25, 0.24)
-          : 0.009 * lobe((y + 0.019) / 0.067) * (1 - smoothstep(z, 0.01, 0.42)));
+          : (0.0122 * lobe((y + 0.02) / 0.057) +
+              0.0032 * lobe((y - 0.034) / 0.023) -
+              0.0019 * lobe((y - 0.013) / 0.009) +
+              0.0016 * lobe((y + 0.018) / 0.029)) *
+            (1 - smoothstep(z, 0.01, 0.42)));
+      // 深く折った綿の筒がすねへ張り付かないよう、脇と前面にふくらはぎまで続くゆとりを残す。
+      const calfRoom = wool ? 0 : 0.004 * lobe((y + 0.074) / 0.069) * smoothstep(y, -0.157, -0.105);
       const { sideY, sideZ } = bridge(i, y, z);
       const { dy, dz } = chair(i, y, z);
       const fill = wool ? 0 : 0.003 * lobe((y + 0.091) / 0.024) * smoothstep(-z, 0.52, 0.97);
@@ -363,11 +373,11 @@ export function trouserKnees(mesh: SkinnedMesh) {
         slack,
         pull,
         ease,
-        spread,
+        spread: spread + calfRoom,
         dy,
         dz: dz - fill,
         sideY,
-        sideZ,
+        sideZ: sideZ + calfRoom * smoothstep(z, 0.1, 0.9),
         shin: smoothstep(-y, 0.016, 0.057),
       });
     }

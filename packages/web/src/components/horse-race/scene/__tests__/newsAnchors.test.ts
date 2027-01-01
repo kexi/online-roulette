@@ -1023,6 +1023,39 @@ it.each(["main", "AD"] as const)("%sのズボンは曲げた膝の皺が左右�
   actor.dispose();
 });
 
+it("ADは踏み込んだ脚の膝裏とすねにズボンのゆとりが残る", async () => {
+  const actor = await buildActor("AD");
+  const pants = mesh(actor.group, "StaffPants") as THREE.SkinnedMesh;
+  (pants.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+  const joint = (name: string) => actor.group.getObjectByName(name)!.getWorldPosition(new THREE.Vector3());
+  for (const [frame, side] of [
+    [375, "R"],
+    [410, "L"],
+    [513, "L"],
+  ] as const) {
+    actor.update(1 / 30, sampleFrame(dance, frame).actors[2], studioAir);
+    actor.group.updateMatrixWorld(true);
+    const knee = joint("Knee" + side);
+    const thigh = knee
+      .clone()
+      .sub(joint("Hip" + side))
+      .normalize();
+    const calf = joint("Ankle" + side)
+      .sub(knee)
+      .normalize();
+    const front = thigh.sub(calf).normalize();
+    const shin = front.clone().addScaledVector(calf, -front.dot(calf)).normalize();
+    const below = knee.clone().addScaledVector(calf, 0.085);
+    const back = new THREE.Raycaster(knee, front.negate()).intersectObject(pants, false)[0];
+    const lower = new THREE.Raycaster(below, shin).intersectObject(pants, false)[0];
+    expect(back.distance, String(frame)).toBeGreaterThan(0.081);
+    expect(back.distance, String(frame)).toBeLessThan(0.094);
+    expect(lower.distance, String(frame)).toBeGreaterThan(0.0615);
+    expect(lower.distance, String(frame)).toBeLessThan(0.07);
+  }
+  actor.dispose();
+});
+
 it.each(["main", "AD"] as const)("%sの開脚で股ぐりの陰影が裏返らない", async role => {
   const actor = await buildActor(role);
   const crew = role === "AD";
