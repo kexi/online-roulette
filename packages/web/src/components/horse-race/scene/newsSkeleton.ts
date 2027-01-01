@@ -431,7 +431,17 @@ class Side {
     // 肩と骨盤の傾きを独立させる。鎖骨の可動範囲で肩の高さの差を吸収する。
     arm.first.position.copy(this.offset);
     arm.first.position.y += side * clamp((dance.shoulders - dance.sway) * 0.12, -0.026, 0.026);
-    arm.first.position.z += 0.018 * dance.armsForward[side > 0 ? 1 : 0];
+    const crew = this.cardGrip.crew;
+    const cross = dance.armsForward[side > 0 ? 1 : 0];
+    // 手首だけが体の正面を通る振りでは肩を出さない。肘も胸の前を横切るときは
+    // 鎖骨から前へ送り、上腕が体側に残って反対の肩まで手が届かなくなるのを防ぐ。
+    const elbowIn = (p[4 + k] - p[8 + k]) * side;
+    const wristIn = (p[4 + k] - p[12 + k]) * side;
+    const sweep = smoothstep(elbowIn, 0, 24) * smoothstep(wristIn, 10, 35);
+    // 左右の手が入れ替わるところで肩まで押し出すと、反対の指先に袖が当たる。
+    const release = (1 - dance.handPass) ** 3;
+    const acrossChest = sweep * (crew ? 0.4 : 1) * release;
+    arm.first.position.z += 0.018 * cross + 0.032 * acrossChest;
     this.socket(chest, rotation);
     arm.goal.copy(arm.first.position).applyQuaternion(this.shoulderFrame).add(this.pivot);
     const upper = arm.hinge.position.length(),
@@ -441,20 +451,24 @@ class Side {
       elbowY = (p[5 + k] - p[9 + k]) * scale;
     const wristX = (p[12 + k] - p[8 + k]) * scale,
       wristY = (p[9 + k] - p[13 + k]) * scale;
-    const cross = dance.armsForward[side > 0 ? 1 : 0];
     const stretch = clamp(Math.hypot(wristX, wristY) / lower, 0, 1);
-    // 奥行きは単眼映像では決まらない。胸の前を横切る手は手前、肘は体側に逃がす。
+    // 奥行きは単眼映像では決まらない。上腕の長さと映像上の肘の距離から補う。
     const back = armDepth(upper, elbowX, elbowY, 0, 0.004);
     const drive = cross * (0.079 + 0.055 * stretch) - 0.012 - (1 - cross) * back * 0.36;
     // 胸の前を横切る肘まで一律に外へ逃がすと、正面から見た傾きが映像と逆になる。
     // ADの半袖では肘を内側へ戻せた分だけ前に出し、脇の可動域を確保する。
-    const crew = this.cardGrip.crew;
-    const across = crew ? cross * smoothstep(stretch, 0.6, 0.91) * smoothstep(-elbowY / upper, 0.68, 0.92) : 0;
-    const outside = Math.max(0.018 - 0.038 * across, elbowX * side);
-    const clearance = 0.4 * Math.max(0, 0.018 - outside);
+    const tucked = crew ? cross * smoothstep(stretch, 0.6, 0.91) * smoothstep(-elbowY / upper, 0.68, 0.92) : 0;
+    const outside = Math.max(0.018 - 0.038 * tucked - 0.21 * acrossChest, elbowX * side);
+    const clearance = 0.34 * Math.max(0, 0.018 - outside) + (crew ? 0.11 * acrossChest : 0);
     arm.pole.set(outside * side, Math.min(-0.075, elbowY), drive + clearance).setLength(upper);
-    const depth = armDepth(lower, wristX, wristY, 0.055 + 0.07 * cross, 0.007);
-    const toHand = this.target.set(wristX, wristY, depth).setLength(lower);
+    // 一律に手首を手前へ出すと横振りが縮む。両手が接近する間だけ袖の前に
+    // 隙間を残し、それ以外では肘を曲げて掌を反対の肩へ運ぶ。
+    const span = Math.hypot(p[14] - p[12], p[15] - p[13]);
+    const reachAcross = acrossChest * smoothstep(span, 0, 24);
+    const depth = armDepth(lower, wristX, wristY, 0.055 + 0.07 * cross - 0.085 * reachAcross, 0.007);
+    const toHand = this.target
+      .set(wristX - side * 0.04 * reachAcross, wristY - 0.053 * reachAcross, depth)
+      .setLength(lower);
     arm.goal.add(arm.pole).add(toHand);
     if (crew) {
       // 肩を前に残して上腕だけ引くと、胸の前に袖山が突き出す。

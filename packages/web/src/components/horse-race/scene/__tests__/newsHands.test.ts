@@ -964,6 +964,29 @@ it("ADが突風の中で腕を上げた直後も袖下の伸びが型紙の3割�
   }
 });
 
+it("胸を横切る振りで3人の上腕が映像と同じ方向に傾き、肘を曲げたまま手首が反対の肩へ届く", () => {
+  for (const [index, frame] of [
+    [0, 261],
+    [0, 318],
+    [1, 180],
+    [1, 318],
+    [2, 539],
+    [2, 595],
+  ] as const) {
+    const pose = sampleFrame(dance, frame).actors[index];
+    const skin = skinAt(cast.actors[index], pose);
+    const { shoulder, upper, lower, wrist } = armPose(skin, "R");
+    const opposite = skin.skeleton.getBoneByName("ShoulderL")!.getWorldPosition(new Vector3());
+    const p = pose.dance!.joints;
+    const expected = Math.atan2(p[8] - p[4], p[9] - p[5]);
+    const actual = Math.atan2(upper.x, -upper.y);
+    const label = `${index} / ${frame}`;
+    expect(Math.abs(actual - expected), label).toBeLessThan((8 * Math.PI) / 180);
+    expect((wrist.x - shoulder.x) / (opposite.x - shoulder.x), label).toBeGreaterThan(0.63);
+    expect(upper.angleTo(lower), label).toBeGreaterThan((80 * Math.PI) / 180);
+  }
+});
+
 it("ADが胸の前に手を寄せても、正面から見た上腕の傾きが映像と逆にならない", () => {
   for (const [frame, side] of [
     [483, "R"],
@@ -1410,6 +1433,17 @@ function danceAt(index: 0 | 1 | 2, frame: number) {
   actor.group.updateMatrixWorld(true);
   return (name: string) => actor.group.getObjectByName(name) as SkinnedMesh;
 }
+
+it("藤沢が両手を入れ替える瞬間も左の指先が右袖を貫かない", () => {
+  for (const frame of [375.625, 375.75, 375.875, 376, 542.75, 543, 543.125, 543.375, 543.75]) {
+    const mesh = danceAt(1, frame);
+    const skin = mesh("Skin");
+    const blouse = mesh("StudioBlouse");
+    const sleeve = clothSurface(blouse, i => blouse.geometry.attributes._cloth.getY(i) < 0);
+    const left = (i: number) => skin.geometry.attributes.uv1.getX(i) > 0;
+    expect(piercesCloth(skin, sleeve, left), String(frame)).toBe(false);
+  }
+});
 
 it("ダンスで膝を上げるときも脚を開くときも、太腿とすねがスカートの表地と折り返しを突き抜けない", () => {
   for (const frame of [13, 27, 44, 85, 513, 553, 585]) {
